@@ -318,6 +318,7 @@ export interface ReceiptCreatePayload {
   voucher_account_id?: number | null;
   voucher_count: number;
   voucher_unit_value: number;
+  group_title?: string;
   notes?: string;
   items: ReceiptItemPayload[];
 }
@@ -362,6 +363,7 @@ export interface ReceiptRecord {
   voucher_unit_value: number;
   firefly_transaction_id?: number | null;
   firefly_voucher_transaction_id?: number | null;
+  group_title?: string | null;
   notes?: string | null;
   created_at: string;
   items: ReceiptItemRecord[];
