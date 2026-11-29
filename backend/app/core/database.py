@@ -80,6 +80,11 @@ def auto_migrate_sqlite_columns(target_engine=engine):
                     "UPDATE account_metadata SET category = NULL WHERE role = 'chain' AND category IS NOT NULL"
                 )
 
+            cursor.execute("PRAGMA table_info(receipt)")
+            receipt_cols = [row[1] for row in cursor.fetchall()]
+            if receipt_cols and "group_title" not in receipt_cols:
+                cursor.execute("ALTER TABLE receipt ADD COLUMN group_title TEXT")
+
             conn.connection.commit()
         except Exception as exc:
             logging.getLogger(__name__).warning(

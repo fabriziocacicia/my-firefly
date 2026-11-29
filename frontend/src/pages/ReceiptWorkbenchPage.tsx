@@ -13,6 +13,7 @@ import {
 import { api } from '../api/client';
 import { CardStreamView } from '../components/workbench/CardStreamView';
 import { TabularGridView } from '../components/workbench/TabularGridView';
+import { TransactionGroupTitleField } from '../components/workbench/TransactionGroupTitleField';
 import { WorkbenchHeader } from '../components/workbench/WorkbenchHeader';
 import { useReceiptWorkbench } from '../context/ReceiptWorkbenchContext';
 import { ReceiptCreatePayload, ReceiptRecord } from '../types';
@@ -24,6 +25,8 @@ export const ReceiptWorkbenchPage: React.FC = () => {
     purchaseTime,
     calculatedSum,
     basketDiscount,
+    groupTitle,
+    splitPreview,
     notes,
     sourceAccountId,
     paymentMode,
@@ -115,6 +118,9 @@ export const ReceiptWorkbenchPage: React.FC = () => {
       voucher_account_id: paymentMode === 'split_vouchers' ? voucherAccountId : null,
       voucher_count: paymentMode === 'split_vouchers' ? voucherCount : 0,
       voucher_unit_value: voucherUnitValue,
+      group_title: splitPreview.hasMultiSplitTx
+        ? groupTitle.trim() || undefined
+        : undefined,
       notes: notes.trim() || undefined,
       items: draftItems.map(item => ({
         product_id: item.product_id,
@@ -217,40 +223,44 @@ export const ReceiptWorkbenchPage: React.FC = () => {
       )}
 
       {/* Commit & Push Action Bar */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="text-xs text-slate-500">
-          {canPushToFirefly ? (
-            <span className="text-emerald-700 font-medium">
-              All guards satisfied — ready to save locally and push balanced splits to Firefly III.
-            </span>
-          ) : pushDisabledReasons.length > 0 ? (
-            <span>
-              Firefly push locked: <strong>{pushDisabledReasons.join(' • ')}</strong>
-            </span>
-          ) : null}
-        </div>
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3.5">
+        <TransactionGroupTitleField />
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            disabled={!canSaveLocally || submitting}
-            onClick={() => handleSaveOrPush(false)}
-            className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed text-slate-800 text-xs font-semibold transition"
-          >
-            <Save className="w-4 h-4 mr-1.5 text-slate-600" />
-            {submitting ? 'Working...' : 'Save Receipt Locally'}
-          </button>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs text-slate-500">
+            {canPushToFirefly ? (
+              <span className="text-emerald-700 font-medium">
+                All guards satisfied — ready to save locally and push balanced splits to Firefly III.
+              </span>
+            ) : pushDisabledReasons.length > 0 ? (
+              <span>
+                Firefly push locked: <strong>{pushDisabledReasons.join(' • ')}</strong>
+              </span>
+            ) : null}
+          </div>
 
-          <button
-            type="button"
-            disabled={!canPushToFirefly || submitting}
-            title={pushDisabledReasons.join(' • ') || 'Push balanced splits to Firefly III'}
-            onClick={() => handleSaveOrPush(true)}
-            className="inline-flex items-center justify-center px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-sm transition"
-          >
-            <Send className="w-4 h-4 mr-1.5" />
-            {submitting ? 'Pushing...' : 'Save & Push Splits to Firefly'}
-          </button>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              disabled={!canSaveLocally || submitting}
+              onClick={() => handleSaveOrPush(false)}
+              className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed text-slate-800 text-xs font-semibold transition"
+            >
+              <Save className="w-4 h-4 mr-1.5 text-slate-600" />
+              {submitting ? 'Working...' : 'Save Receipt Locally'}
+            </button>
+
+            <button
+              type="button"
+              disabled={!canPushToFirefly || submitting}
+              title={pushDisabledReasons.join(' • ') || 'Push balanced splits to Firefly III'}
+              onClick={() => handleSaveOrPush(true)}
+              className="inline-flex items-center justify-center px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-sm transition"
+            >
+              <Send className="w-4 h-4 mr-1.5" />
+              {submitting ? 'Pushing...' : 'Save & Push Splits to Firefly'}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -333,6 +343,11 @@ export const ReceiptWorkbenchPage: React.FC = () => {
                             ? ` • Disc -€${receipt.basket_discount.toFixed(2)}`
                             : ''}
                         </span>
+                        {receipt.group_title && (
+                          <span className="text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200/80 px-2 py-0.5 rounded">
+                            Group: {receipt.group_title}
+                          </span>
+                        )}
                       </div>
 
                       {receipt.attachments.length > 0 && (

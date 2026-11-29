@@ -483,7 +483,7 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
         conflict = self.client.post(f"/api/v1/receipts/{receipt_id}/push-to-firefly")
         self.assertEqual(conflict.status_code, 409)
 
-        # Resume with force=True -> only Tx2 created, group_title formatted with account name
+        # Resume with force=True -> only Tx2 (1 split) created, group_title omitted
         create_mock = AsyncMock(return_value={"data": {"id": "903"}})
         with (
             patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", asset_accounts_mock),
@@ -496,11 +496,9 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
             self.assertEqual(recovered.status_code, 200, recovered.text)
             create_mock.assert_awaited_once()
             call_payload = create_mock.await_args.args[0]
-            self.assertEqual(
-                call_payload["group_title"], "Conad Via Roma - 2026-11-10"
-            )
             sent_splits = call_payload["transactions"]
             self.assertEqual(len(sent_splits), 1)
+            self.assertNotIn("group_title", call_payload)
             self.assertEqual(sent_splits[0]["amount"], "4.68")
 
         rec_final = recovered.json()
@@ -645,6 +643,165 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
         with patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", asset_mock):
             push_res = self.client.post(f"/api/v1/receipts/{receipt_id}/push-to-firefly")
             self.assertEqual(push_res.status_code, 422)
+
+    def test_receipt_group_title_custom_fallback_and_split_threshold(self):
+        asset_mock = AsyncMock(return_value=[{"id": "1"}, {"id": "2"}])
+
+        # 1. Single-mode receipt with 2 splits and custom group_title (trimmed)
+        res_multi = self.client.post(
+            "/api/v1/receipts/",
+            json={
+                "firefly_account_id": self.active_account_id,
+                "purchase_date": "2026-11-29",
+                "source_account_id": 1,
+                "payment_mode": "single",
+                "group_title": "  Weekend Groceries  ",
+                "items": [
+                    {"product_id": self.pasta_id, "quantity": 1, "paid_price": 2.00},
+                    {"product_id": self.bags_id, "quantity": 1, "paid_price": 1.00},
+                ],
+            },
+        )
+        self.assertEqual(res_multi.status_code, 200, res_multi.text)
+        self.assertEqual(res_multi.json()["group_title"], "Weekend Groceries")
+
+        create_multi = AsyncMock(return_value={"data": {"id": "3001"}})
+        with (
+            patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", asset_mock),
+            patch("app.api.v1.receipts.firefly_client.create_transaction", create_multi),
+        ):
+            push_multi = self.client.post(f"/api/v1/receipts/{res_multi.json()['id']}/push-to-firefly")
+            self.assertEqual(push_multi.status_code, 200, push_multi.text)
+            payload_multi = create_multi.await_args.args[0]
+            self.assertEqual(len(payload_multi["transactions"]), 2)
+            self.assertEqual(payload_multi["group_title"], "Weekend Groceries")
+
+        # 2. Single-mode receipt with 1 split -> omits group_title even if provided
+        res_single = self.client.post(
+            "/api/v1/receipts/",
+            json={
+                "firefly_account_id": self.active_account_id,
+                "purchase_date": "2026-11-29",
+                "source_account_id": 1,
+                "payment_mode": "single",
+                "group_title": "Should Be Omitted",
+                "items": [
+                    {"product_id": self.pasta_id, "quantity": 1, "paid_price": 2.00},
+                ],
+            },
+        )
+        self.assertEqual(res_single.status_code, 200, res_single.text)
+
+        create_single = AsyncMock(return_value={"data": {"id": "3002"}})
+        with (
+            patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", asset_mock),
+            patch("app.api.v1.receipts.firefly_client.create_transaction", create_single),
+        ):
+            push_single = self.client.post(f"/api/v1/receipts/{res_single.json()['id']}/push-to-firefly")
+            self.assertEqual(push_single.status_code, 200, push_single.text)
+            payload_single = create_single.await_args.args[0]
+            self.assertEqual(len(payload_single["transactions"]), 1)
+            self.assertNotIn("group_title", payload_single)
+
+        # 3. Single-mode receipt with 2 splits (qty=2 packaged) and blank group_title -> default Store - Date
+        res_blank = self.client.post(
+            "/api/v1/receipts/",
+            json={
+                "firefly_account_id": self.active_account_id,
+                "purchase_date": "2026-11-29",
+                "source_account_id": 1,
+                "payment_mode": "single",
+                "group_title": "   ",
+                "items": [
+                    {"product_id": self.pasta_id, "quantity": 2, "paid_price": 1.50},
+                ],
+            },
+        )
+        self.assertEqual(res_blank.status_code, 200, res_blank.text)
+        self.assertIsNone(res_blank.json()["group_title"])
+
+        create_blank = AsyncMock(return_value={"data": {"id": "3003"}})
+        with (
+            patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", asset_mock),
+            patch("app.api.v1.receipts.firefly_client.create_transaction", create_blank),
+        ):
+            push_blank = self.client.post(f"/api/v1/receipts/{res_blank.json()['id']}/push-to-firefly")
+            self.assertEqual(push_blank.status_code, 200, push_blank.text)
+            payload_blank = create_blank.await_args.args[0]
+            self.assertEqual(len(payload_blank["transactions"]), 2)
+            self.assertEqual(payload_blank["group_title"], "Conad Via Roma - 2026-11-29")
+
+        # 4. Split vouchers: Voucher TX has 2 splits (gets group_title), Card TX has 1 split (omits group_title)
+        res_sv_one_card = self.client.post(
+            "/api/v1/receipts/",
+            json={
+                "firefly_account_id": self.active_account_id,
+                "purchase_date": "2026-11-29",
+                "source_account_id": 1,
+                "payment_mode": "split_vouchers",
+                "voucher_account_id": 2,
+                "voucher_count": 2,
+                "voucher_unit_value": 5.16,
+                "group_title": "Dinner Prep",
+                "items": [
+                    {"product_id": self.pasta_id, "quantity": 1, "paid_price": 6.00},
+                    {"product_id": self.bags_id, "quantity": 1, "paid_price": 9.00},
+                ],
+            },
+        )
+        self.assertEqual(res_sv_one_card.status_code, 200, res_sv_one_card.text)
+
+        create_sv_one_card = AsyncMock(
+            side_effect=[{"data": {"id": "3004"}}, {"data": {"id": "3005"}}]
+        )
+        with (
+            patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", asset_mock),
+            patch("app.api.v1.receipts.firefly_client.create_transaction", create_sv_one_card),
+        ):
+            push_sv1 = self.client.post(f"/api/v1/receipts/{res_sv_one_card.json()['id']}/push-to-firefly")
+            self.assertEqual(push_sv1.status_code, 200, push_sv1.text)
+            voucher_payload = create_sv_one_card.await_args_list[0].args[0]
+            card_payload = create_sv_one_card.await_args_list[1].args[0]
+            self.assertEqual(len(voucher_payload["transactions"]), 2)
+            self.assertEqual(voucher_payload["group_title"], "Dinner Prep")
+            self.assertEqual(len(card_payload["transactions"]), 1)
+            self.assertNotIn("group_title", card_payload)
+
+        # 5. Split vouchers: Both halves have >= 2 splits -> both get custom group_title
+        res_sv_both_multi = self.client.post(
+            "/api/v1/receipts/",
+            json={
+                "firefly_account_id": self.active_account_id,
+                "purchase_date": "2026-11-29",
+                "source_account_id": 1,
+                "payment_mode": "split_vouchers",
+                "voucher_account_id": 2,
+                "voucher_count": 1,
+                "voucher_unit_value": 5.16,
+                "group_title": "Big Shop",
+                "items": [
+                    {"product_id": self.pasta_id, "quantity": 1, "paid_price": 3.00},
+                    {"product_id": self.bags_id, "quantity": 2, "paid_price": 4.00},
+                ],
+            },
+        )
+        self.assertEqual(res_sv_both_multi.status_code, 200, res_sv_both_multi.text)
+
+        create_sv_both = AsyncMock(
+            side_effect=[{"data": {"id": "3006"}}, {"data": {"id": "3007"}}]
+        )
+        with (
+            patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", asset_mock),
+            patch("app.api.v1.receipts.firefly_client.create_transaction", create_sv_both),
+        ):
+            push_sv2 = self.client.post(f"/api/v1/receipts/{res_sv_both_multi.json()['id']}/push-to-firefly")
+            self.assertEqual(push_sv2.status_code, 200, push_sv2.text)
+            v_payload2 = create_sv_both.await_args_list[0].args[0]
+            c_payload2 = create_sv_both.await_args_list[1].args[0]
+            self.assertGreaterEqual(len(v_payload2["transactions"]), 2)
+            self.assertGreaterEqual(len(c_payload2["transactions"]), 2)
+            self.assertEqual(v_payload2["group_title"], "Big Shop")
+            self.assertEqual(c_payload2["group_title"], "Big Shop")
 
     def test_meal_voucher_more_than_eight_vouchers_and_snapshot_immutability(self):
         self.client.put(
@@ -905,6 +1062,7 @@ class LegacyDatabaseMigrationTests(unittest.TestCase):
             self.assertIn("basket_discount", receipt_cols)
             self.assertIn("firefly_voucher_transaction_id", receipt_cols)
             self.assertIn("purchase_time", receipt_cols)
+            self.assertIn("group_title", receipt_cols)
             item_cols = {c["name"]: c for c in insp.get_columns("receiptitem")}
             self.assertTrue(item_cols["regular_price"]["nullable"])
             self.assertIn("package_size", item_cols)
