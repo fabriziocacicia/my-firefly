@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { CardStreamView } from '../components/workbench/CardStreamView';
+import { toReceiptItemPayload } from '../components/workbench/productUtils';
 import { TabularGridView } from '../components/workbench/TabularGridView';
 import { TransactionGroupTitleField } from '../components/workbench/TransactionGroupTitleField';
 import { WorkbenchHeader } from '../components/workbench/WorkbenchHeader';
@@ -122,16 +123,7 @@ export const ReceiptWorkbenchPage: React.FC = () => {
         ? groupTitle.trim() || undefined
         : undefined,
       notes: notes.trim() || undefined,
-      items: draftItems.map(item => ({
-        product_id: item.product_id,
-        quantity: item.quantity,
-        unit: item.unit,
-        package_size: item.package_size,
-        paid_price: item.total_price !== undefined ? undefined : item.paid_price,
-        total_price: item.total_price,
-        regular_price: item.regular_price,
-        is_discount: item.is_discount,
-      })),
+      items: draftItems.map(toReceiptItemPayload),
     };
 
     try {

@@ -305,6 +305,7 @@ export interface ReceiptItemPayload {
   paid_price?: number;
   total_price?: number;
   regular_price?: number;
+  regular_total_price?: number;
   is_discount: boolean;
 }
 

@@ -1,6 +1,17 @@
-import { MeasureUnit, Product, SaleMode, Tag, TagImplication } from '../../types';
+import {
+  DraftReceiptItem,
+  MeasureUnit,
+  Product,
+  ReceiptItemPayload,
+  SaleMode,
+  Tag,
+  TagImplication,
+} from '../../types';
 
 export type PriceInputMode = 'unit' | 'total';
+
+export const round2 = (v: number): number => Math.round(v * 100) / 100;
+export const round4 = (v: number): number => Math.round(v * 10000) / 10000;
 
 const MEASURE_UNITS = new Set<MeasureUnit>(['g', 'kg', 'ml', 'l', 'pcs']);
 
@@ -80,17 +91,148 @@ export function computePriceFromInput(
   const parsed = parseFloat(rawPrice);
   if (isNaN(parsed) || parsed < 0 || qty <= 0) return null;
   if (priceMode === 'total') {
-    const unitPrice = Math.round((parsed / qty) * 10000) / 10000;
+    const unitPrice = round4(parsed / qty);
     return {
       paidPrice: unitPrice,
-      totalPrice: Math.round(parsed * 100) / 100,
-      lineTotal: Math.round(parsed * 100) / 100,
+      totalPrice: round2(parsed),
+      lineTotal: round2(parsed),
     };
   }
   return {
     paidPrice: parsed,
     totalPrice: undefined,
-    lineTotal: Math.round(qty * parsed * 100) / 100,
+    lineTotal: round2(qty * parsed),
+  };
+}
+
+export function getEffectivePriceInputMode(
+  saleMode: SaleMode | undefined,
+  chosenMode: PriceInputMode
+): PriceInputMode {
+  return saleMode === 'loose_weight' ? 'total' : chosenMode;
+}
+
+export function getEditablePaidPrice(
+  item: Pick<DraftReceiptItem, 'sale_mode' | 'paid_price' | 'total_price' | 'line_total'>
+): number {
+  if (item.sale_mode === 'loose_weight') {
+    return item.total_price !== undefined ? round2(item.total_price) : round2(item.line_total);
+  }
+  return item.paid_price;
+}
+
+export function formatPassiveUnitRate(
+  lineTotal: number,
+  quantity: number,
+  unit: MeasureUnit
+): string | null {
+  if (
+    !Number.isFinite(lineTotal) ||
+    !Number.isFinite(quantity) ||
+    lineTotal <= 0 ||
+    quantity <= 0
+  ) {
+    return null;
+  }
+  if (unit === 'g' || unit === 'ml') {
+    const baseUnit = unit === 'g' ? 'kg' : 'L';
+    return `€${(lineTotal / (quantity / 1000)).toFixed(2)}/${baseUnit}`;
+  }
+  const label = unit === 'l' ? 'L' : unit === 'pcs' ? 'pc' : unit;
+  return `€${(lineTotal / quantity).toFixed(2)}/${label}`;
+}
+
+export function computeDiscountFlag(params: {
+  saleMode?: SaleMode;
+  paidUnitPrice: number;
+  lineTotal: number;
+  regularPrice?: number;
+  explicitDiscount: boolean;
+}): boolean {
+  if (params.explicitDiscount) return true;
+  if (params.regularPrice === undefined) return false;
+  if (params.saleMode === 'loose_weight') {
+    return round2(params.lineTotal) < round2(params.regularPrice);
+  }
+  return params.paidUnitPrice < params.regularPrice;
+}
+
+export function normalizeDraftItem(item: DraftReceiptItem): DraftReceiptItem {
+  if (item.sale_mode !== 'loose_weight') {
+    return item;
+  }
+  const resolvedTotal =
+    item.total_price !== undefined ? round2(item.total_price) : round2(item.line_total);
+  const derivedPaid = item.quantity > 0 ? round4(resolvedTotal / item.quantity) : item.paid_price;
+  return {
+    ...item,
+    total_price: resolvedTotal,
+    line_total: resolvedTotal,
+    paid_price: derivedPaid,
+  };
+}
+
+export function applyDraftItemUpdate(
+  existing: DraftReceiptItem,
+  updates: Partial<Omit<DraftReceiptItem, 'temp_id' | 'line_total'>>
+): DraftReceiptItem {
+  const merged = { ...existing, ...updates };
+  if (merged.sale_mode === 'loose_weight') {
+    const resolvedTotal =
+      updates.total_price !== undefined
+        ? round2(updates.total_price)
+        : existing.total_price !== undefined
+          ? round2(existing.total_price)
+          : round2(existing.line_total);
+    const derivedPaid =
+      merged.quantity > 0 ? round4(resolvedTotal / merged.quantity) : merged.paid_price;
+    return {
+      ...merged,
+      total_price: resolvedTotal,
+      line_total: resolvedTotal,
+      paid_price: derivedPaid,
+    };
+  }
+
+  if (
+    ('quantity' in updates || 'paid_price' in updates) &&
+    updates.total_price === undefined
+  ) {
+    merged.total_price = undefined;
+  }
+  const lineTotal =
+    merged.total_price !== undefined
+      ? round2(merged.total_price)
+      : round2(merged.quantity * merged.paid_price);
+  return {
+    ...merged,
+    line_total: lineTotal,
+  };
+}
+
+export function toReceiptItemPayload(item: DraftReceiptItem): ReceiptItemPayload {
+  if (item.sale_mode === 'loose_weight') {
+    return {
+      product_id: item.product_id,
+      quantity: item.quantity,
+      unit: item.unit,
+      package_size: item.package_size,
+      paid_price: undefined,
+      total_price: getEditablePaidPrice(item),
+      regular_price: undefined,
+      regular_total_price: item.regular_price,
+      is_discount: item.is_discount,
+    };
+  }
+  return {
+    product_id: item.product_id,
+    quantity: item.quantity,
+    unit: item.unit,
+    package_size: item.package_size,
+    paid_price: item.total_price !== undefined ? undefined : item.paid_price,
+    total_price: item.total_price,
+    regular_price: item.regular_price,
+    is_discount: item.is_discount,
   };
 }
 

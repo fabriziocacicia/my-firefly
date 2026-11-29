@@ -2,6 +2,11 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { del, get, set } from 'idb-keyval';
 import { api } from '../api/client';
 import {
+  applyDraftItemUpdate,
+  normalizeDraftItem,
+  round2,
+} from '../components/workbench/productUtils';
+import {
   buildDefaultGroupTitle,
   computeSplitPreview,
   SplitPreviewResult,
@@ -10,8 +15,6 @@ import { DraftReceiptItem, EntryMode, FireflyAssetAccount, PaymentMode } from '.
 
 const DRAFT_STORAGE_KEY = 'firefly_receipt_draft';
 const FILE_STORAGE_KEY = 'draft_receipt_file';
-
-const round2 = (v: number): number => Math.round(v * 100) / 100;
 
 const todayIso = (): string => new Date().toISOString().split('T')[0];
 
@@ -87,7 +90,9 @@ const loadInitialDraft = (): PersistedDraft => {
       voucherAccountId: parsed.voucherAccountId ?? null,
       voucherCount: typeof parsed.voucherCount === 'number' ? parsed.voucherCount : 0,
       voucherUnitValue: typeof parsed.voucherUnitValue === 'number' ? parsed.voucherUnitValue : 5.16,
-      draftItems: Array.isArray(parsed.draftItems) ? parsed.draftItems : [],
+      draftItems: Array.isArray(parsed.draftItems)
+        ? parsed.draftItems.map(normalizeDraftItem)
+        : [],
       savedReceiptId: typeof parsed.savedReceiptId === 'number' ? parsed.savedReceiptId : null,
       activeMode: parsed.activeMode === 'stream' || parsed.activeMode === 'grid'
         ? parsed.activeMode
@@ -319,34 +324,19 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       item.total_price !== undefined
         ? round2(item.total_price)
         : round2(item.quantity * item.paid_price);
-    const newItem: DraftReceiptItem = {
+    const newItem = normalizeDraftItem({
       ...item,
       temp_id: createTempId(),
       line_total: lineTotal,
-    };
+    });
     setDraftItems(prev => [...prev, newItem]);
   }, []);
 
   const updateItem = useCallback((tempId: string, updates: Partial<DraftItemInput>) => {
     setDraftItems(prev =>
-      prev.map(existing => {
-        if (existing.temp_id !== tempId) return existing;
-        const merged = { ...existing, ...updates };
-        if (
-          ('quantity' in updates || 'paid_price' in updates) &&
-          updates.total_price === undefined
-        ) {
-          merged.total_price = undefined;
-        }
-        const lineTotal =
-          merged.total_price !== undefined
-            ? round2(merged.total_price)
-            : round2(merged.quantity * merged.paid_price);
-        return {
-          ...merged,
-          line_total: lineTotal,
-        };
-      })
+      prev.map(existing =>
+        existing.temp_id === tempId ? applyDraftItemUpdate(existing, updates) : existing
+      )
     );
   }, []);
 
