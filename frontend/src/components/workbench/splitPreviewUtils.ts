@@ -126,18 +126,13 @@ export function computeSplitPreview(input: SplitPreviewInput): SplitPreviewResul
       continue;
     }
 
-    if (cumulative + splitCents < voucherCents) {
-      voucherSplits += 1;
-      cumulative += splitCents;
-    } else if (cumulative + splitCents === voucherCents) {
-      voucherSplits += 1;
-      cumulative += splitCents;
+    voucherSplits += 1;
+    cumulative += splitCents;
+    if (cumulative >= voucherCents) {
       crossed = true;
-    } else {
-      voucherSplits += 1;
-      cardSplits += 1;
-      cumulative = voucherCents;
-      crossed = true;
+      if (cumulative > voucherCents) {
+        cardSplits += 1;
+      }
     }
   }
 

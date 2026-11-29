@@ -35,8 +35,7 @@ interface PersistedDraft {
   purchaseDate: string;
   purchaseTime: string;
   basketDiscount: number;
-  groupTitle: string;
-  isGroupTitleCustom: boolean;
+  customGroupTitle: string | null;
   notes: string;
   sourceAccountId: number | null;
   paymentMode: PaymentMode;
@@ -49,16 +48,14 @@ interface PersistedDraft {
 }
 
 const loadInitialDraft = (): PersistedDraft => {
-  const defaultPurchaseDate = todayIso();
   const fallback: PersistedDraft = {
     fireflyAccountId: null,
     storeName: '',
     storeId: null,
-    purchaseDate: defaultPurchaseDate,
+    purchaseDate: todayIso(),
     purchaseTime: nowTimeIso(),
     basketDiscount: 0,
-    groupTitle: '',
-    isGroupTitleCustom: false,
+    customGroupTitle: null,
     notes: '',
     sourceAccountId: null,
     paymentMode: 'single',
@@ -76,20 +73,14 @@ const loadInitialDraft = (): PersistedDraft => {
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<PersistedDraft>;
     const resolvedAccountId = typeof parsed.fireflyAccountId === 'number' ? parsed.fireflyAccountId : null;
-    const resolvedStoreName = typeof parsed.storeName === 'string' ? parsed.storeName : '';
-    const resolvedPurchaseDate = parsed.purchaseDate || defaultPurchaseDate;
-    const isCustom = parsed.isGroupTitleCustom === true && typeof parsed.groupTitle === 'string';
     return {
       fireflyAccountId: resolvedAccountId,
-      storeName: resolvedStoreName,
+      storeName: typeof parsed.storeName === 'string' ? parsed.storeName : '',
       storeId: resolvedAccountId,
-      purchaseDate: resolvedPurchaseDate,
+      purchaseDate: parsed.purchaseDate || todayIso(),
       purchaseTime: parsed.purchaseTime || nowTimeIso(),
       basketDiscount: typeof parsed.basketDiscount === 'number' ? parsed.basketDiscount : 0,
-      groupTitle: isCustom
-        ? parsed.groupTitle!
-        : buildDefaultGroupTitle(resolvedStoreName, resolvedPurchaseDate),
-      isGroupTitleCustom: isCustom,
+      customGroupTitle: typeof parsed.customGroupTitle === 'string' ? parsed.customGroupTitle : null,
       notes: typeof parsed.notes === 'string' ? parsed.notes : '',
       sourceAccountId: parsed.sourceAccountId ?? null,
       paymentMode: parsed.paymentMode === 'split_vouchers' ? 'split_vouchers' : 'single',
@@ -182,8 +173,7 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
   const [purchaseDate, setPurchaseDate] = useState<string>(initial.purchaseDate);
   const [purchaseTime, setPurchaseTime] = useState<string>(initial.purchaseTime);
   const [basketDiscount, setBasketDiscount] = useState<number>(initial.basketDiscount);
-  const [groupTitle, setGroupTitleState] = useState<string>(initial.groupTitle);
-  const [isGroupTitleCustom, setIsGroupTitleCustom] = useState<boolean>(initial.isGroupTitleCustom);
+  const [customGroupTitle, setCustomGroupTitle] = useState<string | null>(initial.customGroupTitle);
   const [notes, setNotes] = useState<string>(initial.notes);
   const [sourceAccountId, setSourceAccountId] = useState<number | null>(initial.sourceAccountId);
   const [paymentMode, setPaymentMode] = useState<PaymentMode>(initial.paymentMode);
@@ -249,23 +239,16 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
     () => buildDefaultGroupTitle(storeName, purchaseDate),
     [storeName, purchaseDate]
   );
-
-  // Keep groupTitle auto-synced with Store - Date until manually customized
-  useEffect(() => {
-    if (!isGroupTitleCustom) {
-      setGroupTitleState(defaultGroupTitle);
-    }
-  }, [defaultGroupTitle, isGroupTitleCustom]);
+  const isGroupTitleCustom = customGroupTitle !== null;
+  const groupTitle = isGroupTitleCustom ? customGroupTitle : defaultGroupTitle;
 
   const setGroupTitle = useCallback((value: string) => {
-    setGroupTitleState(value);
-    setIsGroupTitleCustom(true);
+    setCustomGroupTitle(value);
   }, []);
 
   const resetGroupTitle = useCallback(() => {
-    setIsGroupTitleCustom(false);
-    setGroupTitleState(defaultGroupTitle);
-  }, [defaultGroupTitle]);
+    setCustomGroupTitle(null);
+  }, []);
 
   // Persist structured draft to localStorage with 300ms debounce
   useEffect(() => {
@@ -277,8 +260,7 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
         purchaseDate,
         purchaseTime,
         basketDiscount,
-        groupTitle,
-        isGroupTitleCustom,
+        customGroupTitle,
         notes,
         sourceAccountId,
         paymentMode,
@@ -303,8 +285,7 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
     purchaseDate,
     purchaseTime,
     basketDiscount,
-    groupTitle,
-    isGroupTitleCustom,
+    customGroupTitle,
     notes,
     sourceAccountId,
     paymentMode,
@@ -379,8 +360,7 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
     setPurchaseDate(todayIso());
     setPurchaseTime(nowTimeIso());
     setBasketDiscount(0);
-    setIsGroupTitleCustom(false);
-    setGroupTitleState('');
+    setCustomGroupTitle(null);
     setNotes('');
     setSourceAccountId(null);
     setPaymentMode('single');

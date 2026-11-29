@@ -128,6 +128,24 @@ describe('splitPreviewUtils', () => {
     expect(voucherSingleCardMulti.hasMultiSplitTx).toBe(true);
     expect(describeGroupTitleTargets(voucherSingleCardMulti)).toContain('Card (2 splits)');
     expect(describeGroupTitleTargets(voucherSingleCardMulti)).toContain('Voucher (1 split keeps item name)');
+
+    // 100% covered by vouchers -> Card has 0 splits
+    const fullVoucherMulti = computeSplitPreview({
+      items: [
+        makeItem({ product_id: 1, quantity: 1, line_total: 5.16 }),
+        makeItem({ product_id: 2, quantity: 1, line_total: 5.16 }),
+      ],
+      calculatedSum: 10.32,
+      paymentMode: 'split_vouchers',
+      voucherCount: 2,
+      voucherUnitValue: 5.16,
+    });
+    expect(fullVoucherMulti.voucherSplits).toBe(2);
+    expect(fullVoucherMulti.cardSplits).toBe(0);
+    expect(fullVoucherMulti.hasMultiSplitTx).toBe(true);
+    expect(describeGroupTitleTargets(fullVoucherMulti)).toBe(
+      'Applies to Voucher transaction (2 splits)'
+    );
   });
 
   it('builds default group title cleanly from store name and purchase date', () => {
