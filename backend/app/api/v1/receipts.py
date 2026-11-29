@@ -435,12 +435,17 @@ async def create_receipt(
     session.flush()
 
     for item, eff_unit, eff_pkg_size, eff_paid_price, line_total in resolved_items:
-        effective_regular = (
-            item.regular_price
-            if item.regular_price is not None
-            else eff_paid_price
+        if item.regular_total_price is not None:
+            effective_regular = round(item.regular_total_price / item.quantity, 4)
+        elif item.regular_price is not None:
+            effective_regular = item.regular_price
+        else:
+            effective_regular = eff_paid_price
+        is_discount = item.is_discount or (
+            round(item.total_price, 2) < round(item.regular_total_price, 2)
+            if item.total_price is not None and item.regular_total_price is not None
+            else eff_paid_price < effective_regular
         )
-        is_discount = item.is_discount or (eff_paid_price < effective_regular)
         norm_paid = normalize_unit_price(
             price=eff_paid_price,
             quantity=1.0,

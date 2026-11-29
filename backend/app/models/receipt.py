@@ -74,9 +74,17 @@ class ReceiptItemCreate(SQLModel):
     paid_price: Optional[float] = Field(default=None, ge=0)
     total_price: Optional[float] = Field(default=None, ge=0)
     regular_price: Optional[float] = Field(default=None, ge=0)
+    regular_total_price: Optional[float] = Field(default=None, ge=0)
     is_discount: bool = False
 
-    @field_validator("quantity", "package_size", "paid_price", "total_price", "regular_price")
+    @field_validator(
+        "quantity",
+        "package_size",
+        "paid_price",
+        "total_price",
+        "regular_price",
+        "regular_total_price",
+    )
     @classmethod
     def _validate_finite_item_float(cls, v: Optional[float]) -> Optional[float]:
         if v is not None and not math.isfinite(v):
