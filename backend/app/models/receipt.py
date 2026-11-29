@@ -19,6 +19,7 @@ class ReceiptBase(SQLModel):
     voucher_unit_value: float = Field(default=5.16)
     firefly_transaction_id: Optional[int] = Field(default=None, index=True)
     firefly_voucher_transaction_id: Optional[int] = Field(default=None, index=True)
+    group_title: Optional[str] = Field(default=None, description="Optional custom Firefly transaction group title")
     notes: Optional[str] = Field(default=None)
 
 
@@ -101,8 +102,17 @@ class ReceiptCreate(SQLModel):
     voucher_account_id: Optional[int] = None
     voucher_count: int = Field(default=0, ge=0)
     voucher_unit_value: float = Field(default=5.16, gt=0)
+    group_title: Optional[str] = None
     notes: Optional[str] = None
     items: List[ReceiptItemCreate] = Field(min_length=1)
+
+    @field_validator("group_title")
+    @classmethod
+    def _normalize_group_title(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        trimmed = v.strip()
+        return trimmed or None
 
     @field_validator("basket_discount", "voucher_unit_value")
     @classmethod

@@ -239,12 +239,17 @@ def _build_firefly_tx_payload(
 
         tx_splits.append(split_payload)
 
-    return {
+    payload: dict = {
         "error_if_duplicate_hash": False,
         "apply_rules": True,
-        "group_title": f"{account_name} - {receipt.purchase_date}",
         "transactions": tx_splits,
     }
+    if len(tx_splits) >= 2:
+        custom_title = (receipt.group_title or "").strip()
+        payload["group_title"] = (
+            custom_title or f"{account_name} - {receipt.purchase_date}"
+        )
+    return payload
 
 
 def _convert_heif_to_jpeg(raw_bytes: bytes) -> bytes:
@@ -423,6 +428,7 @@ async def create_receipt(
         voucher_account_id=receipt_in.voucher_account_id,
         voucher_count=receipt_in.voucher_count,
         voucher_unit_value=effective_unit_value,
+        group_title=receipt_in.group_title,
         notes=receipt_in.notes,
     )
     session.add(receipt)
