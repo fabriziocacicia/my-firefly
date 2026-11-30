@@ -458,12 +458,12 @@ flowchart LR
 
 *   **Task 17: `frontend/src/components/common/StoreCombobox.test.tsx` (Create)**
     *   **Scope**: Component unit test suite.
-    *   **Changes**: Test debounced search execution, keyboard navigation, selection, clearing, blur reset, and error/empty states using Vitest and React Testing Library.
+    *   **Changes**: Test debounced search execution, keyboard navigation, selection, clearing, blur reset, and error/empty states using Bun's Vitest-compatible test runner, React Testing Library, and happy-dom (preloaded via `frontend/bunfig.toml`).
     *   **Rationale**: Prevents UI regressions on critical receipt entry input.
 
 *   **Checkpoint 4**: Run combobox unit test suite:
     ```bash
-    cd frontend && npx vitest run src/components/common/StoreCombobox.test.tsx
+    cd frontend && bun test src/components/common/StoreCombobox.test.tsx
     ```
 
 ---
