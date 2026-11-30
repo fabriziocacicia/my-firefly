@@ -110,7 +110,7 @@ Per [`granular_firefly_split_reconciliation.md`](./granular_firefly_split_reconc
 - **Manual Multi-Select, Merge & Unmerge:**
   - Mergeable rows (`source_type === 'firefly_sync'` and `merge_group_id == null`) render a compact selection checkbox on the left.
   - Once a first row is selected, only rows sharing its exact `(recorded_date, recorded_time, firefly_account_id)` remain selectable (mismatched rows are visibly disabled/muted with a tooltip explaining they belong to a different date, time, or store).
-  - Selecting ≥ 2 rows reveals a clean inline action bar above the list: `"{N} selected · Total €{sum}"` + **`Merge as 1 purchase`** + `Clear`.
+  - Selecting ≥ 1 rows reveals a floating action dock anchored at the bottom-right of the modal (`bg-slate-900 text-white` with `"{N} selected · €{sum}"`, emerald **`Merge as 1 purchase`** CTA enabled at `>= 2` rows, and `Clear` button), staying reachable regardless of modal scroll depth.
   - Merged canonical rows display a compact, subtle pill (`Merged · 2 splits: €0.90 + €0.60`) and an **`Unmerge`** button right alongside the row actions, refreshing the modal and catalog/analytics state after merge or unmerge.
 
 ---

@@ -887,8 +887,8 @@ export const CatalogPage: React.FC = () => {
           }}
           className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="bg-white rounded-2xl max-w-3xl w-full p-6 shadow-xl border border-slate-200 max-h-[85vh] overflow-y-auto">
-            <div className="flex items-start justify-between">
+          <div className="relative bg-white rounded-2xl max-w-3xl w-full shadow-xl border border-slate-200 max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="flex items-start justify-between px-6 pt-5 pb-3.5 border-b border-slate-100 shrink-0">
               <div>
                 <h2 className="text-lg font-bold text-slate-900">{selectedProduct.name}</h2>
                 <p className="text-xs text-slate-500">Price History &amp; Deal Scoring</p>
@@ -896,21 +896,26 @@ export const CatalogPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowHistoryModal(false)}
-                className="text-slate-400 hover:text-slate-600 text-lg font-bold"
+                className="text-slate-400 hover:text-slate-600 text-lg font-bold leading-none p-1"
                 aria-label="Close modal"
               >
                 &times;
               </button>
             </div>
 
-            {historyError && (
-              <div className="mt-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
-                {historyError}
-              </div>
-            )}
+            <div
+              className={`px-6 py-4 overflow-y-auto flex-1 ${
+                selectedMergeRecords.length > 0 ? 'pb-24 sm:pb-20' : ''
+              }`}
+            >
+              {historyError && (
+                <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                  {historyError}
+                </div>
+              )}
 
-            {historyData?.analysis && (
-              <div className="mt-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
+              {historyData?.analysis && (
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-600">
                     Deal Quality Score
@@ -978,44 +983,6 @@ export const CatalogPage: React.FC = () => {
                 </h3>
               </div>
 
-              {selectedMergeRecords.length > 0 && (
-                <div className="px-3 py-2 rounded-xl bg-indigo-50/75 border border-indigo-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 text-indigo-950">
-                    <GitMerge className="w-3.5 h-3.5 text-indigo-600" />
-                    <span>
-                      <strong>{selectedMergeRecords.length}</strong> selected · Combined:{' '}
-                      <strong>
-                        €{computeSelectedMergeTotal(selectedMergeRecords).toFixed(2)}
-                      </strong>
-                    </span>
-                    {selectedMergeRecords.length === 1 && (
-                      <span className="text-[11px] text-indigo-600">
-                        Select at least 1 more split from the same date, time &amp; store
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedMergeIds([])}
-                      disabled={mergingSplits}
-                      className="text-[11px] font-medium text-slate-500 hover:text-slate-700 px-2 py-1"
-                    >
-                      Clear
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleMergeSelected}
-                      disabled={selectedMergeRecords.length < 2 || mergingSplits}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-semibold hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
-                    >
-                      <GitMerge className="w-3 h-3" />
-                      {mergingSplits ? 'Merging...' : 'Merge as 1 purchase'}
-                    </button>
-                  </div>
-                </div>
-              )}
-
               {!historyData?.records || historyData.records.length === 0 ? (
                 <p className="text-xs text-slate-400">No prices recorded yet.</p>
               ) : (
@@ -1035,7 +1002,7 @@ export const CatalogPage: React.FC = () => {
                           insideTripGroup
                             ? 'p-2.5 bg-white border border-slate-200/75'
                             : 'p-3 bg-slate-50 border border-slate-200/60'
-                        } ${isSelected ? 'ring-1 ring-indigo-400 bg-indigo-50/35' : ''}`}
+                        } ${isSelected ? 'ring-1 ring-emerald-500 bg-emerald-50/35' : ''}`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-start gap-2.5">
@@ -1051,7 +1018,7 @@ export const CatalogPage: React.FC = () => {
                                     ? 'Only splits from the exact same date, time, and store can be merged'
                                     : 'Select split to merge into 1 purchase'
                                 }
-                                className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-35 disabled:cursor-not-allowed"
+                                className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-35 disabled:cursor-not-allowed"
                               />
                             )}
                             <div>
@@ -1060,7 +1027,7 @@ export const CatalogPage: React.FC = () => {
                                   {r.store_name || `Store #${r.firefly_account_id}`}
                                 </span>
                                 {isMerged && (
-                                  <span className="inline-flex items-center gap-1 text-[10px] text-indigo-700 bg-indigo-50 border border-indigo-200/80 font-medium px-1.5 py-0.2 rounded">
+                                  <span className="inline-flex items-center gap-1 text-[10px] text-emerald-800 bg-emerald-50 border border-emerald-200/80 font-medium px-1.5 py-0.2 rounded">
                                     <GitMerge className="w-2.5 h-2.5" />
                                     Merged ({r.merged_split_count || r.merged_part_prices?.length || 2}
                                     {r.merged_part_prices && r.merged_part_prices.length > 0
@@ -1093,7 +1060,7 @@ export const CatalogPage: React.FC = () => {
                                 onClick={() => handleUnmergeGroup(r.merge_group_id!)}
                                 disabled={unmergingGroupId === r.merge_group_id}
                                 title="Split merged entry back into original Firefly splits"
-                                className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-500 hover:text-rose-700 bg-white border border-slate-200 hover:border-rose-200 px-1.5 py-0.5 rounded transition-colors disabled:opacity-45"
+                                className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-600 hover:text-rose-700 bg-white border border-slate-200 hover:border-rose-200 px-1.5 py-0.5 rounded transition-colors disabled:opacity-45"
                               >
                                 <Undo2 className="w-2.5 h-2.5" />
                                 {unmergingGroupId === r.merge_group_id ? 'Restoring...' : 'Unmerge'}
@@ -1140,7 +1107,56 @@ export const CatalogPage: React.FC = () => {
                   );
                 })()
               )}
+              </div>
             </div>
+
+            {selectedMergeRecords.length > 0 && (
+              <div
+                role="region"
+                aria-label="Merge selected splits"
+                aria-live="polite"
+                className="absolute bottom-3 right-3 left-3 sm:left-auto sm:bottom-4 sm:right-5 z-20 rounded-xl bg-slate-900 text-white shadow-lg border border-slate-800 px-3.5 py-2.5 flex items-center justify-between sm:justify-start gap-3 text-xs"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <GitMerge className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <div className="truncate">
+                    <span className="font-semibold">
+                      {selectedMergeRecords.length} selected
+                    </span>
+                    <span className="mx-1.5 text-slate-400">·</span>
+                    <span className="font-semibold text-emerald-300">
+                      €{computeSelectedMergeTotal(selectedMergeRecords).toFixed(2)}
+                    </span>
+                    {selectedMergeRecords.length === 1 && (
+                      <span className="hidden sm:inline ml-2 text-[11px] text-slate-300">
+                        Pick 1+ more from same trip
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleMergeSelected}
+                    disabled={selectedMergeRecords.length < 2 || mergingSplits}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-semibold disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <GitMerge className="w-3 h-3" />
+                    {mergingSplits ? 'Merging...' : 'Merge as 1 purchase'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMergeIds([])}
+                    disabled={mergingSplits}
+                    aria-label="Clear split selection"
+                    title="Clear selection"
+                    className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 transition-colors disabled:opacity-45"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
