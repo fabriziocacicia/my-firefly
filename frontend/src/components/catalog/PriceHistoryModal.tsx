@@ -15,7 +15,6 @@ import { SplitPriceEditor } from './SplitPriceEditor';
 interface PriceHistoryModalProps {
   isOpen: boolean;
   product: Product | null;
-  refreshSignal?: number;
   onClose: () => void;
   onDataChanged: () => Promise<void> | void;
 }
@@ -153,7 +152,6 @@ const PriceHistoryRow: React.FC<PriceHistoryRowProps> = ({
 export const PriceHistoryModal: React.FC<PriceHistoryModalProps> = ({
   isOpen,
   product,
-  refreshSignal = 0,
   onClose,
   onDataChanged,
 }) => {
@@ -205,7 +203,7 @@ export const PriceHistoryModal: React.FC<PriceHistoryModalProps> = ({
     const isSameProduct = loadedProductIdRef.current === product.id;
     loadedProductIdRef.current = product.id;
     loadHistory(product, !isSameProduct);
-  }, [isOpen, product, refreshSignal, loadHistory]);
+  }, [isOpen, product, loadHistory]);
 
   const segments = useMemo(
     () => (historyData?.records ? groupPriceHistoryRecords(historyData.records) : []),
