@@ -6,8 +6,12 @@ import { ItemEditorModal } from '../catalog/ItemEditorModal';
 import { ProductCombobox } from './ProductCombobox';
 import {
   PriceInputMode,
+  computeDiscountFlag,
   computePriceFromInput,
   formatPackagingLabel,
+  formatPassiveUnitRate,
+  getEditablePaidPrice,
+  getEffectivePriceInputMode,
   toMeasureUnit,
 } from './productUtils';
 
@@ -143,7 +147,8 @@ export const TabularGridView: React.FC = () => {
       return;
     }
 
-    const computed = computePriceFromInput(priceMode, priceValue, parsedQty);
+    const activeModeForItem = getEffectivePriceInputMode(selectedProduct.sale_mode, priceMode);
+    const computed = computePriceFromInput(activeModeForItem, priceValue, parsedQty);
     if (!computed) {
       setActiveRowError('Enter a valid price.');
       return;
@@ -175,8 +180,13 @@ export const TabularGridView: React.FC = () => {
       paid_price: computed.paidPrice,
       total_price: computed.totalPrice,
       regular_price: parsedReg,
-      is_discount:
-        isDiscount || (parsedReg !== undefined && computed.paidPrice < parsedReg),
+      is_discount: computeDiscountFlag({
+        saleMode: selectedProduct.sale_mode,
+        paidUnitPrice: computed.paidPrice,
+        lineTotal: computed.lineTotal,
+        regularPrice: parsedReg,
+        explicitDiscount: isDiscount,
+      }),
     };
     addItem(input);
     resetActiveRow();
@@ -190,13 +200,23 @@ export const TabularGridView: React.FC = () => {
     }
   };
 
+  const activeIsLoose = selectedProduct?.sale_mode === 'loose_weight';
+  const effectivePriceMode = getEffectivePriceInputMode(selectedProduct?.sale_mode, priceMode);
   const parsedActiveQty = parseFloat(qty) || 0;
-  const activeComputed = computePriceFromInput(priceMode, priceValue, parsedActiveQty);
+  const activeComputed = computePriceFromInput(effectivePriceMode, priceValue, parsedActiveQty);
   const activeLineTotal = activeComputed ? activeComputed.lineTotal : 0;
+  const activeUnitRateHint =
+    activeIsLoose && selectedProduct && activeComputed
+      ? formatPassiveUnitRate(
+          activeComputed.lineTotal,
+          parsedActiveQty,
+          toMeasureUnit(selectedProduct.default_unit)
+        )
+      : null;
 
   const updateExistingNumber = (
     item: DraftReceiptItem,
-    field: 'quantity' | 'paid_price' | 'regular_price',
+    field: 'quantity' | 'paid_price' | 'total_price' | 'regular_price',
     raw: string
   ) => {
     if (field === 'regular_price' && raw.trim() === '') {
@@ -209,11 +229,11 @@ export const TabularGridView: React.FC = () => {
       if (parsed <= 0) return;
       if (item.sale_mode !== 'loose_weight' && !Number.isInteger(parsed)) return;
     }
-    if ((field === 'paid_price' || field === 'regular_price') && parsed < 0) return;
+    if ((field === 'paid_price' || field === 'total_price' || field === 'regular_price') && parsed < 0) {
+      return;
+    }
     updateItem(item.temp_id, { [field]: parsed });
   };
-
-  const activeIsLoose = selectedProduct?.sale_mode === 'loose_weight';
 
   return (
     <div className="space-y-2">
@@ -233,7 +253,12 @@ export const TabularGridView: React.FC = () => {
           </thead>
 
           <tbody className="divide-y divide-slate-100">
-            {draftItems.map((item, idx) => (
+            {draftItems.map((item, idx) => {
+              const isLooseRow = item.sale_mode === 'loose_weight';
+              const passiveRateHint = isLooseRow
+                ? formatPassiveUnitRate(item.line_total, item.quantity, item.unit)
+                : null;
+              return (
               <tr
                 key={item.temp_id}
                 tabIndex={-1}
@@ -281,16 +306,16 @@ export const TabularGridView: React.FC = () => {
                 <td className="px-2 py-2">
                   <div className="flex items-center space-x-1">
                     <CommittedNumberInput
-                      step={item.sale_mode === 'loose_weight' ? 'any' : '1'}
-                      min={item.sale_mode === 'loose_weight' ? 0.001 : 1}
-                      integerOnly={item.sale_mode !== 'loose_weight'}
+                      step={isLooseRow ? 'any' : '1'}
+                      min={isLooseRow ? 0.001 : 1}
+                      integerOnly={!isLooseRow}
                       value={item.quantity}
                       onCommit={next => {
                         if (next !== undefined) updateExistingNumber(item, 'quantity', String(next));
                       }}
                       className="w-full px-2 py-1 border border-slate-200 rounded-md text-xs"
                     />
-                    {item.sale_mode === 'loose_weight' && (
+                    {isLooseRow && (
                       <span className="text-[11px] text-slate-500 font-medium">
                         {item.unit}
                       </span>
@@ -301,12 +326,18 @@ export const TabularGridView: React.FC = () => {
                   <CommittedNumberInput
                     step="0.01"
                     min={0}
-                    value={item.paid_price}
+                    value={getEditablePaidPrice(item)}
                     onCommit={next => {
-                      if (next !== undefined) updateExistingNumber(item, 'paid_price', String(next));
+                      if (next !== undefined) {
+                        updateExistingNumber(
+                          item,
+                          isLooseRow ? 'total_price' : 'paid_price',
+                          String(next)
+                        );
+                      }
                     }}
                     className="w-full px-2 py-1 border border-slate-200 rounded-md text-xs font-semibold"
-                    title="Unit price (€)"
+                    title={isLooseRow ? 'Total price paid (€)' : 'Unit price (€)'}
                   />
                 </td>
                 <td className="px-2 py-2">
@@ -320,6 +351,7 @@ export const TabularGridView: React.FC = () => {
                       updateExistingNumber(item, 'regular_price', next !== undefined ? String(next) : '')
                     }
                     className="w-full px-2 py-1 border border-slate-200 rounded-md text-xs"
+                    title={isLooseRow ? 'Regular price for this weight (€)' : 'Regular unit price (€)'}
                   />
                 </td>
                 <td className="px-2 py-2 text-center">
@@ -333,7 +365,10 @@ export const TabularGridView: React.FC = () => {
                   />
                 </td>
                 <td className="px-3 py-2 text-right font-bold text-slate-900">
-                  €{item.line_total.toFixed(2)}
+                  <div>€{item.line_total.toFixed(2)}</div>
+                  {passiveRateHint && (
+                    <div className="text-[10px] font-normal text-slate-400">{passiveRateHint}</div>
+                  )}
                 </td>
                 <td className="px-3 py-2 text-right">
                   <button
@@ -346,7 +381,8 @@ export const TabularGridView: React.FC = () => {
                   </button>
                 </td>
               </tr>
-            ))}
+              );
+            })}
 
             {/* Uncommitted Active Entry Row */}
             <tr
@@ -436,34 +472,37 @@ export const TabularGridView: React.FC = () => {
                     value={priceValue}
                     onChange={e => setPriceValue(e.target.value)}
                     onKeyDown={handlePriceKeyDown}
+                    title={activeIsLoose ? 'Total price paid (€)' : undefined}
                     className="w-full min-w-0 px-2 py-1.5 border border-slate-300 rounded-md text-xs font-semibold bg-white"
                   />
-                  <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden shrink-0 text-[10px] font-semibold">
-                    <button
-                      type="button"
-                      onClick={() => setPriceMode('unit')}
-                      className={`px-1.5 py-1 ${
-                        priceMode === 'unit'
-                          ? 'bg-blue-600 text-white'
-                          : 'text-slate-600 hover:bg-slate-50'
-                      }`}
-                      title="Enter unit price"
-                    >
-                      Unit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPriceMode('total')}
-                      className={`px-1.5 py-1 ${
-                        priceMode === 'total'
-                          ? 'bg-blue-600 text-white'
-                          : 'text-slate-600 hover:bg-slate-50'
-                      }`}
-                      title="Enter total line price"
-                    >
-                      Tot
-                    </button>
-                  </div>
+                  {!activeIsLoose && (
+                    <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden shrink-0 text-[10px] font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => setPriceMode('unit')}
+                        className={`px-1.5 py-1 ${
+                          priceMode === 'unit'
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-600 hover:bg-slate-50'
+                        }`}
+                        title="Enter unit price"
+                      >
+                        Unit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPriceMode('total')}
+                        className={`px-1.5 py-1 ${
+                          priceMode === 'total'
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-600 hover:bg-slate-50'
+                        }`}
+                        title="Enter total line price"
+                      >
+                        Tot
+                      </button>
+                    </div>
+                  )}
                 </div>
               </td>
               <td className="px-2 py-2.5">
@@ -475,6 +514,7 @@ export const TabularGridView: React.FC = () => {
                   value={regularPrice}
                   onChange={e => setRegularPrice(e.target.value)}
                   onKeyDown={handlePriceKeyDown}
+                  title={activeIsLoose ? 'Regular price for this weight (€)' : 'Regular unit price (€)'}
                   className="w-full px-2 py-1.5 border border-slate-300 rounded-md text-xs bg-white"
                 />
               </td>
@@ -493,7 +533,10 @@ export const TabularGridView: React.FC = () => {
                 </button>
               </td>
               <td className="px-3 py-2.5 text-right font-bold text-slate-700">
-                €{activeLineTotal.toFixed(2)}
+                <div>€{activeLineTotal.toFixed(2)}</div>
+                {activeUnitRateHint && (
+                  <div className="text-[10px] font-normal text-slate-400">{activeUnitRateHint}</div>
+                )}
               </td>
               <td className="px-3 py-2.5 text-right">
                 <button

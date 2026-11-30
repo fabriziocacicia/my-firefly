@@ -8,6 +8,7 @@ from sqlmodel import SQLModel, Session, select
 
 from app.core.database import configure_sqlite_pragmas, get_session
 from app.main import app
+from app.models.price import PriceRecord
 from app.models.product import Product
 from app.models.tag import Tag, TagImplication
 from app.services.pricing import normalize_unit_price
@@ -434,6 +435,111 @@ class CanonicalItemsAndReceiptsTests(unittest.TestCase):
         card_sum = sum(round(float(s["amount"]) * 100) for s in captured[1]["transactions"])
         self.assertEqual(voucher_sum, 500)
         self.assertEqual(card_sum, 400)
+
+    def test_loose_weight_receipt_resolves_total_price_and_regular_total_price(self):
+        banane = self.client.post(
+            "/api/v1/products/",
+            json={
+                "name": "Banane Bio",
+                "sale_mode": "loose_weight",
+                "default_unit": "kg",
+                "firefly_category_name": "Groceries",
+                "tag_ids": [self.tag_ids["Mele"], self.tag_ids["Bio"]],
+            },
+        ).json()
+
+        mock_expense = AsyncMock(
+            return_value={"id": "50", "attributes": {"name": "Conad", "type": "expense", "active": True}}
+        )
+        with patch("app.api.v1.receipts.firefly_client.get_expense_account", new=mock_expense):
+            # regular_total_price (2.70) > total_price (2.56), even though 2.70 < 2.56/0.928 (2.7586)
+            resp = self.client.post(
+                "/api/v1/receipts/",
+                json={
+                    "firefly_account_id": 50,
+                    "purchase_date": "2026-11-29",
+                    "purchase_time": "12:00:00",
+                    "items": [
+                        {
+                            "product_id": banane["id"],
+                            "quantity": 0.928,
+                            "total_price": 2.56,
+                            "regular_total_price": 2.70,
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(resp.status_code, 200)
+            rec = resp.json()
+            self.assertEqual(rec["total_amount"], 2.56)
+            item = rec["items"][0]
+            self.assertEqual(item["line_total"], 2.56)
+            self.assertEqual(item["paid_price"], round(2.56 / 0.928, 4))
+            self.assertEqual(item["regular_price"], round(2.70 / 0.928, 4))
+            self.assertTrue(item["is_discount"])
+
+            with Session(self.engine) as session:
+                pr = session.exec(select(PriceRecord).where(PriceRecord.product_id == banane["id"])).one()
+                self.assertEqual(pr.paid_price, round(2.56 / 0.928, 4))
+                self.assertEqual(pr.regular_price, round(2.70 / 0.928, 4))
+                self.assertTrue(pr.is_discount)
+                self.assertEqual(pr.normalized_unit_price, round(round(2.56 / 0.928, 4), 3))
+                self.assertEqual(pr.normalized_regular_price, round(round(2.70 / 0.928, 4), 3))
+
+            bad_reg = self.client.post(
+                "/api/v1/receipts/",
+                json={
+                    "firefly_account_id": 50,
+                    "purchase_date": "2026-11-29",
+                    "purchase_time": "12:00:00",
+                    "items": [
+                        {
+                            "product_id": banane["id"],
+                            "quantity": 0.928,
+                            "total_price": 2.56,
+                            "regular_total_price": -1.0,
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(bad_reg.status_code, 422)
+
+            equal_reg = self.client.post(
+                "/api/v1/receipts/",
+                json={
+                    "firefly_account_id": 50,
+                    "purchase_date": "2026-11-29",
+                    "purchase_time": "12:00:00",
+                    "items": [
+                        {
+                            "product_id": banane["id"],
+                            "quantity": 0.928,
+                            "total_price": 2.56,
+                            "regular_total_price": 2.56,
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(equal_reg.status_code, 200)
+            self.assertFalse(equal_reg.json()["items"][0]["is_discount"])
+
+            inf_reg = self.client.post(
+                "/api/v1/receipts/",
+                json={
+                    "firefly_account_id": 50,
+                    "purchase_date": "2026-11-29",
+                    "purchase_time": "12:00:00",
+                    "items": [
+                        {
+                            "product_id": banane["id"],
+                            "quantity": 0.928,
+                            "total_price": 2.56,
+                            "regular_total_price": "inf",
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(inf_reg.status_code, 422)
 
 
 if __name__ == "__main__":

@@ -6,8 +6,12 @@ import { ItemEditorModal } from '../catalog/ItemEditorModal';
 import { ProductCombobox } from './ProductCombobox';
 import {
   PriceInputMode,
+  computeDiscountFlag,
   computePriceFromInput,
   formatPackagingLabel,
+  formatPassiveUnitRate,
+  getEditablePaidPrice,
+  getEffectivePriceInputMode,
   toMeasureUnit,
 } from './productUtils';
 
@@ -91,7 +95,10 @@ export const CardStreamView: React.FC = () => {
     setCategoryName(item.firefly_category_name);
     setEffectiveTagNames(item.effective_tag_names || []);
     setQty(String(item.quantity));
-    if (item.total_price !== undefined) {
+    if (item.sale_mode === 'loose_weight') {
+      setPriceMode('total');
+      setPriceValue(String(getEditablePaidPrice(item)));
+    } else if (item.total_price !== undefined) {
       setPriceMode('total');
       setPriceValue(String(item.total_price));
     } else {
@@ -120,7 +127,8 @@ export const CardStreamView: React.FC = () => {
       return;
     }
 
-    const computed = computePriceFromInput(priceMode, priceValue, parsedQty);
+    const activeModeForItem = getEffectivePriceInputMode(saleMode, priceMode);
+    const computed = computePriceFromInput(activeModeForItem, priceValue, parsedQty);
     if (!computed) {
       setFormError('Enter a valid price.');
       return;
@@ -147,8 +155,13 @@ export const CardStreamView: React.FC = () => {
       paid_price: computed.paidPrice,
       total_price: computed.totalPrice,
       regular_price: parsedReg,
-      is_discount:
-        isDiscount || (parsedReg !== undefined && computed.paidPrice < parsedReg),
+      is_discount: computeDiscountFlag({
+        saleMode,
+        paidUnitPrice: computed.paidPrice,
+        lineTotal: computed.lineTotal,
+        regularPrice: parsedReg,
+        explicitDiscount: isDiscount,
+      }),
     };
 
     if (editingTempId) {
@@ -168,9 +181,14 @@ export const CardStreamView: React.FC = () => {
     }
   };
 
+  const isLoose = saleMode === 'loose_weight';
+  const effectivePriceMode = getEffectivePriceInputMode(saleMode, priceMode);
   const parsedQty = parseFloat(qty) || 0;
-  const computedPreview = computePriceFromInput(priceMode, priceValue, parsedQty);
+  const computedPreview = computePriceFromInput(effectivePriceMode, priceValue, parsedQty);
   const previewLineTotal = computedPreview ? computedPreview.lineTotal : 0;
+  const previewUnitRate = isLoose
+    ? formatPassiveUnitRate(previewLineTotal, parsedQty, unit)
+    : null;
 
   // Prepend newest items at the top of the Register Tape while preserving original #
   const reversedTape = [...draftItems]
@@ -190,6 +208,9 @@ export const CardStreamView: React.FC = () => {
           </h2>
           <span className="text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full">
             Line: €{previewLineTotal.toFixed(2)}
+            {previewUnitRate ? (
+              <span className="font-normal text-blue-600 ml-1">({previewUnitRate})</span>
+            ) : null}
           </span>
         </div>
 
@@ -238,13 +259,13 @@ export const CardStreamView: React.FC = () => {
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              {saleMode === 'loose_weight' ? `Weight (${unit})` : 'Quantity (packs)'}
+              {isLoose ? `Weight (${unit})` : 'Quantity (packs)'}
             </label>
             <input
               ref={qtyInputRef}
               type="number"
-              step={saleMode === 'loose_weight' ? 'any' : '1'}
-              min={saleMode === 'loose_weight' ? '0.001' : '1'}
+              step={isLoose ? 'any' : '1'}
+              min={isLoose ? '0.001' : '1'}
               value={qty}
               onChange={e => setQty(e.target.value)}
               className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm"
@@ -253,28 +274,34 @@ export const CardStreamView: React.FC = () => {
           <div>
             <div className="flex items-center justify-between mb-1">
               <label className="block text-xs font-semibold text-slate-700">
-                {priceMode === 'unit' ? 'Unit Price (€) *' : 'Total Price (€) *'}
+                {isLoose
+                  ? 'Paid Price (€) *'
+                  : priceMode === 'unit'
+                    ? 'Unit Price (€) *'
+                    : 'Total Price (€) *'}
               </label>
-              <div className="inline-flex rounded-md border border-slate-300 bg-slate-50 overflow-hidden text-[10px] font-semibold">
-                <button
-                  type="button"
-                  onClick={() => setPriceMode('unit')}
-                  className={`px-1.5 py-0.5 ${
-                    priceMode === 'unit' ? 'bg-blue-600 text-white' : 'text-slate-600'
-                  }`}
-                >
-                  Unit
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPriceMode('total')}
-                  className={`px-1.5 py-0.5 ${
-                    priceMode === 'total' ? 'bg-blue-600 text-white' : 'text-slate-600'
-                  }`}
-                >
-                  Total
-                </button>
-              </div>
+              {!isLoose && (
+                <div className="inline-flex rounded-md border border-slate-300 bg-slate-50 overflow-hidden text-[10px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setPriceMode('unit')}
+                    className={`px-1.5 py-0.5 ${
+                      priceMode === 'unit' ? 'bg-blue-600 text-white' : 'text-slate-600'
+                    }`}
+                  >
+                    Unit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPriceMode('total')}
+                    className={`px-1.5 py-0.5 ${
+                      priceMode === 'total' ? 'bg-blue-600 text-white' : 'text-slate-600'
+                    }`}
+                  >
+                    Total
+                  </button>
+                </div>
+              )}
             </div>
             <input
               type="number"
@@ -291,7 +318,7 @@ export const CardStreamView: React.FC = () => {
 
         <div>
           <label className="block text-xs font-semibold text-slate-700 mb-1">
-            Regular Shelf Unit Price (€)
+            {isLoose ? 'Regular Price for Weight (€)' : 'Regular Shelf Unit Price (€)'}
           </label>
           <input
             type="number"
@@ -370,6 +397,10 @@ export const CardStreamView: React.FC = () => {
           <div className="mt-3 space-y-2 max-h-[65vh] overflow-y-auto pr-1">
             {reversedTape.map(({ item, lineNumber }) => {
               const isEditing = editingTempId === item.temp_id;
+              const isLooseRow = item.sale_mode === 'loose_weight';
+              const passiveRate = isLooseRow
+                ? formatPassiveUnitRate(item.line_total, item.quantity, item.unit)
+                : null;
               return (
                 <div
                   key={item.temp_id}
@@ -396,15 +427,25 @@ export const CardStreamView: React.FC = () => {
                         )}
                       </div>
                       <div className="text-xs text-slate-500 mt-0.5">
-                        {item.quantity} × €{item.paid_price.toFixed(2)} •{' '}
-                        {formatPackagingLabel(
-                          item.sale_mode,
-                          item.pack_count,
-                          item.unit_size,
-                          item.package_size,
-                          item.unit
+                        {isLooseRow ? (
+                          <>
+                            {item.quantity} {item.unit}
+                            {passiveRate ? ` • ${passiveRate}` : ''}
+                            {item.firefly_category_name ? ` • ${item.firefly_category_name}` : ''}
+                          </>
+                        ) : (
+                          <>
+                            {item.quantity} × €{item.paid_price.toFixed(2)} •{' '}
+                            {formatPackagingLabel(
+                              item.sale_mode,
+                              item.pack_count,
+                              item.unit_size,
+                              item.package_size,
+                              item.unit
+                            )}
+                            {item.firefly_category_name ? ` • ${item.firefly_category_name}` : ''}
+                          </>
                         )}
-                        {item.firefly_category_name ? ` • ${item.firefly_category_name}` : ''}
                       </div>
                     </div>
                   </div>
