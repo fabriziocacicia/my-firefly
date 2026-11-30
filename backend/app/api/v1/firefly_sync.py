@@ -25,6 +25,7 @@ from app.services.firefly_backlog import (
     BacklogSplitsResponse,
     BacklogUnlinkRequest,
     count_needs_attention,
+    dissolve_merge_groups,
     fetch_prices_by_journal_ids,
     fetch_splits_by_journal_ids,
     query_attention_queue,
@@ -426,6 +427,10 @@ def ignore_backlog_splits(
     session: Session = Depends(get_session),
 ):
     splits = fetch_splits_by_journal_ids(session, req.transaction_journal_ids)
+    if req.ignored:
+        group_ids = {s.merge_group_id for s in splits if s.merge_group_id is not None}
+        if group_ids:
+            dissolve_merge_groups(session, group_ids)
     for s in splits:
         s.is_ignored = req.ignored
         if req.ignored:
@@ -442,6 +447,9 @@ def unlink_backlog_splits(
 ):
     """Unlinks cached Firefly splits back to the unassociated backlog locally without touching Firefly III."""
     splits = fetch_splits_by_journal_ids(session, req.transaction_journal_ids)
+    group_ids = {s.merge_group_id for s in splits if s.merge_group_id is not None}
+    if group_ids:
+        dissolve_merge_groups(session, group_ids)
     for s in splits:
         s.linked_product_id = None
         s.is_ignored = False

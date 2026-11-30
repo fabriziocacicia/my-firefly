@@ -16,6 +16,7 @@ from app.models.price import (
 )
 from app.models.product import Product
 from app.services.firefly import firefly_client
+from app.services.firefly_backlog import dissolve_merge_groups
 from app.services.pricing import compute_deal_analysis, normalize_unit_price
 
 router = APIRouter(prefix="/prices", tags=["Price Intelligence & History"])
@@ -443,28 +444,7 @@ def unmerge_price_records(
     if not group:
         raise HTTPException(status_code=404, detail="Merge group not found")
 
-    for sp in session.exec(
-        select(FireflySyncedSplit).where(
-            FireflySyncedSplit.merge_group_id == merge_group_id
-        )
-    ).all():
-        sp.merge_group_id = None
-        session.add(sp)
-
-    for member in session.exec(
-        select(PriceRecord).where(
-            PriceRecord.merged_into_group_id == merge_group_id
-        )
-    ).all():
-        member.merged_into_group_id = None
-        session.add(member)
-
-    for canonical in session.exec(
-        select(PriceRecord).where(PriceRecord.merge_group_id == merge_group_id)
-    ).all():
-        session.delete(canonical)
-
-    session.delete(group)
+    dissolve_merge_groups(session, {merge_group_id})
     session.commit()
     return Response(status_code=204)
 

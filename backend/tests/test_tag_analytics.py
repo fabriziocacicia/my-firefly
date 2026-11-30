@@ -1,5 +1,6 @@
 import unittest
 from datetime import date
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -272,6 +273,105 @@ class TagAnalyticsTests(unittest.TestCase):
         all_resp = self.client.get("/api/v1/analytics/tags")
         self.assertEqual(all_resp.status_code, 200)
         self.assertEqual(all_resp.json()["matching_item_count"], 3)
+
+    def test_merged_voucher_splits_count_as_single_purchase_with_exact_spend_and_unit_price(self):
+        with Session(self.engine) as session:
+            pasta = session.exec(
+                select(Product).where(Product.name == "Pasta Bio 500g")
+            ).first()
+            pasta_id = pasta.id
+            s1 = FireflySyncedSplit(
+                transaction_journal_id=8801,
+                firefly_transaction_id=880,
+                tx_date=date(2026, 11, 25),
+                tx_time="19:15:00",
+                amount_cents=90,
+                description="Pasta Bio",
+                normalized_description="pasta bio",
+                firefly_expense_account_id=20,
+                linked_product_id=pasta_id,
+            )
+            s2 = FireflySyncedSplit(
+                transaction_journal_id=8802,
+                firefly_transaction_id=881,
+                tx_date=date(2026, 11, 25),
+                tx_time="19:15:00",
+                amount_cents=60,
+                description="Pasta Bio",
+                normalized_description="pasta bio",
+                firefly_expense_account_id=20,
+                linked_product_id=pasta_id,
+            )
+            p1 = PriceRecord(
+                product_id=pasta_id,
+                firefly_account_id=20,
+                recorded_date=date(2026, 11, 25),
+                regular_price=0.90,
+                paid_price=0.90,
+                quantity=1.0,
+                unit="g",
+                package_size=500.0,
+                normalized_unit_price=1.80,
+                normalized_regular_price=1.80,
+                firefly_transaction_id=880,
+                transaction_journal_id=8801,
+                source_type="firefly_sync",
+            )
+            p2 = PriceRecord(
+                product_id=pasta_id,
+                firefly_account_id=20,
+                recorded_date=date(2026, 11, 25),
+                regular_price=0.60,
+                paid_price=0.60,
+                quantity=1.0,
+                unit="g",
+                package_size=500.0,
+                normalized_unit_price=1.20,
+                normalized_regular_price=1.20,
+                firefly_transaction_id=881,
+                transaction_journal_id=8802,
+                source_type="firefly_sync",
+            )
+            session.add_all([s1, s2, p1, p2])
+            session.commit()
+            session.refresh(p1)
+            session.refresh(p2)
+            p1_id, p2_id = p1.id, p2.id
+
+        # Query Alimentari + Bio? Better: query only Bio and inspect Pasta Bio item
+        before = self.client.get(
+            f"/api/v1/analytics/tags?tag_ids={self.tag_ids['Bio']}&start_date=2026-11-24"
+        ).json()
+        self.assertEqual(before["total_spend"], 1.50)
+        self.assertEqual(before["total_purchases"], 2)
+        self.assertEqual(before["items"][0]["min_unit_price"], 1.2)
+
+        with patch(
+            "app.api.v1.prices.firefly_client.resolve_expense_account_names",
+            new=AsyncMock(return_value={20: "Conad"}),
+        ):
+            merge_resp = self.client.post(
+                "/api/v1/prices/merge",
+                json={"product_id": pasta_id, "price_record_ids": [p1_id, p2_id]},
+            )
+            self.assertEqual(merge_resp.status_code, 201)
+            group_id = merge_resp.json()["merge_group_id"]
+
+        after = self.client.get(
+            f"/api/v1/analytics/tags?tag_ids={self.tag_ids['Bio']}&start_date=2026-11-24"
+        ).json()
+        self.assertEqual(after["total_spend"], 1.50)
+        self.assertEqual(after["total_purchases"], 1)
+        self.assertEqual(after["items"][0]["purchase_count"], 1)
+        self.assertEqual(after["items"][0]["min_unit_price"], 3.0)
+
+        # Unmerge restores purchase count back to 2
+        self.assertEqual(self.client.delete(f"/api/v1/prices/merge/{group_id}").status_code, 204)
+        restored = self.client.get(
+            f"/api/v1/analytics/tags?tag_ids={self.tag_ids['Bio']}&start_date=2026-11-24"
+        ).json()
+        self.assertEqual(restored["total_spend"], 1.50)
+        self.assertEqual(restored["total_purchases"], 2)
 
 
 if __name__ == "__main__":

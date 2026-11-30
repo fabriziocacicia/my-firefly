@@ -15,6 +15,7 @@ from app.models.price import PriceRecord
 from app.models.product import Product, format_firefly_description
 from app.models.tag import Tag
 from app.services.firefly import firefly_client
+from app.services.firefly_backlog import dissolve_merge_groups
 from app.services.pricing import normalize_unit_price
 from app.services.taxonomy import expand_tags_ordered, get_implication_map
 
@@ -316,10 +317,57 @@ def _upsert_price_record_for_split_values(
         )
     ).first()
     if existing:
+        if existing.merged_into_group_id is not None and existing.product_id != product_id:
+            dissolve_merge_groups(session, {existing.merged_into_group_id})
+            session.flush()
+
         existing.firefly_account_id = split.firefly_expense_account_id
         existing.recorded_date = split.tx_date
         existing.paid_price = paid_price
         existing.firefly_transaction_id = split.firefly_transaction_id
+
+        if existing.merged_into_group_id is not None:
+            if not existing.is_discount:
+                existing.regular_price = paid_price
+            session.add(existing)
+            canonical = session.exec(
+                select(PriceRecord).where(
+                    PriceRecord.merge_group_id == existing.merged_into_group_id
+                )
+            ).first()
+            if canonical is not None:
+                group_splits = session.exec(
+                    select(FireflySyncedSplit).where(
+                        FireflySyncedSplit.merge_group_id == existing.merged_into_group_id
+                    )
+                ).all()
+                combined_cents = sum(sp.amount_cents for sp in group_splits)
+                combined_paid = round(combined_cents / 100.0, 2)
+                canonical.paid_price = combined_paid
+                canonical.recorded_date = split.tx_date
+                canonical.firefly_account_id = split.firefly_expense_account_id
+                if not canonical.is_discount:
+                    canonical.regular_price = combined_paid
+                if canonical.quantity is not None and canonical.quantity > 0:
+                    pkg = (
+                        canonical.package_size
+                        if canonical.package_size is not None and canonical.package_size > 0
+                        else eff_pkg_size
+                    )
+                    canonical.normalized_unit_price = normalize_unit_price(
+                        price=combined_paid,
+                        quantity=canonical.quantity,
+                        unit=canonical.unit or default_unit,
+                        package_size=pkg,
+                    )
+                    canonical.normalized_regular_price = normalize_unit_price(
+                        price=canonical.regular_price,
+                        quantity=canonical.quantity,
+                        unit=canonical.unit or default_unit,
+                        package_size=pkg,
+                    )
+                session.add(canonical)
+            return
 
         if existing.product_id == product_id:
             if not existing.is_discount:

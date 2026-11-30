@@ -140,17 +140,25 @@ def get_tag_analytics(
         split_query = split_query.where(FireflySyncedSplit.tx_date >= start_date)
     if end_date is not None:
         split_query = split_query.where(FireflySyncedSplit.tx_date <= end_date)
+    seen_merge_groups: set[int] = set()
     for split in session.exec(split_query).all():
         if split.firefly_transaction_id in pushed_ff_tx_ids:
             continue
         if split.linked_product_id is not None:
             spend_cents_by_pid[split.linked_product_id] += split.amount_cents
-            count_by_pid[split.linked_product_id] += 1
+            if split.merge_group_id is None:
+                count_by_pid[split.linked_product_id] += 1
+            elif split.merge_group_id not in seen_merge_groups:
+                seen_merge_groups.add(split.merge_group_id)
+                count_by_pid[split.linked_product_id] += 1
 
-    # 3. Normalized unit-price intelligence from PriceRecords
+    # 3. Normalized unit-price intelligence from PriceRecords (excluding hidden merged split halves)
     price_query = (
         select(PriceRecord)
-        .where(PriceRecord.product_id.in_(matched_ids))
+        .where(
+            PriceRecord.product_id.in_(matched_ids),
+            PriceRecord.merged_into_group_id.is_(None),
+        )
         .order_by(PriceRecord.recorded_date.asc(), PriceRecord.id.asc())
     )
     if start_date is not None:

@@ -2084,6 +2084,188 @@ class FireflyBacklogSyncTests(unittest.TestCase):
                 422,
             )
 
+    def test_merged_splits_excluded_from_attention_queue_preserved_on_sync_and_dissolved_on_unlink(self):
+        with Session(self.engine) as session:
+            s1 = FireflySyncedSplit(
+                transaction_journal_id=7011,
+                firefly_transaction_id=701,
+                tx_date=date(2026, 11, 20),
+                tx_time="18:34:00",
+                amount_cents=90,
+                description="Mele Rosse Bio",
+                normalized_description="mele rosse bio",
+                firefly_expense_account_id=20,
+                firefly_expense_account_name="Conad",
+                linked_product_id=self.product_id,
+            )
+            s2 = FireflySyncedSplit(
+                transaction_journal_id=7021,
+                firefly_transaction_id=702,
+                tx_date=date(2026, 11, 20),
+                tx_time="18:34:00",
+                amount_cents=60,
+                description="Mele Rosse Bio",
+                normalized_description="mele rosse bio",
+                firefly_expense_account_id=20,
+                firefly_expense_account_name="Conad",
+                linked_product_id=self.product_id,
+            )
+            p1 = PriceRecord(
+                product_id=self.product_id,
+                firefly_account_id=20,
+                recorded_date=date(2026, 11, 20),
+                regular_price=0.90,
+                paid_price=0.90,
+                quantity=None,
+                unit="g",
+                firefly_transaction_id=701,
+                transaction_journal_id=7011,
+                source_type="firefly_sync",
+                verification_status="missing",
+            )
+            p2 = PriceRecord(
+                product_id=self.product_id,
+                firefly_account_id=20,
+                recorded_date=date(2026, 11, 20),
+                regular_price=0.60,
+                paid_price=0.60,
+                quantity=None,
+                unit="g",
+                firefly_transaction_id=702,
+                transaction_journal_id=7021,
+                source_type="firefly_sync",
+                verification_status="missing",
+            )
+            session.add_all([s1, s2, p1, p2])
+            session.commit()
+            session.refresh(p1)
+            session.refresh(p2)
+            p1_id, p2_id = p1.id, p2.id
+
+        with patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new=AsyncMock(return_value={20: "Conad"})):
+            merge_resp = self.client.post(
+                "/api/v1/prices/merge",
+                json={"product_id": self.product_id, "price_record_ids": [p1_id, p2_id]},
+            )
+            self.assertEqual(merge_resp.status_code, 201)
+            group_id = merge_resp.json()["merge_group_id"]
+
+        # Attention queue & status badge must NOT surface the 2 hidden missing member records
+        att_resp = self.client.get("/api/v1/firefly-sync/backlog/attention")
+        self.assertEqual(att_resp.status_code, 200)
+        self.assertEqual(att_resp.json()["missing_count"], 0)
+        self.assertEqual(att_resp.json()["items"], [])
+        status_resp = self.client.get("/api/v1/firefly-sync/status")
+        self.assertEqual(status_resp.status_code, 200)
+        self.assertEqual(status_resp.json()["needs_attention_count"], 0)
+
+        # Re-syncing Firefly preserves merge_group_id and tx_time
+        mock_txs = [
+            {
+                "id": "701",
+                "attributes": {
+                    "transactions": [
+                        {
+                            "transaction_journal_id": "7011",
+                            "type": "withdrawal",
+                            "date": "2026-11-20T18:34:00+00:00",
+                            "amount": "0.90",
+                            "description": "Mele Rosse Bio",
+                            "destination_id": "20",
+                            "destination_name": "Conad",
+                            "category_name": "Groceries",
+                            "tags": [],
+                        }
+                    ]
+                },
+            },
+            {
+                "id": "702",
+                "attributes": {
+                    "transactions": [
+                        {
+                            "transaction_journal_id": "7021",
+                            "type": "withdrawal",
+                            "date": "2026-11-20T18:34:00+00:00",
+                            "amount": "0.60",
+                            "description": "Mele Rosse Bio",
+                            "destination_id": "20",
+                            "destination_name": "Conad",
+                            "category_name": "Groceries",
+                            "tags": [],
+                        }
+                    ]
+                },
+            },
+        ]
+        with patch("app.api.v1.firefly_sync.firefly_client.get_all_transactions", new=AsyncMock(return_value=mock_txs)):
+            resync = self.client.post("/api/v1/firefly-sync/transactions", params={"mode": "full"})
+            self.assertEqual(resync.status_code, 200)
+
+        with Session(self.engine) as session:
+            for jid in (7011, 7021):
+                sp = session.exec(
+                    select(FireflySyncedSplit).where(FireflySyncedSplit.transaction_journal_id == jid)
+                ).first()
+                self.assertEqual(sp.merge_group_id, group_id)
+
+        # Propagating product updates BOTH underlying Firefly transactions
+        updated_txs: list[int] = []
+
+        async def mock_get_tx(tx_id: int):
+            jid = 7011 if tx_id == 701 else 7021
+            amt = "0.90" if tx_id == 701 else "0.60"
+            return {
+                "id": str(tx_id),
+                "attributes": {
+                    "group_title": None,
+                    "transactions": [
+                        {
+                            "transaction_journal_id": str(jid),
+                            "type": "withdrawal",
+                            "date": "2026-11-20T18:34:00+00:00",
+                            "amount": amt,
+                            "description": "Mele Rosse Bio",
+                            "source_id": "1",
+                            "destination_id": "20",
+                            "category_name": "Groceries",
+                            "tags": [],
+                        }
+                    ],
+                },
+            }
+
+        async def mock_put_tx(tx_id: int, payload: dict):
+            updated_txs.append(tx_id)
+            return {"data": {"id": str(tx_id)}}
+
+        with (
+            patch("app.services.firefly_sync_jobs.firefly_client.get_transaction_by_id", side_effect=mock_get_tx),
+            patch("app.services.firefly_sync_jobs.firefly_client.update_transaction", side_effect=mock_put_tx),
+        ):
+            prop_resp = self.client.post(f"/api/v1/products/{self.product_id}/propagate-firefly")
+            self.assertEqual(prop_resp.status_code, 202)
+            self._wait_for_job(prop_resp.json()["id"])
+
+        self.assertEqual(set(updated_txs), {701, 702})
+
+        # Unlinking one split dissolves the merge group and restores sibling split cleanly
+        unlink_resp = self.client.post(
+            "/api/v1/firefly-sync/backlog/unlink",
+            json={"transaction_journal_ids": [7011]},
+        )
+        self.assertEqual(unlink_resp.status_code, 200)
+        with Session(self.engine) as session:
+            sp_7021 = session.exec(
+                select(FireflySyncedSplit).where(FireflySyncedSplit.transaction_journal_id == 7021)
+            ).first()
+            self.assertIsNone(sp_7021.merge_group_id)
+            remaining_prices = session.exec(
+                select(PriceRecord).where(PriceRecord.product_id == self.product_id)
+            ).all()
+            self.assertEqual([r.transaction_journal_id for r in remaining_prices], [7021])
+            self.assertIsNone(remaining_prices[0].merged_into_group_id)
+
 
 if __name__ == "__main__":
     unittest.main()

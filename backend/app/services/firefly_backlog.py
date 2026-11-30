@@ -24,7 +24,7 @@ from app.models.firefly_backlog_schemas import (
     StoreFilterOption,
 )
 from app.models.firefly_cache import FireflySyncedSplit
-from app.models.price import PriceRecord
+from app.models.price import PriceRecord, SplitMergeGroup
 from app.models.product import (
     ItemFireflyAlias,
     Product,
@@ -69,6 +69,39 @@ def fetch_prices_by_journal_ids(
             stmt = stmt.where(PriceRecord.source_type == source_type)
         rows.extend(session.exec(stmt).all())
     return rows
+
+
+def dissolve_merge_groups(session: Session, group_ids: set[int]) -> None:
+    """Dissolves split merge groups, restoring member PriceRecords without touching Firefly III."""
+    valid_ids = [gid for gid in group_ids if gid is not None]
+    if not valid_ids:
+        return
+    for batch in chunked(valid_ids):
+        for sp in session.exec(
+            select(FireflySyncedSplit).where(
+                FireflySyncedSplit.merge_group_id.in_(batch)
+            )
+        ).all():
+            sp.merge_group_id = None
+            session.add(sp)
+
+        for member in session.exec(
+            select(PriceRecord).where(
+                PriceRecord.merged_into_group_id.in_(batch)
+            )
+        ).all():
+            member.merged_into_group_id = None
+            session.add(member)
+
+        for canonical in session.exec(
+            select(PriceRecord).where(PriceRecord.merge_group_id.in_(batch))
+        ).all():
+            session.delete(canonical)
+
+        for grp in session.exec(
+            select(SplitMergeGroup).where(SplitMergeGroup.id.in_(batch))
+        ).all():
+            session.delete(grp)
 
 
 def parse_split_tags(tags_json: Optional[str]) -> List[str]:
@@ -276,7 +309,10 @@ def count_needs_attention(session: Session) -> int:
             FireflySyncedSplit,
             FireflySyncedSplit.transaction_journal_id == PriceRecord.transaction_journal_id,
         )
-        .where(PriceRecord.verification_status.in_(["missing", "needs_review"]))
+        .where(
+            PriceRecord.verification_status.in_(["missing", "needs_review"]),
+            PriceRecord.merged_into_group_id.is_(None),
+        )
         .where(
             FireflySyncedSplit.id.is_(None)
             | FireflySyncedSplit.is_ignored.is_(False)
@@ -557,7 +593,10 @@ async def query_attention_queue(
 ) -> AttentionQueueResponse:
     records = session.exec(
         select(PriceRecord)
-        .where(PriceRecord.verification_status.in_(["missing", "needs_review"]))
+        .where(
+            PriceRecord.verification_status.in_(["missing", "needs_review"]),
+            PriceRecord.merged_into_group_id.is_(None),
+        )
         .options(selectinload(PriceRecord.product).selectinload(Product.brand))
     ).all()
 
