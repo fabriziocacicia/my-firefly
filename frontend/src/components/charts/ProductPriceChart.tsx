@@ -67,11 +67,23 @@ export const ProductPriceChart: React.FC<ProductPriceChartProps> = ({
 
   const [visibleStoreIds, setVisibleStoreIds] = useState<number[]>([]);
   const [activeRecordId, setActiveRecordId] = useState<number | null>(null);
+  const storesMetaKey = useMemo(() => storesMeta.map(s => s.id).join(','), [storesMeta]);
 
   useEffect(() => {
-    setVisibleStoreIds(storesMeta.map(s => s.id));
-    setActiveRecordId(null);
-  }, [storesMeta]);
+    const nextIds = storesMeta.map(s => s.id);
+    setVisibleStoreIds(prev => {
+      if (prev.length === 0) return nextIds;
+      const retained = prev.filter(id => nextIds.includes(id));
+      const added = nextIds.filter(id => !prev.includes(id));
+      return retained.length > 0 ? [...retained, ...added] : nextIds;
+    });
+  }, [storesMetaKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    setActiveRecordId(prev =>
+      prev != null && normalizedRecords.some(r => r.id === prev) ? prev : null
+    );
+  }, [normalizedRecords]);
 
   const toggleStore = (storeId: number) => {
     setVisibleStoreIds(prev =>

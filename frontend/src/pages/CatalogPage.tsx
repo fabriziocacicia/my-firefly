@@ -3,8 +3,6 @@ import {
   AlertTriangle,
   BarChart3,
   DollarSign,
-  Flame,
-  GitMerge,
   History,
   Layers,
   ListChecks,
@@ -13,25 +11,15 @@ import {
   Plus,
   RefreshCw,
   Search,
-  ThumbsUp,
   Trash2,
-  Undo2,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
-import { ProductPriceChart } from '../components/charts/ProductPriceChart';
 import { StoreCombobox } from '../components/common/StoreCombobox';
 import { CatalogAnalyticsTab } from '../components/catalog/CatalogAnalyticsTab';
 import { FireflyBacklogTab } from '../components/catalog/FireflyBacklogTab';
 import { ItemEditorModal } from '../components/catalog/ItemEditorModal';
-import {
-  canSelectForMerge,
-  computeSelectedMergeTotal,
-  getRecordTripKey,
-  groupPriceHistoryRecords,
-  isRecordMergeable,
-} from '../components/catalog/priceHistoryGrouping';
-import { SplitPriceEditor } from '../components/catalog/SplitPriceEditor';
+import { PriceHistoryModal } from '../components/catalog/PriceHistoryModal';
 import { SyncHistoryDrawer } from '../components/catalog/SyncHistoryDrawer';
 import { SyncJobBadge } from '../components/catalog/SyncJobBadge';
 import { TagHierarchyTab } from '../components/catalog/TagHierarchyTab';
@@ -39,8 +27,6 @@ import { formatProductBadge } from '../components/workbench/productUtils';
 import { hasDismissibleFinishedJobs } from '../hooks/syncJobVisibility';
 import { isSyncJobActive, useFireflySyncJobs } from '../hooks/useFireflySyncJobs';
 import {
-  DealAnalysis,
-  PriceRecord,
   Product,
   Tag,
   TagImplication,
@@ -79,10 +65,6 @@ export const CatalogPage: React.FC = () => {
   const [showPriceModal, setShowPriceModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
-  const [historyData, setHistoryData] = useState<{
-    analysis: DealAnalysis | null;
-    records: PriceRecord[];
-  } | null>(null);
 
   const [priceFireflyAccountId, setPriceFireflyAccountId] = useState<number | null>(null);
   const [priceStoreName, setPriceStoreName] = useState('');
@@ -92,14 +74,6 @@ export const CatalogPage: React.FC = () => {
   const [quantity, setQuantity] = useState('1');
   const [priceError, setPriceError] = useState<string | null>(null);
   const [savingPrice, setSavingPrice] = useState(false);
-  const [historyError, setHistoryError] = useState<string | null>(null);
-  const [selectedMergeIds, setSelectedMergeIds] = useState<number[]>([]);
-  const [mergingSplits, setMergingSplits] = useState(false);
-  const [unmergingGroupId, setUnmergingGroupId] = useState<number | null>(null);
-  const [focusedTripKey, setFocusedTripKey] = useState<string | null>(null);
-  const [focusedRecordId, setFocusedRecordId] = useState<number | null>(null);
-  const historySeqRef = useRef(0);
-  const historyRowRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
   const loadSeqRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -250,94 +224,9 @@ export const CatalogPage: React.FC = () => {
     setShowPriceModal(true);
   };
 
-  const openHistoryModal = async (product: Product) => {
-    const seq = ++historySeqRef.current;
-    const isSameProductRefresh = showHistoryModal && selectedProduct?.id === product.id;
-    if (!isSameProductRefresh) {
-      setHistoryData(null);
-      setSelectedMergeIds([]);
-      setFocusedTripKey(null);
-      setFocusedRecordId(null);
-    }
-    setHistoryError(null);
+  const openHistoryModal = (product: Product) => {
     setSelectedProduct(product);
     setShowHistoryModal(true);
-    try {
-      const hist = await api.prices.getHistory(product.id);
-      if (seq !== historySeqRef.current) return;
-      setHistoryData({ analysis: hist.analysis, records: hist.records });
-      setSelectedMergeIds(prev =>
-        prev.filter(id =>
-          hist.records.some(r => r.id === id && isRecordMergeable(r))
-        )
-      );
-    } catch (err) {
-      if (seq !== historySeqRef.current) return;
-      setHistoryError(
-        err instanceof Error ? err.message : 'Failed to load price history'
-      );
-    }
-  };
-
-  const selectedMergeRecords = (historyData?.records ?? []).filter(r =>
-    selectedMergeIds.includes(r.id)
-  );
-
-  const toggleMergeSelection = (record: PriceRecord) => {
-    if (selectedMergeIds.includes(record.id)) {
-      setSelectedMergeIds(prev => prev.filter(id => id !== record.id));
-      return;
-    }
-    if (!canSelectForMerge(record, selectedMergeRecords)) return;
-    setSelectedMergeIds(prev => [...prev, record.id]);
-  };
-
-  const handleMergeSelected = async () => {
-    if (!selectedProduct || selectedMergeIds.length < 2) return;
-    setMergingSplits(true);
-    setHistoryError(null);
-    try {
-      await api.prices.merge(selectedProduct.id, selectedMergeIds);
-      setSelectedMergeIds([]);
-      await openHistoryModal(selectedProduct);
-      await loadAll(true);
-    } catch (err) {
-      setHistoryError(
-        err instanceof Error ? err.message : 'Failed to merge selected splits'
-      );
-    } finally {
-      setMergingSplits(false);
-    }
-  };
-
-  const handleUnmergeGroup = async (mergeGroupId: number) => {
-    if (!selectedProduct) return;
-    setUnmergingGroupId(mergeGroupId);
-    setHistoryError(null);
-    try {
-      await api.prices.unmerge(mergeGroupId);
-      setSelectedMergeIds([]);
-      await openHistoryModal(selectedProduct);
-      await loadAll(true);
-    } catch (err) {
-      setHistoryError(
-        err instanceof Error ? err.message : 'Failed to unmerge split group'
-      );
-    } finally {
-      setUnmergingGroupId(null);
-    }
-  };
-
-  const handleSelectChartRecord = (record: PriceRecord) => {
-    const tripKey = getRecordTripKey(record);
-    if (
-      selectedMergeRecords.length > 0 &&
-      getRecordTripKey(selectedMergeRecords[0]) !== tripKey
-    ) {
-      setSelectedMergeIds([]);
-    }
-    setFocusedTripKey(tripKey);
-    setFocusedRecordId(record.id);
   };
 
   const handleRecordPrice = async (e: React.FormEvent) => {
@@ -362,7 +251,7 @@ export const CatalogPage: React.FC = () => {
       });
 
       setShowPriceModal(false);
-      await openHistoryModal(selectedProduct);
+      openHistoryModal(selectedProduct);
     } catch (err) {
       setPriceError(err instanceof Error ? err.message : 'Failed to record price');
     } finally {
@@ -896,379 +785,12 @@ export const CatalogPage: React.FC = () => {
       )}
 
       {/* Price History & Deal Analysis Modal */}
-      {showHistoryModal && selectedProduct && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={e => {
-            if (e.target === e.currentTarget) setShowHistoryModal(false);
-          }}
-          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
-        >
-          <div className="relative bg-white rounded-2xl max-w-3xl w-full shadow-xl border border-slate-200 max-h-[85vh] flex flex-col overflow-hidden">
-            <div className="flex items-start justify-between px-6 pt-5 pb-3.5 border-b border-slate-100 shrink-0">
-              <div>
-                <h2 className="text-lg font-bold text-slate-900">{selectedProduct.name}</h2>
-                <p className="text-xs text-slate-500">Price History &amp; Deal Scoring</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowHistoryModal(false)}
-                className="text-slate-400 hover:text-slate-600 text-lg font-bold leading-none p-1"
-                aria-label="Close modal"
-              >
-                &times;
-              </button>
-            </div>
-
-            <div
-              className={`px-6 py-4 overflow-y-auto flex-1 ${
-                selectedMergeRecords.length > 0 ? 'pb-24 sm:pb-20' : ''
-              }`}
-            >
-              {historyError && (
-                <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
-                  {historyError}
-                </div>
-              )}
-
-              {historyData?.analysis && (
-                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-600">
-                    Deal Quality Score
-                  </span>
-                  {historyData.analysis.deal_rating === 'ALL_TIME_LOW' ? (
-                    <span className="inline-flex items-center text-xs font-bold text-rose-700 bg-rose-100 px-2.5 py-0.5 rounded-full">
-                      <Flame className="w-3.5 h-3.5 mr-1" /> Historic Low Price!
-                    </span>
-                  ) : historyData.analysis.deal_rating === 'GREAT_DEAL' ? (
-                    <span className="inline-flex items-center text-xs font-bold text-emerald-700 bg-emerald-100 px-2.5 py-0.5 rounded-full">
-                      <ThumbsUp className="w-3.5 h-3.5 mr-1" /> Great Deal (-
-                      {historyData.analysis.discount_pct}%)
-                    </span>
-                  ) : (
-                    <span className="text-xs font-medium text-slate-500 bg-slate-200 px-2 py-0.5 rounded-full">
-                      Standard Baseline
-                    </span>
-                  )}
-                </div>
-
-                <div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs">
-                  <div className="p-2 bg-white rounded-lg border border-slate-200/80">
-                    <span className="text-slate-400 block text-[10px]">Latest Paid</span>
-                    <strong className="text-slate-900 text-sm">
-                      €{historyData.analysis.current_price.toFixed(2)}
-                    </strong>
-                  </div>
-                  <div className="p-2 bg-white rounded-lg border border-slate-200/80">
-                    <span className="text-slate-400 block text-[10px]">Normal Baseline</span>
-                    <strong className="text-slate-900 text-sm">
-                      €{historyData.analysis.baseline_regular_price.toFixed(2)}
-                    </strong>
-                  </div>
-                  <div className="p-2 bg-white rounded-lg border border-slate-200/80">
-                    <span className="text-slate-400 block text-[10px]">All-Time Low</span>
-                    <strong className="text-emerald-700 text-sm">
-                      €{historyData.analysis.all_time_low.toFixed(2)}
-                    </strong>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {!historyData ? (
-              <div className="mt-4 p-6 rounded-xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-400">
-                Loading price history...
-              </div>
-            ) : (
-              <ProductPriceChart
-                records={historyData.records}
-                analysis={historyData.analysis}
-                defaultUnit={selectedProduct.default_unit}
-                onSelectRecord={handleSelectChartRecord}
-              />
-            )}
-
-            {(() => {
-              const segments = historyData?.records
-                ? groupPriceHistoryRecords(historyData.records)
-                : [];
-              const focusedSegment = focusedTripKey
-                ? segments.find(s => s.tripKey === focusedTripKey) ?? null
-                : null;
-
-              const renderRow = (
-                r: PriceRecord,
-                insideTripGroup: boolean,
-                opts: { keyPrefix?: string; attachRef?: boolean } = {}
-              ) => {
-                const { keyPrefix = '', attachRef = true } = opts;
-                const mergeable = isRecordMergeable(r);
-                const isSelected = selectedMergeIds.includes(r.id);
-                const canSelect = canSelectForMerge(r, selectedMergeRecords);
-                const isMerged = r.merge_group_id != null;
-                const isFocused = focusedRecordId === r.id;
-
-                return (
-                  <div
-                    key={`${keyPrefix}${r.id}`}
-                    ref={
-                      attachRef
-                        ? el => {
-                            historyRowRefs.current[r.id] = el;
-                          }
-                        : undefined
-                    }
-                    className={`rounded-lg space-y-2 text-xs transition-colors ${
-                      insideTripGroup
-                        ? 'p-2.5 bg-white border border-slate-200/75'
-                        : 'p-3 bg-slate-50 border border-slate-200/60'
-                    } ${
-                      isSelected
-                        ? 'ring-1 ring-emerald-500 bg-emerald-50/35'
-                        : isFocused
-                          ? 'ring-1 ring-emerald-400 bg-emerald-50/25'
-                          : ''
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-2.5">
-                        {mergeable && (
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            disabled={!isSelected && !canSelect}
-                            onChange={() => toggleMergeSelection(r)}
-                            aria-label={`Select split €${r.paid_price.toFixed(2)} on ${r.recorded_date}`}
-                            title={
-                              !isSelected && !canSelect
-                                ? 'Only splits from the exact same date, time, and store can be merged'
-                                : 'Select split to merge into 1 purchase'
-                            }
-                            className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-35 disabled:cursor-not-allowed"
-                          />
-                        )}
-                        <div>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-semibold text-slate-800">
-                              {r.store_name || `Store #${r.firefly_account_id}`}
-                            </span>
-                            {isMerged && (
-                              <span className="inline-flex items-center gap-1 text-[10px] text-emerald-800 bg-emerald-50 border border-emerald-200/80 font-medium px-1.5 py-0.2 rounded">
-                                <GitMerge className="w-2.5 h-2.5" />
-                                Merged ({r.merged_split_count || r.merged_part_prices?.length || 2}
-                                {r.merged_part_prices && r.merged_part_prices.length > 0
-                                  ? `: ${r.merged_part_prices.map(p => `€${p.toFixed(2)}`).join(' + ')}`
-                                  : ' splits'}
-                                )
-                              </span>
-                            )}
-                          </div>
-                          <span className="block text-slate-400 text-[10px]">
-                            {r.recorded_date}
-                            {r.recorded_time ? ` · ${r.recorded_time.slice(0, 5)}` : ''}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="text-right flex items-center gap-2">
-                        <div className="flex items-center space-x-1.5 justify-end">
-                          <strong className="text-sm text-slate-900">
-                            €{r.paid_price.toFixed(2)}
-                          </strong>
-                          {r.is_discount && (
-                            <span className="text-[10px] text-amber-700 bg-amber-100 font-semibold px-1.5 py-0.2 rounded">
-                              SALE{r.regular_price > r.paid_price ? ` (reg €${r.regular_price.toFixed(2)})` : ''}
-                            </span>
-                          )}
-                        </div>
-                        {isMerged && r.merge_group_id != null && (
-                          <button
-                            type="button"
-                            onClick={() => handleUnmergeGroup(r.merge_group_id!)}
-                            disabled={unmergingGroupId === r.merge_group_id}
-                            title="Split merged entry back into original Firefly splits"
-                            className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-600 hover:text-rose-700 bg-white border border-slate-200 hover:border-rose-200 px-1.5 py-0.5 rounded transition-colors disabled:opacity-45"
-                          >
-                            <Undo2 className="w-2.5 h-2.5" />
-                            {unmergingGroupId === r.merge_group_id ? 'Restoring...' : 'Unmerge'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    <SplitPriceEditor
-                      priceRecordId={r.id}
-                      paidPrice={r.paid_price}
-                      regularPrice={r.regular_price}
-                      isDiscount={r.is_discount}
-                      quantity={r.quantity}
-                      unit={r.unit}
-                      packageSize={r.package_size ?? selectedProduct.package_size}
-                      normalizedUnitPrice={r.normalized_unit_price}
-                      verificationStatus={r.verification_status ?? 'verified'}
-                      onSaved={() => openHistoryModal(selectedProduct)}
-                    />
-                  </div>
-                );
-              };
-
-              return (
-                <>
-                  {focusedSegment && (
-                    <div
-                      role="region"
-                      aria-label="Focused transaction from chart"
-                      className="mt-4 rounded-xl border border-emerald-300/90 bg-emerald-50/40 p-2.5 space-y-2"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px]">
-                        <div className="flex items-center gap-1.5 text-emerald-950 font-semibold">
-                          <span className="inline-block w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                          <span>
-                            Focused from chart · {focusedSegment.storeName} ·{' '}
-                            {focusedSegment.recordedDate}
-                            {focusedSegment.recordedTime
-                              ? ` ${focusedSegment.recordedTime.slice(0, 5)}`
-                              : ''}
-                          </span>
-                          <span className="text-[10px] font-normal text-emerald-700">
-                            ({focusedSegment.records.length}{' '}
-                            {focusedSegment.records.length === 1 ? 'entry' : 'entries'})
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const targetId =
-                                focusedRecordId ?? focusedSegment.records[0]?.id;
-                              if (targetId != null) {
-                                historyRowRefs.current[targetId]?.scrollIntoView({
-                                  behavior: 'smooth',
-                                  block: 'center',
-                                });
-                              }
-                            }}
-                            className="text-[10px] font-medium text-emerald-700 hover:text-emerald-900 hover:underline underline-offset-2"
-                          >
-                            Show in timeline ↓
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setFocusedTripKey(null);
-                              setFocusedRecordId(null);
-                            }}
-                            aria-label="Close focused transaction"
-                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium text-slate-600 hover:text-slate-900 hover:bg-white/80 transition-colors"
-                          >
-                            <X className="w-3 h-3" />
-                            Close
-                          </button>
-                        </div>
-                      </div>
-                      <div className="space-y-1.5">
-                        {focusedSegment.records.map(r =>
-                          renderRow(r, true, { keyPrefix: 'focused-', attachRef: false })
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="mt-5 space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                        Recorded Prices
-                        {historyData?.records && historyData.records.length > 0 && (
-                          <span className="ml-1.5 text-[11px] font-medium text-slate-400 normal-case">
-                            ({historyData.records.length})
-                          </span>
-                        )}
-                      </h3>
-                    </div>
-
-                    {!historyData?.records || historyData.records.length === 0 ? (
-                      <p className="text-xs text-slate-400">No prices recorded yet.</p>
-                    ) : (
-                      segments.map(segment =>
-                        segment.isMultiEntryTrip ? (
-                          <div
-                            key={`trip-${segment.tripKey}-${segment.records[0].id}`}
-                            className="rounded-xl border border-slate-200/90 bg-slate-50/45 p-1.5 space-y-1.5"
-                          >
-                            <div className="flex items-center justify-between px-1.5 pt-0.5 text-[10px] text-slate-500">
-                              <span className="font-medium">
-                                {segment.storeName} · {segment.recordedDate}
-                                {segment.recordedTime
-                                  ? ` ${segment.recordedTime.slice(0, 5)}`
-                                  : ''}
-                              </span>
-                              <span className="text-slate-400">
-                                {segment.records.length} entries · Same transaction
-                              </span>
-                            </div>
-                            {segment.records.map(r => renderRow(r, true))}
-                          </div>
-                        ) : (
-                          renderRow(segment.records[0], false)
-                        )
-                      )
-                    )}
-                  </div>
-                </>
-              );
-            })()}
-            </div>
-
-            {selectedMergeRecords.length > 0 && (
-              <div
-                role="region"
-                aria-label="Merge selected splits"
-                aria-live="polite"
-                className="absolute bottom-3 right-3 left-3 sm:left-auto sm:bottom-4 sm:right-5 z-20 rounded-xl bg-slate-900 text-white shadow-lg border border-slate-800 px-3.5 py-2.5 flex items-center justify-between sm:justify-start gap-3 text-xs"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <GitMerge className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                  <div className="truncate">
-                    <span className="font-semibold">
-                      {selectedMergeRecords.length} selected
-                    </span>
-                    <span className="mx-1.5 text-slate-400">·</span>
-                    <span className="font-semibold text-emerald-300">
-                      €{computeSelectedMergeTotal(selectedMergeRecords).toFixed(2)}
-                    </span>
-                    {selectedMergeRecords.length === 1 && (
-                      <span className="hidden sm:inline ml-2 text-[11px] text-slate-300">
-                        Pick 1+ more from same trip
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleMergeSelected}
-                    disabled={selectedMergeRecords.length < 2 || mergingSplits}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-semibold disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed transition-colors"
-                  >
-                    <GitMerge className="w-3 h-3" />
-                    {mergingSplits ? 'Merging...' : 'Merge as 1 purchase'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedMergeIds([])}
-                    disabled={mergingSplits}
-                    aria-label="Clear split selection"
-                    title="Clear selection"
-                    className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 transition-colors disabled:opacity-45"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+      <PriceHistoryModal
+        isOpen={showHistoryModal}
+        product={selectedProduct}
+        onClose={() => setShowHistoryModal(false)}
+        onDataChanged={() => loadAll(true)}
+      />
     </div>
   );
 };

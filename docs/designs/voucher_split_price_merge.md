@@ -202,7 +202,7 @@ frontend/
     - Re-running Firefly sync (`tx_time` backfill) and product propagation preserves merges and updates Firefly III for both underlying transactions.
     - Validation errors on non-`firefly_sync` records, already-merged records, `< 2` IDs, cross-product merges, or mismatched date/time/store.
 - **Frontend (`bun test` + `bun --bun run build`):**
-  - Unit tests (`priceHistoryGrouping.test.ts`) covering `Newest`, `Price: Low → High`, `Price: High → Low` sorting, trip-key grouping (with and without `recorded_time`), same-trip sibling detection, and combined merge preview sum.
+  - Unit tests (`priceHistoryGrouping.test.ts`) covering chronological trip-key grouping (with and without `recorded_time`), intra-trip `paid_price` ascending sorting, same-trip sibling merge eligibility, and combined merge preview sum.
   - TypeScript + Vite production build passes with zero errors.
 
 ---

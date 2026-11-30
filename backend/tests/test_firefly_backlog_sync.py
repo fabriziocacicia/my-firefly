@@ -14,7 +14,7 @@ from sqlmodel import SQLModel, Session, select
 from app.core.database import configure_sqlite_pragmas, get_session
 from app.main import app
 from app.models.firefly_cache import FireflySyncJob, FireflySyncState, FireflySyncedSplit
-from app.models.price import PriceRecord
+from app.models.price import PriceRecord, SplitMergeGroup
 from app.models.product import ItemFireflyAlias, Product
 from app.models.tag import ProductTagLink, Tag, TagImplication
 
@@ -2265,6 +2265,256 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             ).all()
             self.assertEqual([r.transaction_journal_id for r in remaining_prices], [7021])
             self.assertIsNone(remaining_prices[0].merged_into_group_id)
+
+    def test_loose_weight_merge_attention_queue_multi_split_merge_and_unknown_unmerge_404(self):
+        with Session(self.engine) as session:
+            apples = Product(
+                name="Mele Loose",
+                sale_mode="loose_weight",
+                pack_count=1,
+                unit_size=1.0,
+                default_unit="kg",
+                package_size=1.0,
+            )
+            session.add(apples)
+            session.commit()
+            session.refresh(apples)
+            apples_id = apples.id
+
+            split_specs = [
+                (8101, 810, 50),
+                (8102, 811, 70),
+                (8103, 812, 80),
+            ]
+            pr_ids = []
+            for jid, tx_id, cents in split_specs:
+                session.add(
+                    FireflySyncedSplit(
+                        transaction_journal_id=jid,
+                        firefly_transaction_id=tx_id,
+                        tx_date=date(2026, 11, 22),
+                        tx_time="19:15:00",
+                        amount_cents=cents,
+                        description="Mele Loose",
+                        normalized_description="mele loose",
+                        firefly_expense_account_id=20,
+                        firefly_expense_account_name="Conad",
+                        linked_product_id=apples_id,
+                    )
+                )
+                pr = PriceRecord(
+                    product_id=apples_id,
+                    firefly_account_id=20,
+                    recorded_date=date(2026, 11, 22),
+                    regular_price=cents / 100.0,
+                    paid_price=cents / 100.0,
+                    quantity=None,
+                    unit="kg",
+                    firefly_transaction_id=tx_id,
+                    transaction_journal_id=jid,
+                    source_type="firefly_sync",
+                    verification_status="missing",
+                )
+                session.add(pr)
+                session.flush()
+                pr_ids.append(pr.id)
+            session.commit()
+
+        with (
+            patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new=AsyncMock(return_value={20: "Conad"})),
+            patch("app.services.firefly_backlog.firefly_client.resolve_expense_account_names", new=AsyncMock(return_value={20: "Conad"})),
+        ):
+            merge_resp = self.client.post(
+                "/api/v1/prices/merge",
+                json={"product_id": apples_id, "price_record_ids": pr_ids},
+            )
+            self.assertEqual(merge_resp.status_code, 201)
+            merged = merge_resp.json()
+            self.assertEqual(merged["paid_price"], 2.00)
+            self.assertIsNone(merged["quantity"])
+            self.assertIsNone(merged["normalized_unit_price"])
+            self.assertEqual(merged["verification_status"], "missing")
+            self.assertEqual(merged["merged_split_count"], 3)
+            self.assertEqual(merged["merged_part_prices"], [0.50, 0.70, 0.80])
+
+            att_resp = self.client.get("/api/v1/firefly-sync/backlog/attention")
+            self.assertEqual(att_resp.status_code, 200)
+            att_data = att_resp.json()
+            self.assertEqual(att_data["missing_count"], 1)
+            self.assertEqual(len(att_data["items"]), 1)
+            self.assertEqual(att_data["items"][0]["price_record_id"], merged["id"])
+            self.assertEqual(att_data["items"][0]["paid_price"], 2.00)
+
+            verify_resp = self.client.patch(
+                f"/api/v1/prices/{merged['id']}",
+                json={"quantity": 1000.0, "unit": "g", "confirm_verified": True},
+            )
+            self.assertEqual(verify_resp.status_code, 200)
+            self.assertEqual(verify_resp.json()["verification_status"], "verified")
+            self.assertEqual(verify_resp.json()["normalized_unit_price"], 2.0)
+
+            att_after = self.client.get("/api/v1/firefly-sync/backlog/attention").json()
+            self.assertEqual(att_after["missing_count"], 0)
+            self.assertEqual(att_after["items"], [])
+
+            not_found_unmerge = self.client.delete("/api/v1/prices/merge/999999")
+            self.assertEqual(not_found_unmerge.status_code, 404)
+
+    def test_merge_group_dissolved_on_ignore_and_product_delete_and_sync_upsert(self):
+        from app.services.firefly_sync_jobs import _upsert_price_record_for_split_values
+
+        with Session(self.engine) as session:
+            p_other = Product(
+                name="Pasta Altra",
+                sale_mode="packaged",
+                pack_count=1,
+                unit_size=500.0,
+                default_unit="g",
+                package_size=500.0,
+            )
+            session.add(p_other)
+            session.commit()
+            session.refresh(p_other)
+            p_other_id = p_other.id
+
+            # Group A (8201, 8202) -> test _upsert_price_record_for_split_values update & relink + ignore
+            # Group B (8301, 8302) -> test DELETE /products/{id}
+            pair_defs = [
+                (8201, 820, 100, self.product_id),
+                (8202, 821, 50, self.product_id),
+                (8301, 830, 120, self.product_id),
+                (8302, 831, 80, self.product_id),
+            ]
+            pr_by_jid = {}
+            for jid, tx_id, cents, pid in pair_defs:
+                session.add(
+                    FireflySyncedSplit(
+                        transaction_journal_id=jid,
+                        firefly_transaction_id=tx_id,
+                        tx_date=date(2026, 11, 23),
+                        tx_time="12:00:00",
+                        amount_cents=cents,
+                        description="Test Product",
+                        normalized_description="test product",
+                        firefly_expense_account_id=20,
+                        firefly_expense_account_name="Conad",
+                        linked_product_id=pid,
+                    )
+                )
+                pr = PriceRecord(
+                    product_id=pid,
+                    firefly_account_id=20,
+                    recorded_date=date(2026, 11, 23),
+                    regular_price=cents / 100.0,
+                    paid_price=cents / 100.0,
+                    quantity=1.0,
+                    unit="g",
+                    package_size=500.0,
+                    firefly_transaction_id=tx_id,
+                    transaction_journal_id=jid,
+                    source_type="firefly_sync",
+                    verification_status="verified",
+                )
+                session.add(pr)
+                session.flush()
+                pr_by_jid[jid] = pr.id
+            session.commit()
+
+        with patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new=AsyncMock(return_value={20: "Conad"})):
+            m_a = self.client.post(
+                "/api/v1/prices/merge",
+                json={"product_id": self.product_id, "price_record_ids": [pr_by_jid[8201], pr_by_jid[8202]]},
+            )
+            self.assertEqual(m_a.status_code, 201)
+            group_a_id = m_a.json()["merge_group_id"]
+            canonical_a_id = m_a.json()["id"]
+
+            m_b = self.client.post(
+                "/api/v1/prices/merge",
+                json={"product_id": self.product_id, "price_record_ids": [pr_by_jid[8301], pr_by_jid[8302]]},
+            )
+            self.assertEqual(m_b.status_code, 201)
+            group_b_id = m_b.json()["merge_group_id"]
+
+        # 1. Updating amount_cents on a merged split updates canonical paid_price & normalized_unit_price
+        with Session(self.engine) as session:
+            sp_8201 = session.exec(
+                select(FireflySyncedSplit).where(FireflySyncedSplit.transaction_journal_id == 8201)
+            ).first()
+            sp_8201.amount_cents = 150  # 1.50 + 0.50 = 2.00
+            session.add(sp_8201)
+            session.flush()
+            _upsert_price_record_for_split_values(
+                session,
+                product_id=self.product_id,
+                default_unit="g",
+                package_size=500.0,
+                split=sp_8201,
+            )
+            session.commit()
+            canonical_a = session.get(PriceRecord, canonical_a_id)
+            self.assertIsNotNone(canonical_a)
+            self.assertEqual(canonical_a.paid_price, 2.00)
+            self.assertEqual(canonical_a.normalized_unit_price, 4.0)
+
+        # 2. Ignoring one split dissolves its merge group and restores sibling
+        ignore_resp = self.client.post(
+            "/api/v1/firefly-sync/backlog/ignore",
+            json={"transaction_journal_ids": [8201], "ignored": True},
+        )
+        self.assertEqual(ignore_resp.status_code, 200)
+        with Session(self.engine) as session:
+            self.assertIsNone(session.get(SplitMergeGroup, group_a_id))
+            self.assertIsNone(session.get(PriceRecord, canonical_a_id))
+            sp_8202 = session.exec(
+                select(FireflySyncedSplit).where(FireflySyncedSplit.transaction_journal_id == 8202)
+            ).first()
+            self.assertIsNone(sp_8202.merge_group_id)
+            pr_8202 = session.get(PriceRecord, pr_by_jid[8202])
+            self.assertIsNone(pr_8202.merged_into_group_id)
+
+            # Re-test _upsert_price_record_for_split_values dissolving when product_id changes
+            # Use Group B split 8301 relinked to p_other_id
+            sp_8301 = session.exec(
+                select(FireflySyncedSplit).where(FireflySyncedSplit.transaction_journal_id == 8301)
+            ).first()
+            _upsert_price_record_for_split_values(
+                session,
+                product_id=p_other_id,
+                default_unit="g",
+                package_size=500.0,
+                split=sp_8301,
+            )
+            session.commit()
+            self.assertIsNone(session.get(SplitMergeGroup, group_b_id))
+            pr_8302 = session.get(PriceRecord, pr_by_jid[8302])
+            self.assertIsNone(pr_8302.merged_into_group_id)
+
+        # 3. Re-merge Group B on self.product_id, then DELETE /products/{id} dissolves group cleanly
+        with patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new=AsyncMock(return_value={20: "Conad"})):
+            # Restore 8301 back to self.product_id for delete test
+            with Session(self.engine) as session:
+                pr_8301 = session.get(PriceRecord, pr_by_jid[8301])
+                pr_8301.product_id = self.product_id
+                session.add(pr_8301)
+                session.commit()
+            m_b2 = self.client.post(
+                "/api/v1/prices/merge",
+                json={"product_id": self.product_id, "price_record_ids": [pr_by_jid[8301], pr_by_jid[8302]]},
+            )
+            self.assertEqual(m_b2.status_code, 201)
+            group_b2_id = m_b2.json()["merge_group_id"]
+
+        del_resp = self.client.delete(f"/api/v1/products/{self.product_id}")
+        self.assertEqual(del_resp.status_code, 204)
+        with Session(self.engine) as session:
+            self.assertIsNone(session.get(SplitMergeGroup, group_b2_id))
+            for jid in (8301, 8302):
+                sp = session.exec(
+                    select(FireflySyncedSplit).where(FireflySyncedSplit.transaction_journal_id == jid)
+                ).first()
+                self.assertIsNone(sp.merge_group_id)
+                self.assertIsNone(sp.linked_product_id)
 
 
 if __name__ == "__main__":
