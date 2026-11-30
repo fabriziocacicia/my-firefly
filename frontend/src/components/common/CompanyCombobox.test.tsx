@@ -36,9 +36,12 @@ describe('CompanyCombobox', () => {
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: 'co' } });
 
-    expect(screen.getByText('Conad')).toBeTruthy();
-    expect(screen.getByText('Coop')).toBeTruthy();
-    expect(screen.queryByText('Lidl')).toBeNull();
+    // Highlighting splits names mid-word (<strong>Co</strong>nad), so match on option text content.
+    const hasOption = (name: string) =>
+      screen.queryAllByRole('option').some(option => option.textContent?.startsWith(name));
+    expect(hasOption('Conad')).toBe(true);
+    expect(hasOption('Coop')).toBe(true);
+    expect(hasOption('Lidl')).toBe(false);
   });
 
   it('selects existing company on click', () => {
