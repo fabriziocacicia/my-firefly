@@ -1807,6 +1807,283 @@ class FireflyBacklogSyncTests(unittest.TestCase):
                 by_scope = {a.scope_key: a.product_id for a in aliases}
                 self.assertEqual(by_scope, {"store:401": pa_id, "global": pb_id})
 
+    def test_merge_and_unmerge_voucher_split_price_records_and_history_hydration(self):
+        with Session(self.engine) as session:
+            pasta = Product(
+                name="Pasta Integrale 600g",
+                sale_mode="packaged",
+                pack_count=1,
+                unit_size=600.0,
+                default_unit="g",
+                package_size=600.0,
+            )
+            session.add(pasta)
+            session.commit()
+            session.refresh(pasta)
+            pasta_id = pasta.id
+
+        mock_txs = [
+            {
+                "id": "501",
+                "attributes": {
+                    "transactions": [
+                        {
+                            "transaction_journal_id": "5011",
+                            "type": "withdrawal",
+                            "date": "2026-11-20T18:34:00+00:00",
+                            "amount": "0.90",
+                            "description": "Pasta Integrale 600g",
+                            "destination_id": "20",
+                            "destination_name": "Conad",
+                            "category_name": "Groceries",
+                            "tags": [],
+                        },
+                    ]
+                },
+            },
+            {
+                "id": "502",
+                "attributes": {
+                    "transactions": [
+                        {
+                            "transaction_journal_id": "5021",
+                            "type": "withdrawal",
+                            "date": "2026-11-20T18:34:00+00:00",
+                            "amount": "0.60",
+                            "description": "Pasta Integrale 600g",
+                            "destination_id": "20",
+                            "destination_name": "Conad",
+                            "category_name": "Groceries",
+                            "tags": [],
+                        },
+                        {
+                            "transaction_journal_id": "5022",
+                            "type": "withdrawal",
+                            "date": "2026-11-20T18:34:00+00:00",
+                            "amount": "1.50",
+                            "description": "Pasta Integrale 600g",
+                            "destination_id": "20",
+                            "destination_name": "Conad",
+                            "category_name": "Groceries",
+                            "tags": [],
+                        },
+                    ]
+                },
+            },
+            {
+                "id": "503",
+                "attributes": {
+                    "transactions": [
+                        {
+                            "transaction_journal_id": "5031",
+                            "type": "withdrawal",
+                            "date": "2026-11-20T10:00:00+00:00",
+                            "amount": "1.50",
+                            "description": "Pasta Integrale 600g",
+                            "destination_id": "20",
+                            "destination_name": "Conad",
+                            "category_name": "Groceries",
+                            "tags": [],
+                        },
+                    ]
+                },
+            },
+        ]
+        with patch("app.api.v1.firefly_sync.firefly_client.get_all_transactions", new=AsyncMock(return_value=mock_txs)):
+            sync_resp = self.client.post("/api/v1/firefly-sync/transactions", params={"mode": "full"})
+            self.assertEqual(sync_resp.status_code, 200)
+
+        with Session(self.engine) as session:
+            splits = session.exec(select(FireflySyncedSplit)).all()
+            by_jid = {s.transaction_journal_id: s for s in splits}
+            self.assertEqual(by_jid[5011].tx_time, "18:34:00")
+            self.assertEqual(by_jid[5031].tx_time, "10:00:00")
+            for jid in (5011, 5021, 5022, 5031):
+                sp = by_jid[jid]
+                sp.linked_product_id = pasta_id
+                session.add(sp)
+                session.add(
+                    PriceRecord(
+                        product_id=pasta_id,
+                        firefly_account_id=20,
+                        recorded_date=sp.tx_date,
+                        regular_price=round(sp.amount_cents / 100.0, 2),
+                        paid_price=round(sp.amount_cents / 100.0, 2),
+                        is_discount=False,
+                        quantity=1.0,
+                        unit="g",
+                        package_size=600.0,
+                        normalized_unit_price=round((sp.amount_cents / 100.0) / 0.6, 3),
+                        normalized_regular_price=round((sp.amount_cents / 100.0) / 0.6, 3),
+                        firefly_transaction_id=sp.firefly_transaction_id,
+                        transaction_journal_id=jid,
+                        source_type="firefly_sync",
+                        verification_status="verified",
+                    )
+                )
+            session.commit()
+
+        with patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new=AsyncMock(return_value={20: "Conad"})):
+            hist_before = self.client.get(f"/api/v1/prices/history/{pasta_id}")
+            self.assertEqual(hist_before.status_code, 200)
+            before_data = hist_before.json()
+            self.assertEqual(len(before_data["records"]), 4)
+            self.assertEqual(before_data["analysis"]["all_time_low"], 0.60)
+            by_price = {r["transaction_journal_id"]: r for r in before_data["records"]}
+            self.assertEqual(by_price[5011]["recorded_time"], "18:34:00")
+            self.assertEqual(by_price[5031]["recorded_time"], "10:00:00")
+
+            merge_resp = self.client.post(
+                "/api/v1/prices/merge",
+                json={
+                    "product_id": pasta_id,
+                    "price_record_ids": [by_price[5011]["id"], by_price[5021]["id"]],
+                },
+            )
+            self.assertEqual(merge_resp.status_code, 201)
+            merged = merge_resp.json()
+            self.assertEqual(merged["paid_price"], 1.50)
+            self.assertEqual(merged["source_type"], "merged_firefly_sync")
+            self.assertEqual(merged["recorded_time"], "18:34:00")
+            self.assertEqual(merged["merged_split_count"], 2)
+            self.assertEqual(merged["merged_part_prices"], [0.90, 0.60])
+            self.assertAlmostEqual(merged["normalized_unit_price"], 2.50, places=2)
+            group_id = merged["merge_group_id"]
+            self.assertIsNotNone(group_id)
+
+            hist_after = self.client.get(f"/api/v1/prices/history/{pasta_id}").json()
+            self.assertEqual(len(hist_after["records"]), 3)
+            self.assertEqual(hist_after["analysis"]["all_time_low"], 1.50)
+
+            # Member record cannot be edited while merged
+            patch_member = self.client.patch(
+                f"/api/v1/prices/{by_price[5011]['id']}",
+                json={"quantity": 2.0},
+            )
+            self.assertEqual(patch_member.status_code, 409)
+
+            # Canonical merged record can be edited locally
+            patch_merged = self.client.patch(
+                f"/api/v1/prices/{merged['id']}",
+                json={"is_discount": True, "regular_price": 2.00},
+            )
+            self.assertEqual(patch_merged.status_code, 200)
+            self.assertEqual(patch_merged.json()["merged_split_count"], 2)
+
+            # Unmerge restores exact original 4 records
+            unmerge_resp = self.client.delete(f"/api/v1/prices/merge/{group_id}")
+            self.assertEqual(unmerge_resp.status_code, 204)
+
+            hist_restored = self.client.get(f"/api/v1/prices/history/{pasta_id}").json()
+            self.assertEqual(len(hist_restored["records"]), 4)
+            self.assertEqual(hist_restored["analysis"]["all_time_low"], 0.60)
+
+    def test_merge_price_records_validation_errors(self):
+        with Session(self.engine) as session:
+            p2 = Product(name="Altro Prodotto", sale_mode="packaged", default_unit="pcs")
+            session.add(p2)
+            session.commit()
+            session.refresh(p2)
+            p2_id = p2.id
+
+            splits_data = [
+                (6011, 601, date(2026, 11, 20), "18:34:00", 20, 90, self.product_id),
+                (6012, 602, date(2026, 11, 20), "10:00:00", 20, 60, self.product_id),  # diff time
+                (6013, 603, date(2026, 11, 21), "18:34:00", 20, 60, self.product_id),  # diff date
+                (6014, 604, date(2026, 11, 20), "18:34:00", 21, 60, self.product_id),  # diff store
+                (6015, 605, date(2026, 11, 20), "18:34:00", 20, 60, p2_id),            # diff product
+                (6016, 606, date(2026, 11, 20), "18:34:00", 20, 60, self.product_id),  # valid match
+            ]
+            pr_ids = {}
+            for jid, tx_id, dt, tm, acc, cents, pid in splits_data:
+                session.add(
+                    FireflySyncedSplit(
+                        transaction_journal_id=jid,
+                        firefly_transaction_id=tx_id,
+                        tx_date=dt,
+                        tx_time=tm,
+                        amount_cents=cents,
+                        description="Item",
+                        normalized_description="item",
+                        firefly_expense_account_id=acc,
+                        linked_product_id=pid,
+                    )
+                )
+                pr = PriceRecord(
+                    product_id=pid,
+                    firefly_account_id=acc,
+                    recorded_date=dt,
+                    regular_price=cents / 100.0,
+                    paid_price=cents / 100.0,
+                    quantity=1.0,
+                    unit="g",
+                    firefly_transaction_id=tx_id,
+                    transaction_journal_id=jid,
+                    source_type="firefly_sync",
+                )
+                session.add(pr)
+                session.flush()
+                pr_ids[jid] = pr.id
+
+            receipt_pr = PriceRecord(
+                product_id=self.product_id,
+                firefly_account_id=20,
+                recorded_date=date(2026, 11, 20),
+                regular_price=1.50,
+                paid_price=1.50,
+                quantity=1.0,
+                unit="g",
+                source_type="receipt",
+            )
+            session.add(receipt_pr)
+            session.commit()
+            receipt_pr_id = receipt_pr.id
+
+        # < 2 unique IDs
+        self.assertEqual(
+            self.client.post("/api/v1/prices/merge", json={"product_id": self.product_id, "price_record_ids": [pr_ids[6011], pr_ids[6011]]}).status_code,
+            422,
+        )
+        # Different time
+        self.assertEqual(
+            self.client.post("/api/v1/prices/merge", json={"product_id": self.product_id, "price_record_ids": [pr_ids[6011], pr_ids[6012]]}).status_code,
+            422,
+        )
+        # Different date
+        self.assertEqual(
+            self.client.post("/api/v1/prices/merge", json={"product_id": self.product_id, "price_record_ids": [pr_ids[6011], pr_ids[6013]]}).status_code,
+            422,
+        )
+        # Different store
+        self.assertEqual(
+            self.client.post("/api/v1/prices/merge", json={"product_id": self.product_id, "price_record_ids": [pr_ids[6011], pr_ids[6014]]}).status_code,
+            422,
+        )
+        # Different product
+        self.assertEqual(
+            self.client.post("/api/v1/prices/merge", json={"product_id": self.product_id, "price_record_ids": [pr_ids[6011], pr_ids[6015]]}).status_code,
+            422,
+        )
+        # Non-firefly_sync record
+        self.assertEqual(
+            self.client.post("/api/v1/prices/merge", json={"product_id": self.product_id, "price_record_ids": [pr_ids[6011], receipt_pr_id]}).status_code,
+            422,
+        )
+        # Valid merge then attempt re-merge
+        with patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new=AsyncMock(return_value={20: "Conad"})):
+            ok = self.client.post(
+                "/api/v1/prices/merge",
+                json={"product_id": self.product_id, "price_record_ids": [pr_ids[6011], pr_ids[6016]]},
+            )
+            self.assertEqual(ok.status_code, 201)
+            self.assertEqual(
+                self.client.post(
+                    "/api/v1/prices/merge",
+                    json={"product_id": self.product_id, "price_record_ids": [pr_ids[6011], pr_ids[6016]]},
+                ).status_code,
+                422,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
