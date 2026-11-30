@@ -1,8 +1,24 @@
 from datetime import datetime, date, timezone
 from typing import Literal, Optional
+import sqlalchemy as sa
 from pydantic import model_validator
 from sqlmodel import SQLModel, Field, Relationship
 from app.models.product import Product, ProductRead
+
+
+class SplitMergeGroup(SQLModel, table=True):
+    __tablename__ = "split_merge_group"
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    product_id: int = Field(
+        sa_column=sa.Column(
+            sa.Integer(),
+            sa.ForeignKey("product.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 class PriceRecordBase(SQLModel):
@@ -35,6 +51,25 @@ class PriceRecordBase(SQLModel):
 class PriceRecord(PriceRecordBase, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    merged_into_group_id: Optional[int] = Field(
+        default=None,
+        sa_column=sa.Column(
+            sa.Integer(),
+            sa.ForeignKey("split_merge_group.id", ondelete="SET NULL"),
+            nullable=True,
+            index=True,
+        ),
+    )
+    merge_group_id: Optional[int] = Field(
+        default=None,
+        sa_column=sa.Column(
+            sa.Integer(),
+            sa.ForeignKey("split_merge_group.id", ondelete="CASCADE"),
+            nullable=True,
+            unique=True,
+            index=True,
+        ),
+    )
 
     product: Optional[Product] = Relationship()
 
@@ -60,8 +95,17 @@ class PriceRecordUpdate(SQLModel):
         return self
 
 
+class PriceRecordMergeRequest(SQLModel):
+    product_id: int
+    price_record_ids: list[int]
+
+
 class PriceRecordRead(PriceRecordBase):
     id: int
     created_at: datetime
     product: Optional[ProductRead] = None
     store_name: str = ""
+    recorded_time: Optional[str] = None
+    merge_group_id: Optional[int] = None
+    merged_split_count: int = 0
+    merged_part_prices: list[float] = Field(default_factory=list)

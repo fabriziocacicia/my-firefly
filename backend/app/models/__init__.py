@@ -46,10 +46,12 @@ from app.models.product import (
     ItemFireflyAliasRead,
 )
 from app.models.price import (
+    SplitMergeGroup,
     PriceRecord,
     PriceRecordBase,
     PriceRecordCreate,
     PriceRecordUpdate,
+    PriceRecordMergeRequest,
     PriceRecordRead,
 )
 from app.models.firefly_cache import FireflySyncedSplit, FireflySyncState, FireflySyncJob
@@ -80,7 +82,7 @@ __all__ = [
     "CompanyAccountLinkRead", "AccountCompanyAssign",
     "Product", "ProductBase", "ProductCreate", "ProductUpdate", "ProductRead",
     "ItemFireflyAlias", "ItemFireflyAliasBase", "ItemFireflyAliasRead",
-    "PriceRecord", "PriceRecordBase", "PriceRecordCreate", "PriceRecordUpdate", "PriceRecordRead",
+    "SplitMergeGroup", "PriceRecord", "PriceRecordBase", "PriceRecordCreate", "PriceRecordUpdate", "PriceRecordMergeRequest", "PriceRecordRead",
     "FireflySyncedSplit", "FireflySyncState", "FireflySyncJob",
     "Receipt", "ReceiptBase", "ReceiptCreate", "ReceiptRead",
     "ReceiptItem", "ReceiptItemBase", "ReceiptItemCreate", "ReceiptItemRead",

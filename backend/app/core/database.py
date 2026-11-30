@@ -85,6 +85,47 @@ def auto_migrate_sqlite_columns(target_engine=engine):
             if receipt_cols and "group_title" not in receipt_cols:
                 cursor.execute("ALTER TABLE receipt ADD COLUMN group_title TEXT")
 
+            cursor.execute(
+                "CREATE TABLE IF NOT EXISTS split_merge_group ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "product_id INTEGER NOT NULL REFERENCES product(id) ON DELETE CASCADE, "
+                "created_at DATETIME NOT NULL)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS ix_split_merge_group_product_id ON split_merge_group (product_id)"
+            )
+
+            cursor.execute("PRAGMA table_info(firefly_synced_split)")
+            synced_cols = [row[1] for row in cursor.fetchall()]
+            if synced_cols:
+                if "tx_time" not in synced_cols:
+                    cursor.execute("ALTER TABLE firefly_synced_split ADD COLUMN tx_time TEXT")
+                if "merge_group_id" not in synced_cols:
+                    cursor.execute(
+                        "ALTER TABLE firefly_synced_split ADD COLUMN merge_group_id INTEGER REFERENCES split_merge_group(id) ON DELETE SET NULL"
+                    )
+                cursor.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_firefly_synced_split_merge_group_id ON firefly_synced_split (merge_group_id)"
+                )
+
+            cursor.execute("PRAGMA table_info(pricerecord)")
+            price_cols = [row[1] for row in cursor.fetchall()]
+            if price_cols:
+                if "merged_into_group_id" not in price_cols:
+                    cursor.execute(
+                        "ALTER TABLE pricerecord ADD COLUMN merged_into_group_id INTEGER REFERENCES split_merge_group(id) ON DELETE SET NULL"
+                    )
+                if "merge_group_id" not in price_cols:
+                    cursor.execute(
+                        "ALTER TABLE pricerecord ADD COLUMN merge_group_id INTEGER REFERENCES split_merge_group(id) ON DELETE CASCADE"
+                    )
+                cursor.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_pricerecord_merged_into_group_id ON pricerecord (merged_into_group_id)"
+                )
+                cursor.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS ix_pricerecord_merge_group_id ON pricerecord (merge_group_id)"
+                )
+
             conn.connection.commit()
         except Exception as exc:
             logging.getLogger(__name__).warning(

@@ -1,21 +1,41 @@
 from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 import httpx
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from app.core.database import get_session
+from app.models.firefly_cache import FireflySyncedSplit
 from app.models.price import (
     PriceRecord,
     PriceRecordCreate,
+    PriceRecordMergeRequest,
     PriceRecordRead,
     PriceRecordUpdate,
+    SplitMergeGroup,
 )
 from app.models.product import Product
 from app.services.firefly import firefly_client
-from app.services.pricing import compute_deal_analysis, normalize_unit_price
+from app.services.firefly_backlog import (
+    chunked,
+    dissolve_merge_groups,
+    fetch_splits_by_journal_ids,
+)
+from app.services.pricing import (
+    compute_deal_analysis,
+    compute_linked_initial_pricing,
+    normalize_unit_price,
+    recompute_normalized_prices,
+)
 
 router = APIRouter(prefix="/prices", tags=["Price Intelligence & History"])
+
+
+def _price_record_loader_options():
+    return [
+        selectinload(PriceRecord.product).selectinload(Product.brand),
+        selectinload(PriceRecord.product).selectinload(Product.tags),
+    ]
 
 
 def _resolve_normalized_regular_price(
@@ -43,7 +63,63 @@ def _resolve_normalized_regular_price(
     )
 
 
-async def _serialize_price_record(record: PriceRecord) -> PriceRecordRead:
+def _hydrate_price_metadata(
+    session: Session, records: List[PriceRecord]
+) -> dict[int, tuple[Optional[str], int, list[float]]]:
+    """Maps PriceRecord.id -> (recorded_time, merged_split_count, merged_part_prices)."""
+    jids = [r.transaction_journal_id for r in records if r.transaction_journal_id is not None]
+    merge_group_ids = [r.merge_group_id for r in records if r.merge_group_id is not None]
+
+    split_by_jid = {
+        sp.transaction_journal_id: sp
+        for sp in fetch_splits_by_journal_ids(session, jids)
+    }
+
+    splits_by_group: dict[int, list[FireflySyncedSplit]] = {}
+    for batch in chunked(list(dict.fromkeys(merge_group_ids))):
+        for sp in session.exec(
+            select(FireflySyncedSplit)
+            .where(FireflySyncedSplit.merge_group_id.in_(batch))
+            .order_by(FireflySyncedSplit.tx_date.asc(), FireflySyncedSplit.id.asc())
+        ).all():
+            if sp.merge_group_id is not None:
+                splits_by_group.setdefault(sp.merge_group_id, []).append(sp)
+
+    meta: dict[int, tuple[Optional[str], int, list[float]]] = {}
+    for r in records:
+        if r.id is None:
+            continue
+        if r.merge_group_id is not None:
+            grp_splits = splits_by_group.get(r.merge_group_id, [])
+            rec_time = next((sp.tx_time for sp in grp_splits if sp.tx_time), None)
+            parts = [round(sp.amount_cents / 100.0, 2) for sp in grp_splits]
+            meta[r.id] = (rec_time, len(grp_splits), parts)
+        elif r.transaction_journal_id is not None and r.transaction_journal_id in split_by_jid:
+            sp = split_by_jid[r.transaction_journal_id]
+            meta[r.id] = (sp.tx_time, 0, [])
+        else:
+            meta[r.id] = (None, 0, [])
+    return meta
+
+
+def _build_price_record_read(
+    record: PriceRecord,
+    store_name: str,
+    meta: dict[int, tuple[Optional[str], int, list[float]]],
+) -> PriceRecordRead:
+    data = record.model_dump()
+    data["product"] = record.product
+    data["store_name"] = store_name
+    rec_time, split_count, part_prices = meta.get(record.id or -1, (None, 0, []))
+    data["recorded_time"] = rec_time
+    data["merged_split_count"] = split_count
+    data["merged_part_prices"] = part_prices
+    return PriceRecordRead(**data)
+
+
+async def _serialize_price_record(
+    record: PriceRecord, session: Optional[Session] = None
+) -> PriceRecordRead:
     resolved_names = await firefly_client.resolve_expense_account_names(
         {record.firefly_account_id}
     )
@@ -51,10 +127,8 @@ async def _serialize_price_record(record: PriceRecord) -> PriceRecordRead:
         record.firefly_account_id,
         f"Account #{record.firefly_account_id}",
     )
-    data = record.model_dump()
-    data["product"] = record.product
-    data["store_name"] = store_name
-    return PriceRecordRead(**data)
+    meta = _hydrate_price_metadata(session, [record]) if session is not None else {}
+    return _build_price_record_read(record, store_name, meta)
 
 
 @router.get("/history/{product_id}")
@@ -71,11 +145,11 @@ async def get_product_price_history(
 
     records = session.exec(
         select(PriceRecord)
-        .where(PriceRecord.product_id == product_id)
-        .options(
-            selectinload(PriceRecord.product).selectinload(Product.brand),
-            selectinload(PriceRecord.product).selectinload(Product.tags),
+        .where(
+            PriceRecord.product_id == product_id,
+            PriceRecord.merged_into_group_id.is_(None),
         )
+        .options(*_price_record_loader_options())
         .order_by(PriceRecord.recorded_date.asc(), PriceRecord.id.asc())
     ).all()
 
@@ -119,15 +193,16 @@ async def get_product_price_history(
 
     account_ids = {r.firefly_account_id for r in records if r.firefly_account_id}
     resolved_names = await firefly_client.resolve_expense_account_names(account_ids)
+    meta = _hydrate_price_metadata(session, records)
 
-    serialized_records: List[PriceRecordRead] = []
-    for r in records:
-        data = r.model_dump()
-        data["product"] = r.product
-        data["store_name"] = resolved_names.get(
-            r.firefly_account_id, f"Account #{r.firefly_account_id}"
+    serialized_records: List[PriceRecordRead] = [
+        _build_price_record_read(
+            r,
+            resolved_names.get(r.firefly_account_id, f"Account #{r.firefly_account_id}"),
+            meta,
         )
-        serialized_records.append(PriceRecordRead(**data))
+        for r in records
+    ]
 
     return {
         **base_payload,
@@ -211,12 +286,156 @@ async def record_price(
     loaded = session.exec(
         select(PriceRecord)
         .where(PriceRecord.id == price_record.id)
-        .options(
-            selectinload(PriceRecord.product).selectinload(Product.brand),
-            selectinload(PriceRecord.product).selectinload(Product.tags),
-        )
+        .options(*_price_record_loader_options())
     ).first()
-    return await _serialize_price_record(loaded)
+    return await _serialize_price_record(loaded, session)
+
+
+@router.post("/merge", response_model=PriceRecordRead, status_code=status.HTTP_201_CREATED)
+async def merge_price_records(
+    payload: PriceRecordMergeRequest,
+    session: Session = Depends(get_session),
+):
+    """
+    Merges 2+ synced Firefly split PriceRecords for the same product, date, time,
+    and store into one logical purchase without modifying Firefly III.
+    """
+    unique_ids = list(dict.fromkeys(payload.price_record_ids))
+    if len(unique_ids) < 2:
+        raise HTTPException(
+            status_code=422,
+            detail="Select at least 2 price records to merge",
+        )
+
+    product = session.get(Product, payload.product_id)
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    records: list[PriceRecord] = []
+    for batch in chunked(unique_ids):
+        records.extend(
+            session.exec(
+                select(PriceRecord).where(PriceRecord.id.in_(batch))
+            ).all()
+        )
+    records.sort(key=lambda r: (r.recorded_date, r.id or 0))
+    if len(records) != len(unique_ids):
+        raise HTTPException(status_code=404, detail="One or more price records not found")
+
+    jids: list[int] = []
+    for rec in records:
+        if rec.product_id != payload.product_id:
+            raise HTTPException(
+                status_code=422,
+                detail="All price records must belong to the selected product",
+            )
+        if rec.source_type != "firefly_sync" or rec.transaction_journal_id is None:
+            raise HTTPException(
+                status_code=422,
+                detail="Only synced Firefly split records can be merged",
+            )
+        if rec.merged_into_group_id is not None or rec.merge_group_id is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="One or more price records are already merged",
+            )
+        jids.append(rec.transaction_journal_id)
+
+    splits = fetch_splits_by_journal_ids(session, jids)
+    split_by_jid = {sp.transaction_journal_id: sp for sp in splits}
+    if len(split_by_jid) != len(set(jids)):
+        raise HTTPException(
+            status_code=422,
+            detail="Underlying Firefly split metadata is missing for one or more records",
+        )
+
+    trip_keys: set[tuple] = set()
+    total_cents = 0
+    for rec in records:
+        assert rec.transaction_journal_id is not None
+        sp = split_by_jid[rec.transaction_journal_id]
+        if sp.is_ignored:
+            raise HTTPException(
+                status_code=422,
+                detail="Ignored splits cannot be merged",
+            )
+        if sp.merge_group_id is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="One or more splits already belong to a merge group",
+            )
+        trip_keys.add((rec.recorded_date, sp.tx_time, rec.firefly_account_id))
+        total_cents += sp.amount_cents
+
+    if len(trip_keys) != 1:
+        raise HTTPException(
+            status_code=422,
+            detail="Only splits from the exact same date, time, and store can be merged",
+        )
+
+    combined_paid = round(total_cents / 100.0, 2)
+    first_rec = records[0]
+    eff_unit = product.default_unit or first_rec.unit or "pcs"
+    qty, norm_price, ver_status = compute_linked_initial_pricing(
+        combined_paid, product.sale_mode, eff_unit, product.package_size
+    )
+
+    group = SplitMergeGroup(product_id=payload.product_id)
+    session.add(group)
+    session.flush()
+    assert group.id is not None
+
+    for rec in records:
+        assert rec.transaction_journal_id is not None
+        rec.merged_into_group_id = group.id
+        session.add(rec)
+        sp = split_by_jid[rec.transaction_journal_id]
+        sp.merge_group_id = group.id
+        session.add(sp)
+
+    merged_record = PriceRecord(
+        product_id=payload.product_id,
+        firefly_account_id=first_rec.firefly_account_id,
+        recorded_date=first_rec.recorded_date,
+        regular_price=combined_paid,
+        paid_price=combined_paid,
+        is_discount=False,
+        quantity=qty,
+        unit=eff_unit,
+        package_size=product.package_size,
+        normalized_unit_price=norm_price,
+        normalized_regular_price=norm_price,
+        firefly_transaction_id=None,
+        transaction_journal_id=None,
+        source_type="merged_firefly_sync",
+        verification_status=ver_status,
+        merge_group_id=group.id,
+    )
+    session.add(merged_record)
+    session.commit()
+
+    loaded = session.exec(
+        select(PriceRecord)
+        .where(PriceRecord.id == merged_record.id)
+        .options(*_price_record_loader_options())
+    ).first()
+    assert loaded is not None
+    return await _serialize_price_record(loaded, session)
+
+
+@router.delete("/merge/{merge_group_id}", status_code=status.HTTP_204_NO_CONTENT)
+def unmerge_price_records(
+    merge_group_id: int,
+    session: Session = Depends(get_session),
+):
+    """Dissolves a local split merge group and restores the original member PriceRecords."""
+    group = session.get(SplitMergeGroup, merge_group_id)
+    if not group:
+        raise HTTPException(status_code=404, detail="Merge group not found")
+
+    dissolve_merge_groups(session, {merge_group_id})
+    session.commit()
+    return Response(status_code=204)
 
 
 @router.patch("/{price_record_id}", response_model=PriceRecordRead)
@@ -229,13 +448,15 @@ async def update_price_record(
     record = session.exec(
         select(PriceRecord)
         .where(PriceRecord.id == price_record_id)
-        .options(
-            selectinload(PriceRecord.product).selectinload(Product.brand),
-            selectinload(PriceRecord.product).selectinload(Product.tags),
-        )
+        .options(*_price_record_loader_options())
     ).first()
     if not record:
         raise HTTPException(status_code=404, detail="Price record not found")
+    if record.merged_into_group_id is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot edit a split that belongs to a merged purchase",
+        )
 
     sent = payload.model_fields_set
     if "quantity" in sent and payload.quantity is not None:
@@ -266,23 +487,16 @@ async def update_price_record(
         record.normalized_unit_price = None
         record.normalized_regular_price = None
     else:
-        eff_pkg_size = (
-            record.package_size
-            if record.package_size is not None and record.package_size > 0
-            else (record.product.package_size if record.product else 1.0)
-        )
-        eff_unit = record.unit or (record.product.default_unit if record.product else "pcs")
-        record.normalized_unit_price = normalize_unit_price(
-            price=record.paid_price,
-            quantity=record.quantity,
-            unit=eff_unit,
-            package_size=eff_pkg_size,
-        )
-        record.normalized_regular_price = normalize_unit_price(
-            price=record.regular_price,
-            quantity=record.quantity,
-            unit=eff_unit,
-            package_size=eff_pkg_size,
+        record.normalized_unit_price, record.normalized_regular_price = (
+            recompute_normalized_prices(
+                paid_price=record.paid_price,
+                regular_price=record.regular_price,
+                quantity=record.quantity,
+                unit=record.unit,
+                package_size=record.package_size,
+                fallback_unit=record.product.default_unit if record.product else "pcs",
+                fallback_package_size=record.product.package_size if record.product else 1.0,
+            )
         )
         if payload.confirm_verified:
             record.verification_status = "verified"
@@ -293,9 +507,6 @@ async def update_price_record(
     loaded = session.exec(
         select(PriceRecord)
         .where(PriceRecord.id == record.id)
-        .options(
-            selectinload(PriceRecord.product).selectinload(Product.brand),
-            selectinload(PriceRecord.product).selectinload(Product.tags),
-        )
+        .options(*_price_record_loader_options())
     ).first()
-    return await _serialize_price_record(loaded)
+    return await _serialize_price_record(loaded, session)

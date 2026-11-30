@@ -140,6 +140,7 @@ export interface PriceRecord {
   firefly_account_id: number;
   store_name?: string;
   recorded_date: string;
+  recorded_time?: string | null;
   regular_price: number;
   paid_price: number;
   is_discount: boolean;
@@ -154,6 +155,9 @@ export interface PriceRecord {
   transaction_journal_id?: number | null;
   source_type?: string;
   verification_status?: VerificationStatus;
+  merge_group_id?: number | null;
+  merged_split_count?: number;
+  merged_part_prices?: number[];
   notes?: string | null;
   product?: Product;
 }

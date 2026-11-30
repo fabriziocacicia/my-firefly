@@ -173,6 +173,52 @@ class CanonicalSchemaMigrationTests(unittest.TestCase):
             finally:
                 engine.dispose()
 
+    def test_upgrade_0013_to_0014_adds_split_merge_groups_and_tx_time(self):
+        backend_dir = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "test_mig_0014.db"
+            db_url = f"sqlite:///{db_path}"
+
+            cfg = Config(str(backend_dir / "alembic.ini"))
+            cfg.set_main_option("script_location", str(backend_dir / "migrations"))
+            cfg.set_main_option("sqlalchemy.url", db_url)
+
+            command.upgrade(cfg, "0013_add_receipt_group_title")
+            command.upgrade(cfg, "0014_split_merge_groups")
+
+            engine = create_engine(db_url)
+            try:
+                inspector = inspect(engine)
+                tables = set(inspector.get_table_names())
+                self.assertIn("split_merge_group", tables)
+
+                group_cols = {c["name"] for c in inspector.get_columns("split_merge_group")}
+                self.assertTrue({"id", "product_id", "created_at"}.issubset(group_cols))
+
+                split_cols = {c["name"] for c in inspector.get_columns("firefly_synced_split")}
+                self.assertTrue({"tx_time", "merge_group_id"}.issubset(split_cols))
+
+                price_cols = {c["name"] for c in inspector.get_columns("pricerecord")}
+                self.assertTrue({"merged_into_group_id", "merge_group_id"}.issubset(price_cols))
+
+                command.downgrade(cfg, "0013_add_receipt_group_title")
+                inspector_down = inspect(engine)
+                self.assertNotIn("split_merge_group", set(inspector_down.get_table_names()))
+                self.assertNotIn(
+                    "tx_time",
+                    {c["name"] for c in inspector_down.get_columns("firefly_synced_split")},
+                )
+                self.assertNotIn(
+                    "merge_group_id",
+                    {c["name"] for c in inspector_down.get_columns("pricerecord")},
+                )
+
+                command.upgrade(cfg, "head")
+                inspector_up = inspect(engine)
+                self.assertIn("split_merge_group", set(inspector_up.get_table_names()))
+            finally:
+                engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()

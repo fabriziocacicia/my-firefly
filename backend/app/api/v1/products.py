@@ -12,7 +12,8 @@ from app.services.firefly_sync_jobs import (
 from app.core.database import get_session
 from app.models.brand import Brand, BrandCreate, BrandRead
 from app.models.firefly_cache import FireflySyncJob, FireflySyncedSplit
-from app.models.price import PriceRecord
+from app.models.price import PriceRecord, SplitMergeGroup
+from app.services.firefly_backlog import dissolve_merge_groups
 from app.models.product import (
     ItemFireflyAlias,
     Product,
@@ -457,6 +458,19 @@ def delete_product(product_id: int, session: Session = Depends(get_session)):
             FireflySyncedSplit.linked_product_id == product_id
         )
     ).all()
+    group_ids = {
+        g.id
+        for g in session.exec(
+            select(SplitMergeGroup).where(SplitMergeGroup.product_id == product_id)
+        ).all()
+        if g.id is not None
+    }
+    group_ids.update(
+        s.merge_group_id for s in linked_splits if s.merge_group_id is not None
+    )
+    if group_ids:
+        dissolve_merge_groups(session, group_ids)
+
     for split in linked_splits:
         split.linked_product_id = None
         session.add(split)

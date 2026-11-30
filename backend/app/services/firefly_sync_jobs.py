@@ -15,7 +15,11 @@ from app.models.price import PriceRecord
 from app.models.product import Product, format_firefly_description
 from app.models.tag import Tag
 from app.services.firefly import firefly_client
-from app.services.pricing import normalize_unit_price
+from app.services.firefly_backlog import dissolve_merge_groups
+from app.services.pricing import (
+    compute_linked_initial_pricing,
+    recompute_normalized_prices,
+)
 from app.services.taxonomy import expand_tags_ordered, get_implication_map
 
 logger = logging.getLogger(__name__)
@@ -307,8 +311,6 @@ def _upsert_price_record_for_split_values(
     if not split.firefly_expense_account_id:
         return
     paid_price = round(split.amount_cents / 100.0, 2)
-    is_loose = sale_mode == "loose_weight"
-    eff_pkg_size = package_size if package_size and package_size > 0 else 1.0
 
     existing = session.exec(
         select(PriceRecord).where(
@@ -316,72 +318,82 @@ def _upsert_price_record_for_split_values(
         )
     ).first()
     if existing:
+        if existing.merged_into_group_id is not None and existing.product_id != product_id:
+            dissolve_merge_groups(session, {existing.merged_into_group_id})
+            session.flush()
+
         existing.firefly_account_id = split.firefly_expense_account_id
         existing.recorded_date = split.tx_date
         existing.paid_price = paid_price
         existing.firefly_transaction_id = split.firefly_transaction_id
 
+        if existing.merged_into_group_id is not None:
+            if not existing.is_discount:
+                existing.regular_price = paid_price
+            session.add(existing)
+            canonical = session.exec(
+                select(PriceRecord).where(
+                    PriceRecord.merge_group_id == existing.merged_into_group_id
+                )
+            ).first()
+            if canonical is not None:
+                group_splits = session.exec(
+                    select(FireflySyncedSplit).where(
+                        FireflySyncedSplit.merge_group_id == existing.merged_into_group_id
+                    )
+                ).all()
+                combined_paid = round(sum(sp.amount_cents for sp in group_splits) / 100.0, 2)
+                canonical.paid_price = combined_paid
+                canonical.recorded_date = split.tx_date
+                canonical.firefly_account_id = split.firefly_expense_account_id
+                if not canonical.is_discount:
+                    canonical.regular_price = combined_paid
+                canonical.normalized_unit_price, canonical.normalized_regular_price = (
+                    recompute_normalized_prices(
+                        paid_price=combined_paid,
+                        regular_price=canonical.regular_price,
+                        quantity=canonical.quantity,
+                        unit=canonical.unit,
+                        package_size=canonical.package_size,
+                        fallback_unit=default_unit,
+                        fallback_package_size=package_size,
+                    )
+                )
+                session.add(canonical)
+            return
+
         if existing.product_id == product_id:
             if not existing.is_discount:
                 existing.regular_price = paid_price
-            if existing.quantity is not None and existing.quantity > 0:
-                pkg = (
-                    existing.package_size
-                    if existing.package_size is not None and existing.package_size > 0
-                    else eff_pkg_size
-                )
-                existing.normalized_unit_price = normalize_unit_price(
-                    price=paid_price,
+            existing.normalized_unit_price, existing.normalized_regular_price = (
+                recompute_normalized_prices(
+                    paid_price=paid_price,
+                    regular_price=existing.regular_price,
                     quantity=existing.quantity,
-                    unit=existing.unit or default_unit,
-                    package_size=pkg,
+                    unit=existing.unit,
+                    package_size=existing.package_size,
+                    fallback_unit=default_unit,
+                    fallback_package_size=package_size,
                 )
-                existing.normalized_regular_price = normalize_unit_price(
-                    price=existing.regular_price,
-                    quantity=existing.quantity,
-                    unit=existing.unit or default_unit,
-                    package_size=pkg,
-                )
-            else:
-                existing.normalized_unit_price = None
-                existing.normalized_regular_price = None
+            )
         else:
+            qty, norm_price, ver_status = compute_linked_initial_pricing(
+                paid_price, sale_mode, default_unit, package_size
+            )
             existing.product_id = product_id
             existing.regular_price = paid_price
             existing.is_discount = False
             existing.unit = default_unit
             existing.package_size = package_size
-            if is_loose:
-                existing.quantity = None
-                existing.normalized_unit_price = None
-                existing.normalized_regular_price = None
-                existing.verification_status = "missing"
-            else:
-                norm_price = normalize_unit_price(
-                    price=paid_price,
-                    quantity=1.0,
-                    unit=default_unit,
-                    package_size=eff_pkg_size,
-                )
-                existing.quantity = 1.0
-                existing.normalized_unit_price = norm_price
-                existing.normalized_regular_price = norm_price
-                existing.verification_status = "verified"
+            existing.quantity = qty
+            existing.normalized_unit_price = norm_price
+            existing.normalized_regular_price = norm_price
+            existing.verification_status = ver_status
         session.add(existing)
     else:
-        if is_loose:
-            qty: Optional[float] = None
-            norm_price = None
-            ver_status = "missing"
-        else:
-            qty = 1.0
-            norm_price = normalize_unit_price(
-                price=paid_price,
-                quantity=1.0,
-                unit=default_unit,
-                package_size=eff_pkg_size,
-            )
-            ver_status = "verified"
+        qty, norm_price, ver_status = compute_linked_initial_pricing(
+            paid_price, sale_mode, default_unit, package_size
+        )
 
         session.add(
             PriceRecord(

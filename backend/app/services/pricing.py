@@ -35,6 +35,59 @@ def normalize_unit_price(
         return round(price / total_units, 3)
 
 
+def compute_linked_initial_pricing(
+    paid_price: float,
+    sale_mode: str,
+    unit: str,
+    package_size: Optional[float],
+) -> tuple[Optional[float], Optional[float], str]:
+    """Returns (quantity, normalized_unit_price, verification_status) for a synced or merged item."""
+    if sale_mode == "loose_weight":
+        return None, None, "missing"
+    eff_pkg_size = package_size if package_size and package_size > 0 else 1.0
+    norm_price = normalize_unit_price(
+        price=paid_price,
+        quantity=1.0,
+        unit=unit,
+        package_size=eff_pkg_size,
+    )
+    return 1.0, norm_price, "verified"
+
+
+def recompute_normalized_prices(
+    paid_price: float,
+    regular_price: float,
+    quantity: Optional[float],
+    unit: Optional[str],
+    package_size: Optional[float],
+    fallback_unit: str,
+    fallback_package_size: Optional[float],
+) -> tuple[Optional[float], Optional[float]]:
+    """Recomputes (normalized_unit_price, normalized_regular_price) when quantity > 0."""
+    if quantity is None or quantity <= 0:
+        return None, None
+    eff_pkg = (
+        package_size
+        if package_size is not None and package_size > 0
+        else (fallback_package_size if fallback_package_size and fallback_package_size > 0 else 1.0)
+    )
+    eff_unit = unit or fallback_unit or "pcs"
+    return (
+        normalize_unit_price(
+            price=paid_price,
+            quantity=quantity,
+            unit=eff_unit,
+            package_size=eff_pkg,
+        ),
+        normalize_unit_price(
+            price=regular_price,
+            quantity=quantity,
+            unit=eff_unit,
+            package_size=eff_pkg,
+        ),
+    )
+
+
 def compute_deal_analysis(
     current_price: float,
     regular_price: float,

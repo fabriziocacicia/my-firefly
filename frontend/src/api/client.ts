@@ -425,6 +425,18 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify(data),
       }),
+    merge: (productId: number, priceRecordIds: number[]) =>
+      request<PriceRecord>('/prices/merge', {
+        method: 'POST',
+        body: JSON.stringify({
+          product_id: productId,
+          price_record_ids: priceRecordIds,
+        }),
+      }),
+    unmerge: (mergeGroupId: number) =>
+      request<void>(`/prices/merge/${mergeGroupId}`, {
+        method: 'DELETE',
+      }),
   },
 
   receipts: {

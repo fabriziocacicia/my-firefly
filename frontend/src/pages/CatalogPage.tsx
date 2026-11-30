@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   BarChart3,
   DollarSign,
-  Flame,
   History,
   Layers,
   ListChecks,
@@ -12,17 +11,15 @@ import {
   Plus,
   RefreshCw,
   Search,
-  ThumbsUp,
   Trash2,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
-import { ProductPriceChart } from '../components/charts/ProductPriceChart';
 import { StoreCombobox } from '../components/common/StoreCombobox';
 import { CatalogAnalyticsTab } from '../components/catalog/CatalogAnalyticsTab';
 import { FireflyBacklogTab } from '../components/catalog/FireflyBacklogTab';
 import { ItemEditorModal } from '../components/catalog/ItemEditorModal';
-import { SplitPriceEditor } from '../components/catalog/SplitPriceEditor';
+import { PriceHistoryModal } from '../components/catalog/PriceHistoryModal';
 import { SyncHistoryDrawer } from '../components/catalog/SyncHistoryDrawer';
 import { SyncJobBadge } from '../components/catalog/SyncJobBadge';
 import { TagHierarchyTab } from '../components/catalog/TagHierarchyTab';
@@ -30,8 +27,6 @@ import { formatProductBadge } from '../components/workbench/productUtils';
 import { hasDismissibleFinishedJobs } from '../hooks/syncJobVisibility';
 import { isSyncJobActive, useFireflySyncJobs } from '../hooks/useFireflySyncJobs';
 import {
-  DealAnalysis,
-  PriceRecord,
   Product,
   Tag,
   TagImplication,
@@ -70,10 +65,6 @@ export const CatalogPage: React.FC = () => {
   const [showPriceModal, setShowPriceModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
-  const [historyData, setHistoryData] = useState<{
-    analysis: DealAnalysis | null;
-    records: PriceRecord[];
-  } | null>(null);
 
   const [priceFireflyAccountId, setPriceFireflyAccountId] = useState<number | null>(null);
   const [priceStoreName, setPriceStoreName] = useState('');
@@ -83,8 +74,6 @@ export const CatalogPage: React.FC = () => {
   const [quantity, setQuantity] = useState('1');
   const [priceError, setPriceError] = useState<string | null>(null);
   const [savingPrice, setSavingPrice] = useState(false);
-  const [historyError, setHistoryError] = useState<string | null>(null);
-  const historySeqRef = useRef(0);
 
   const loadSeqRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -235,25 +224,9 @@ export const CatalogPage: React.FC = () => {
     setShowPriceModal(true);
   };
 
-  const openHistoryModal = async (product: Product) => {
-    const seq = ++historySeqRef.current;
-    const isSameProductRefresh = showHistoryModal && selectedProduct?.id === product.id;
-    if (!isSameProductRefresh) {
-      setHistoryData(null);
-    }
-    setHistoryError(null);
+  const openHistoryModal = (product: Product) => {
     setSelectedProduct(product);
     setShowHistoryModal(true);
-    try {
-      const hist = await api.prices.getHistory(product.id);
-      if (seq !== historySeqRef.current) return;
-      setHistoryData({ analysis: hist.analysis, records: hist.records });
-    } catch (err) {
-      if (seq !== historySeqRef.current) return;
-      setHistoryError(
-        err instanceof Error ? err.message : 'Failed to load price history'
-      );
-    }
   };
 
   const handleRecordPrice = async (e: React.FormEvent) => {
@@ -278,7 +251,7 @@ export const CatalogPage: React.FC = () => {
       });
 
       setShowPriceModal(false);
-      await openHistoryModal(selectedProduct);
+      openHistoryModal(selectedProduct);
     } catch (err) {
       setPriceError(err instanceof Error ? err.message : 'Failed to record price');
     } finally {
@@ -812,147 +785,12 @@ export const CatalogPage: React.FC = () => {
       )}
 
       {/* Price History & Deal Analysis Modal */}
-      {showHistoryModal && selectedProduct && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={e => {
-            if (e.target === e.currentTarget) setShowHistoryModal(false);
-          }}
-          className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
-        >
-          <div className="bg-white rounded-2xl max-w-3xl w-full p-6 shadow-xl border border-slate-200 max-h-[85vh] overflow-y-auto">
-            <div className="flex items-start justify-between">
-              <div>
-                <h2 className="text-lg font-bold text-slate-900">{selectedProduct.name}</h2>
-                <p className="text-xs text-slate-500">Price History &amp; Deal Scoring</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowHistoryModal(false)}
-                className="text-slate-400 hover:text-slate-600 text-lg font-bold"
-                aria-label="Close modal"
-              >
-                &times;
-              </button>
-            </div>
-
-            {historyError && (
-              <div className="mt-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
-                {historyError}
-              </div>
-            )}
-
-            {historyData?.analysis && (
-              <div className="mt-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-600">
-                    Deal Quality Score
-                  </span>
-                  {historyData.analysis.deal_rating === 'ALL_TIME_LOW' ? (
-                    <span className="inline-flex items-center text-xs font-bold text-rose-700 bg-rose-100 px-2.5 py-0.5 rounded-full">
-                      <Flame className="w-3.5 h-3.5 mr-1" /> Historic Low Price!
-                    </span>
-                  ) : historyData.analysis.deal_rating === 'GREAT_DEAL' ? (
-                    <span className="inline-flex items-center text-xs font-bold text-emerald-700 bg-emerald-100 px-2.5 py-0.5 rounded-full">
-                      <ThumbsUp className="w-3.5 h-3.5 mr-1" /> Great Deal (-
-                      {historyData.analysis.discount_pct}%)
-                    </span>
-                  ) : (
-                    <span className="text-xs font-medium text-slate-500 bg-slate-200 px-2 py-0.5 rounded-full">
-                      Standard Baseline
-                    </span>
-                  )}
-                </div>
-
-                <div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs">
-                  <div className="p-2 bg-white rounded-lg border border-slate-200/80">
-                    <span className="text-slate-400 block text-[10px]">Latest Paid</span>
-                    <strong className="text-slate-900 text-sm">
-                      €{historyData.analysis.current_price.toFixed(2)}
-                    </strong>
-                  </div>
-                  <div className="p-2 bg-white rounded-lg border border-slate-200/80">
-                    <span className="text-slate-400 block text-[10px]">Normal Baseline</span>
-                    <strong className="text-slate-900 text-sm">
-                      €{historyData.analysis.baseline_regular_price.toFixed(2)}
-                    </strong>
-                  </div>
-                  <div className="p-2 bg-white rounded-lg border border-slate-200/80">
-                    <span className="text-slate-400 block text-[10px]">All-Time Low</span>
-                    <strong className="text-emerald-700 text-sm">
-                      €{historyData.analysis.all_time_low.toFixed(2)}
-                    </strong>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {!historyData ? (
-              <div className="mt-4 p-6 rounded-xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-400">
-                Loading price history...
-              </div>
-            ) : (
-              <ProductPriceChart
-                records={historyData.records}
-                analysis={historyData.analysis}
-                defaultUnit={selectedProduct.default_unit}
-              />
-            )}
-
-            <div className="mt-5 space-y-2">
-              <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                Recorded Prices
-              </h3>
-              {!historyData?.records || historyData.records.length === 0 ? (
-                <p className="text-xs text-slate-400">No prices recorded yet.</p>
-              ) : (
-                [...historyData.records].reverse().map(r => (
-                  <div
-                    key={r.id}
-                    className="p-3 bg-slate-50 rounded-lg space-y-2 text-xs"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <span className="font-semibold text-slate-800">
-                          {r.store_name || `Store #${r.firefly_account_id}`}
-                        </span>
-                        <span className="block text-slate-400 text-[10px]">
-                          {r.recorded_date}
-                        </span>
-                      </div>
-                      <div className="text-right">
-                        <div className="flex items-center space-x-1.5 justify-end">
-                          <strong className="text-sm text-slate-900">
-                            €{r.paid_price.toFixed(2)}
-                          </strong>
-                          {r.is_discount && (
-                            <span className="text-[10px] text-amber-700 bg-amber-100 font-semibold px-1.5 py-0.2 rounded">
-                              SALE{r.regular_price > r.paid_price ? ` (reg €${r.regular_price.toFixed(2)})` : ''}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                    <SplitPriceEditor
-                      priceRecordId={r.id}
-                      paidPrice={r.paid_price}
-                      regularPrice={r.regular_price}
-                      isDiscount={r.is_discount}
-                      quantity={r.quantity}
-                      unit={r.unit}
-                      packageSize={r.package_size ?? selectedProduct.package_size}
-                      normalizedUnitPrice={r.normalized_unit_price}
-                      verificationStatus={r.verification_status ?? 'verified'}
-                      onSaved={() => openHistoryModal(selectedProduct)}
-                    />
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <PriceHistoryModal
+        isOpen={showHistoryModal}
+        product={selectedProduct}
+        onClose={() => setShowHistoryModal(false)}
+        onDataChanged={() => loadAll(true)}
+      />
     </div>
   );
 };

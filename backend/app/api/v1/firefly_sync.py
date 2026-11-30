@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import List, Literal, Optional
 
 import httpx
@@ -25,6 +25,7 @@ from app.services.firefly_backlog import (
     BacklogSplitsResponse,
     BacklogUnlinkRequest,
     count_needs_attention,
+    dissolve_merge_groups,
     fetch_prices_by_journal_ids,
     fetch_splits_by_journal_ids,
     query_attention_queue,
@@ -88,6 +89,18 @@ def _parse_tx_date(raw_date: object) -> date:
         except ValueError:
             pass
     return date.today()
+
+
+def _parse_tx_time(raw_date: object) -> Optional[str]:
+    text = str(raw_date or "").strip()
+    if len(text) >= 19 and text[10] in ("T", " "):
+        candidate = text[11:19]
+        try:
+            time.fromisoformat(candidate)
+            return candidate
+        except ValueError:
+            return None
+    return None
 
 
 def _parse_amount_cents(raw_amount: object) -> int:
@@ -263,6 +276,7 @@ async def sync_firefly_transactions(
                     continue
                 norm_desc = desc.lower()
                 tx_date = _parse_tx_date(raw_split.get("date"))
+                tx_time = _parse_tx_time(raw_split.get("date"))
                 if max_date is None or tx_date > max_date:
                     max_date = tx_date
 
@@ -294,6 +308,7 @@ async def sync_firefly_transactions(
                     existing.firefly_transaction_id = ff_tx_id
                     existing.tx_type = str(raw_split.get("type") or "withdrawal")
                     existing.tx_date = tx_date
+                    existing.tx_time = tx_time
                     existing.amount_cents = amount_cents
                     existing.description = desc
                     existing.normalized_description = norm_desc
@@ -311,6 +326,7 @@ async def sync_firefly_transactions(
                         firefly_transaction_id=ff_tx_id,
                         tx_type=str(raw_split.get("type") or "withdrawal"),
                         tx_date=tx_date,
+                        tx_time=tx_time,
                         amount_cents=amount_cents,
                         description=desc,
                         normalized_description=norm_desc,
@@ -411,6 +427,10 @@ def ignore_backlog_splits(
     session: Session = Depends(get_session),
 ):
     splits = fetch_splits_by_journal_ids(session, req.transaction_journal_ids)
+    if req.ignored:
+        group_ids = {s.merge_group_id for s in splits if s.merge_group_id is not None}
+        if group_ids:
+            dissolve_merge_groups(session, group_ids)
     for s in splits:
         s.is_ignored = req.ignored
         if req.ignored:
@@ -427,6 +447,9 @@ def unlink_backlog_splits(
 ):
     """Unlinks cached Firefly splits back to the unassociated backlog locally without touching Firefly III."""
     splits = fetch_splits_by_journal_ids(session, req.transaction_journal_ids)
+    group_ids = {s.merge_group_id for s in splits if s.merge_group_id is not None}
+    if group_ids:
+        dissolve_merge_groups(session, group_ids)
     for s in splits:
         s.linked_product_id = None
         s.is_ignored = False

@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DealAnalysis, PriceRecord } from '../../types';
+import { reconcileVisibleStoreIds } from './storeVisibilityUtils';
 
 interface ProductPriceChartProps {
   records: PriceRecord[];
   analysis: DealAnalysis | null;
   defaultUnit: string;
+  onSelectRecord?: (record: PriceRecord) => void;
 }
 
 const STORE_COLORS = [
@@ -34,6 +36,7 @@ export const ProductPriceChart: React.FC<ProductPriceChartProps> = ({
   records,
   analysis,
   defaultUnit,
+  onSelectRecord,
 }) => {
   const unitAxisLabel = formatUnitAxisLabel(defaultUnit);
 
@@ -65,11 +68,21 @@ export const ProductPriceChart: React.FC<ProductPriceChartProps> = ({
 
   const [visibleStoreIds, setVisibleStoreIds] = useState<number[]>([]);
   const [activeRecordId, setActiveRecordId] = useState<number | null>(null);
+  const knownStoreIdsRef = useRef<number[] | null>(null);
+  const storesMetaKey = useMemo(() => storesMeta.map(s => s.id).join(','), [storesMeta]);
 
   useEffect(() => {
-    setVisibleStoreIds(storesMeta.map(s => s.id));
-    setActiveRecordId(null);
-  }, [storesMeta]);
+    const nextIds = storesMeta.map(s => s.id);
+    const knownIds = knownStoreIdsRef.current;
+    knownStoreIdsRef.current = nextIds;
+    setVisibleStoreIds(prev => reconcileVisibleStoreIds(prev, knownIds, nextIds));
+  }, [storesMetaKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    setActiveRecordId(prev =>
+      prev != null && normalizedRecords.some(r => r.id === prev) ? prev : null
+    );
+  }, [normalizedRecords]);
 
   const toggleStore = (storeId: number) => {
     setVisibleStoreIds(prev =>
@@ -167,6 +180,7 @@ export const ProductPriceChart: React.FC<ProductPriceChartProps> = ({
           </h3>
           <p className="text-[11px] text-slate-400">
             Per-store unit price history with normalized median regular baseline
+            {onSelectRecord ? ' · Click a point to inspect its transaction' : ''}
           </p>
         </div>
 
@@ -350,11 +364,28 @@ export const ProductPriceChart: React.FC<ProductPriceChartProps> = ({
             return (
               <g
                 key={rec.id}
-                className="cursor-pointer"
-                onMouseEnter={() => setActiveRecordId(rec.id)}
-                onClick={() =>
-                  setActiveRecordId(prev => (prev === rec.id ? null : rec.id))
+                role={onSelectRecord ? 'button' : undefined}
+                tabIndex={onSelectRecord ? 0 : undefined}
+                aria-label={
+                  onSelectRecord
+                    ? `Inspect ${rec.recorded_date} ${getStoreLabel(rec)} €${rec.paid_price.toFixed(2)}`
+                    : undefined
                 }
+                className="cursor-pointer focus:outline-none"
+                onMouseEnter={() => setActiveRecordId(rec.id)}
+                onFocus={() => setActiveRecordId(rec.id)}
+                onClick={() => {
+                  setActiveRecordId(rec.id);
+                  onSelectRecord?.(rec);
+                }}
+                onKeyDown={e => {
+                  if (!onSelectRecord) return;
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setActiveRecordId(rec.id);
+                    onSelectRecord(rec);
+                  }
+                }}
               >
                 <circle cx={cx} cy={cy} r={12} fill="transparent" />
                 <circle
@@ -395,6 +426,15 @@ export const ProductPriceChart: React.FC<ProductPriceChartProps> = ({
               <span className="text-slate-300">
                 (Paid €{activePoint.paid_price.toFixed(2)})
               </span>
+              {onSelectRecord && (
+                <button
+                  type="button"
+                  onClick={() => onSelectRecord(activePoint)}
+                  className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 font-medium border border-slate-700 transition-colors"
+                >
+                  Focus transaction
+                </button>
+              )}
             </div>
           </div>
         )}
