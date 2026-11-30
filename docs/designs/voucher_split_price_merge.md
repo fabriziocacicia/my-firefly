@@ -107,6 +107,7 @@ Per [`granular_firefly_split_reconciliation.md`](./granular_firefly_split_reconc
 - **Chronological Trips + Intra-Trip Price Sorting (`priceHistoryGrouping.ts`):**
   - Trips (`(recorded_date, recorded_time ?? '', firefly_account_id)`) are always ordered chronologically (newest first) without global price-sort chips.
   - Whenever ≥ 2 entries belong to the same trip, they are enclosed in a subtle, lightweight container (`rounded-xl border border-slate-200/90 bg-slate-50/45 p-1.5 space-y-1.5`) with a quiet header strip (`MD Siculiana · 2026-11-25 · 7 entries · Same transaction`), and the individual splits inside that trip are sorted by **`paid_price` ascending** so boundary split halves (`€0.20` and `€0.71`) sit adjacent at the top of the box. Single isolated entries render cleanly without extra container chrome.
+  - Clicking any point on `ProductPriceChart` (or its tooltip `Jump to entry ↓` button) smoothly scrolls the modal list straight to that entry/transaction group and briefly highlights it (`ring-2 ring-emerald-500`).
 - **Manual Multi-Select, Merge & Unmerge:**
   - Mergeable rows (`source_type === 'firefly_sync'` and `merge_group_id == null`) render a compact selection checkbox on the left.
   - Once a first row is selected, only rows sharing its exact `(recorded_date, recorded_time, firefly_account_id)` remain selectable (mismatched rows are visibly disabled/muted with a tooltip explaining they belong to a different date, time, or store).

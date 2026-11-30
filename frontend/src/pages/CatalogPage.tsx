@@ -66,6 +66,14 @@ export const CatalogPage: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [search]);
 
+  useEffect(() => {
+    return () => {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+      }
+    };
+  }, []);
+
   // Item Create / Edit Modal
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -95,7 +103,10 @@ export const CatalogPage: React.FC = () => {
   const [selectedMergeIds, setSelectedMergeIds] = useState<number[]>([]);
   const [mergingSplits, setMergingSplits] = useState(false);
   const [unmergingGroupId, setUnmergingGroupId] = useState<number | null>(null);
+  const [focusedRecordId, setFocusedRecordId] = useState<number | null>(null);
   const historySeqRef = useRef(0);
+  const historyRowRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const focusTimerRef = useRef<number | null>(null);
 
   const loadSeqRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -252,6 +263,11 @@ export const CatalogPage: React.FC = () => {
     if (!isSameProductRefresh) {
       setHistoryData(null);
       setSelectedMergeIds([]);
+      setFocusedRecordId(null);
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
     }
     setHistoryError(null);
     setSelectedProduct(product);
@@ -320,6 +336,20 @@ export const CatalogPage: React.FC = () => {
     } finally {
       setUnmergingGroupId(null);
     }
+  };
+
+  const handleJumpToHistoryRecord = (record: PriceRecord) => {
+    const targetEl = historyRowRefs.current[record.id];
+    if (!targetEl) return;
+    targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setFocusedRecordId(record.id);
+    if (focusTimerRef.current !== null) {
+      window.clearTimeout(focusTimerRef.current);
+    }
+    focusTimerRef.current = window.setTimeout(() => {
+      setFocusedRecordId(prev => (prev === record.id ? null : prev));
+      focusTimerRef.current = null;
+    }, 2200);
   };
 
   const handleRecordPrice = async (e: React.FormEvent) => {
@@ -968,6 +998,7 @@ export const CatalogPage: React.FC = () => {
                 records={historyData.records}
                 analysis={historyData.analysis}
                 defaultUnit={selectedProduct.default_unit}
+                onSelectRecord={handleJumpToHistoryRecord}
               />
             )}
 
@@ -994,15 +1025,25 @@ export const CatalogPage: React.FC = () => {
                     const isSelected = selectedMergeIds.includes(r.id);
                     const canSelect = canSelectForMerge(r, selectedMergeRecords);
                     const isMerged = r.merge_group_id != null;
+                    const isFocused = focusedRecordId === r.id;
 
                     return (
                       <div
                         key={r.id}
-                        className={`rounded-lg space-y-2 text-xs transition-colors ${
+                        ref={el => {
+                          historyRowRefs.current[r.id] = el;
+                        }}
+                        className={`rounded-lg space-y-2 text-xs transition-all duration-300 ${
                           insideTripGroup
                             ? 'p-2.5 bg-white border border-slate-200/75'
                             : 'p-3 bg-slate-50 border border-slate-200/60'
-                        } ${isSelected ? 'ring-1 ring-emerald-500 bg-emerald-50/35' : ''}`}
+                        } ${
+                          isSelected
+                            ? 'ring-1 ring-emerald-500 bg-emerald-50/35'
+                            : isFocused
+                              ? 'ring-2 ring-emerald-500 bg-emerald-50/50'
+                              : ''
+                        }`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-start gap-2.5">
