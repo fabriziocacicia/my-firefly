@@ -25,8 +25,8 @@ Allow the user to incrementally identify and manually merge historical Firefly I
 ### User Stories & Acceptance Goals
 
 - **Spot boundary splits effortlessly:** When opening a product's Price History (e.g., *Pasta*, where a single shopping trip had 10 packs and only 2 entries crossed the meal-voucher boundary at `€0.90` and `€0.60` instead of `€1.50`):
-  - I can sort `Recorded Prices` by `Newest` (default), `Price: Low → High`, or `Price: High → Low` so abnormally low partial prices float next to each other.
-  - Rows sharing the same shopping trip (`recorded_date`, `recorded_time`, and `firefly_account_id`) are visually enclosed by a subtle, lightweight grouping border (when ≥ 2 rows belong to that trip in date-grouped view, plus subtle same-trip highlight cues when hovering/selecting in price-sorted view).
+  - Transactions/trips (`recorded_date`, `recorded_time`, `firefly_account_id`) are ordered chronologically (newest first), and rows sharing the same trip are visually enclosed by a subtle, lightweight grouping border (when ≥ 2 rows belong to that trip).
+  - Inside each multi-entry trip group, the individual splits are automatically sorted by **`paid_price` ascending**, so abnormally low boundary splits (`€0.20`, `€0.71` in a `€0.89` pack trip) always appear side-by-side at the top of the transaction box.
 - **Merge manually ("a mano a mano"):**
   - I can select 2 or more unmerged `firefly_sync` rows for that product and click **Merge into 1 purchase**.
   - A single combined `PriceRecord` replaces the selected rows in Price History, `ProductPriceChart`, and Deal Quality Scoring (`paid_price = €1.50`, `normalized_unit_price` recomputed from the combined total).
@@ -104,12 +104,9 @@ Per [`granular_firefly_split_reconciliation.md`](./granular_firefly_split_reconc
 
 ### 3. Frontend UI/UX in Catalog Price History (`CatalogPage.tsx` & `catalog/`)
 
-- **Sort Control in `Recorded Prices` Header:**
-  - Compact segmented control or select: `Newest` (default), `Price: Low → High`, `Price: High → Low`.
-- **Subtle Same-Transaction / Same-Trip Grouping Border:**
-  - Helper (`priceHistoryGrouping.ts`) computes a trip key from `(recorded_date, recorded_time ?? '', firefly_account_id)` for each record.
-  - **In `Newest` (date) sort:** Whenever ≥ 2 consecutive (or same-trip) records share the same trip key, wrap them in a subtle, lightweight container (`rounded-xl border border-slate-200/90 bg-slate-50/35 p-1.5 space-y-1.5`) with a quiet, compact header strip (`Esselunga · 2025-11-10 · 18:34 · 3 items`), keeping single isolated rows clean without extra chrome.
-  - **In `Price: Low → High` / `High → Low` sort:** Records stay sorted strictly by `paid_price` so small boundary splits (`€0.60`, `€0.90`) sit side-by-side. Clicking/selecting or hovering one row subtly highlights (`ring-1 ring-indigo-200/80 bg-indigo-50/30`) any other rows in the list that share its same trip key, giving immediate visual confirmation that two low prices came from the same receipt.
+- **Chronological Trips + Intra-Trip Price Sorting (`priceHistoryGrouping.ts`):**
+  - Trips (`(recorded_date, recorded_time ?? '', firefly_account_id)`) are always ordered chronologically (newest first) without global price-sort chips.
+  - Whenever ≥ 2 entries belong to the same trip, they are enclosed in a subtle, lightweight container (`rounded-xl border border-slate-200/90 bg-slate-50/45 p-1.5 space-y-1.5`) with a quiet header strip (`MD Siculiana · 2026-11-25 · 7 entries · Same transaction`), and the individual splits inside that trip are sorted by **`paid_price` ascending** so boundary split halves (`€0.20` and `€0.71`) sit adjacent at the top of the box. Single isolated entries render cleanly without extra container chrome.
 - **Manual Multi-Select, Merge & Unmerge:**
   - Mergeable rows (`source_type === 'firefly_sync'` and `merge_group_id == null`) render a compact selection checkbox on the left.
   - Once a first row is selected, only rows sharing its exact `(recorded_date, recorded_time, firefly_account_id)` remain selectable (mismatched rows are visibly disabled/muted with a tooltip explaining they belong to a different date, time, or store).
@@ -228,7 +225,7 @@ frontend/
 ## Success Criteria
 
 - [ ] `FireflySyncedSplit` captures `tx_time` (`"HH:MM:SS"`) on sync and `PriceRecordRead` exposes `recorded_time`, `merge_group_id`, `merged_split_count`, and `merged_part_prices`.
-- [ ] In `CatalogPage` Price History, sorting by `Newest`, `Price: Low → High`, and `Price: High → Low` works smoothly; ≥ 2 entries from the same trip (`date + time + store`) are enclosed by a subtle border in date order and highlighted as siblings when hovered/selected in price order.
+- [ ] In `CatalogPage` Price History, trips are ordered chronologically (newest first), ≥ 2 entries from the same trip (`date + time + store`) are enclosed by a subtle border, and splits within each trip are sorted by `paid_price` ascending so boundary halves sit adjacent.
 - [ ] Selecting 2+ `firefly_sync` rows and clicking **Merge into 1 purchase** creates a canonical merged record with exact summed `paid_price`, updates `ProductPriceChart` and `DealAnalysis`, and reduces Tag Analytics `purchase_count` / `total_purchases` to `1` while keeping `total_spend` exact.
 - [ ] Clicking **Unmerge** restores the original separate split rows and analytics count cleanly.
 - [ ] Re-syncing Firefly, propagating tags/descriptions, unlinking, or deleting products preserves data integrity without duplicating merged rows or modifying Firefly III's split structure.

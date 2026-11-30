@@ -1,7 +1,5 @@
 import { PriceRecord } from '../../types';
 
-export type PriceHistorySortMode = 'newest' | 'price_asc' | 'price_desc';
-
 export interface PriceHistorySegment {
   tripKey: string;
   isMultiEntryTrip: boolean;
@@ -36,18 +34,17 @@ export function computeSelectedMergeTotal(selectedRecords: PriceRecord[]): numbe
   return Math.round(totalCents) / 100;
 }
 
-export function sortPriceRecords(
-  records: PriceRecord[],
-  sortMode: PriceHistorySortMode
-): PriceRecord[] {
-  const copy = [...records];
-  copy.sort((a, b) => {
-    if (sortMode === 'price_asc') {
-      if (a.paid_price !== b.paid_price) return a.paid_price - b.paid_price;
-    } else if (sortMode === 'price_desc') {
-      if (a.paid_price !== b.paid_price) return b.paid_price - a.paid_price;
-    }
+/**
+ * Groups price records by shopping trip `(date, time, store)` ordered newest-first,
+ * while sorting splits inside each trip by `paid_price` ascending so partial
+ * boundary splits appear adjacent at the top of their transaction group.
+ */
+export function groupPriceHistoryRecords(
+  records: PriceRecord[]
+): PriceHistorySegment[] {
+  if (records.length === 0) return [];
 
+  const sortedByTripTime = [...records].sort((a, b) => {
     const dateCmp = b.recorded_date.localeCompare(a.recorded_date);
     if (dateCmp !== 0) return dateCmp;
 
@@ -60,47 +57,14 @@ export function sortPriceRecords(
 
     return b.id - a.id;
   });
-  return copy;
-}
-
-export function getMultiEntryTripKeys(records: PriceRecord[]): Set<string> {
-  const counts = new Map<string, number>();
-  for (const rec of records) {
-    const key = getRecordTripKey(rec);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  const multi = new Set<string>();
-  for (const [key, count] of counts.entries()) {
-    if (count >= 2) multi.add(key);
-  }
-  return multi;
-}
-
-export function groupPriceHistoryRecords(
-  records: PriceRecord[],
-  sortMode: PriceHistorySortMode
-): PriceHistorySegment[] {
-  const sorted = sortPriceRecords(records, sortMode);
-  if (sorted.length === 0) return [];
-
-  if (sortMode !== 'newest') {
-    return sorted.map(rec => ({
-      tripKey: getRecordTripKey(rec),
-      isMultiEntryTrip: false,
-      storeName: rec.store_name || `Store #${rec.firefly_account_id}`,
-      recordedDate: rec.recorded_date,
-      recordedTime: rec.recorded_time ?? null,
-      records: [rec],
-    }));
-  }
 
   const segments: PriceHistorySegment[] = [];
-  for (const rec of sorted) {
+  for (const rec of sortedByTripTime) {
     const tripKey = getRecordTripKey(rec);
     const prev = segments[segments.length - 1];
     if (prev && prev.tripKey === tripKey) {
       prev.records.push(rec);
-      prev.isMultiEntryTrip = prev.records.length >= 2;
+      prev.isMultiEntryTrip = true;
     } else {
       segments.push({
         tripKey,
@@ -112,5 +76,15 @@ export function groupPriceHistoryRecords(
       });
     }
   }
+
+  for (const segment of segments) {
+    if (segment.records.length > 1) {
+      segment.records.sort((a, b) => {
+        if (a.paid_price !== b.paid_price) return a.paid_price - b.paid_price;
+        return a.id - b.id;
+      });
+    }
+  }
+
   return segments;
 }

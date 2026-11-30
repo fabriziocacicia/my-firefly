@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowUpDown,
   BarChart3,
   DollarSign,
   Flame,
@@ -26,11 +25,8 @@ import { CatalogAnalyticsTab } from '../components/catalog/CatalogAnalyticsTab';
 import { FireflyBacklogTab } from '../components/catalog/FireflyBacklogTab';
 import { ItemEditorModal } from '../components/catalog/ItemEditorModal';
 import {
-  PriceHistorySortMode,
   canSelectForMerge,
   computeSelectedMergeTotal,
-  getMultiEntryTripKeys,
-  getRecordTripKey,
   groupPriceHistoryRecords,
   isRecordMergeable,
 } from '../components/catalog/priceHistoryGrouping';
@@ -96,9 +92,7 @@ export const CatalogPage: React.FC = () => {
   const [priceError, setPriceError] = useState<string | null>(null);
   const [savingPrice, setSavingPrice] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
-  const [historySort, setHistorySort] = useState<PriceHistorySortMode>('newest');
   const [selectedMergeIds, setSelectedMergeIds] = useState<number[]>([]);
-  const [hoveredTripKey, setHoveredTripKey] = useState<string | null>(null);
   const [mergingSplits, setMergingSplits] = useState(false);
   const [unmergingGroupId, setUnmergingGroupId] = useState<number | null>(null);
   const historySeqRef = useRef(0);
@@ -257,9 +251,7 @@ export const CatalogPage: React.FC = () => {
     const isSameProductRefresh = showHistoryModal && selectedProduct?.id === product.id;
     if (!isSameProductRefresh) {
       setHistoryData(null);
-      setHistorySort('newest');
       setSelectedMergeIds([]);
-      setHoveredTripKey(null);
     }
     setHistoryError(null);
     setSelectedProduct(product);
@@ -984,35 +976,6 @@ export const CatalogPage: React.FC = () => {
                     </span>
                   )}
                 </h3>
-                {historyData?.records && historyData.records.length > 1 && (
-                  <div
-                    role="group"
-                    aria-label="Sort recorded prices"
-                    className="inline-flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 text-[11px]"
-                  >
-                    <ArrowUpDown className="w-3 h-3 text-slate-400 mx-1.5" />
-                    {(
-                      [
-                        ['newest', 'Newest'],
-                        ['price_asc', 'Price ↑'],
-                        ['price_desc', 'Price ↓'],
-                      ] as const
-                    ).map(([mode, label]) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => setHistorySort(mode)}
-                        className={`px-2 py-0.5 rounded-md transition-colors ${
-                          historySort === mode
-                            ? 'bg-white text-slate-900 font-semibold shadow-xs'
-                            : 'text-slate-500 hover:text-slate-700'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                )}
               </div>
 
               {selectedMergeRecords.length > 0 && (
@@ -1057,44 +1020,22 @@ export const CatalogPage: React.FC = () => {
                 <p className="text-xs text-slate-400">No prices recorded yet.</p>
               ) : (
                 (() => {
-                  const segments = groupPriceHistoryRecords(historyData.records, historySort);
-                  const multiTripKeys = getMultiEntryTripKeys(historyData.records);
-                  const activeTripKey =
-                    selectedMergeRecords.length > 0
-                      ? getRecordTripKey(selectedMergeRecords[0])
-                      : hoveredTripKey;
+                  const segments = groupPriceHistoryRecords(historyData.records);
 
                   const renderRow = (r: PriceRecord, insideTripGroup: boolean) => {
-                    const tripKey = getRecordTripKey(r);
                     const mergeable = isRecordMergeable(r);
                     const isSelected = selectedMergeIds.includes(r.id);
                     const canSelect = canSelectForMerge(r, selectedMergeRecords);
-                    const isSiblingHighlighted =
-                      historySort !== 'newest' &&
-                      multiTripKeys.has(tripKey) &&
-                      activeTripKey === tripKey;
                     const isMerged = r.merge_group_id != null;
 
                     return (
                       <div
                         key={r.id}
-                        onMouseEnter={() => {
-                          if (multiTripKeys.has(tripKey)) setHoveredTripKey(tripKey);
-                        }}
-                        onMouseLeave={() => {
-                          if (hoveredTripKey === tripKey) setHoveredTripKey(null);
-                        }}
                         className={`rounded-lg space-y-2 text-xs transition-colors ${
                           insideTripGroup
                             ? 'p-2.5 bg-white border border-slate-200/75'
                             : 'p-3 bg-slate-50 border border-slate-200/60'
-                        } ${
-                          isSelected
-                            ? 'ring-1 ring-indigo-400 bg-indigo-50/35'
-                            : isSiblingHighlighted
-                              ? 'ring-1 ring-indigo-200/90 bg-indigo-50/25'
-                              : ''
-                        }`}
+                        } ${isSelected ? 'ring-1 ring-indigo-400 bg-indigo-50/35' : ''}`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-start gap-2.5">
@@ -1118,11 +1059,6 @@ export const CatalogPage: React.FC = () => {
                                 <span className="font-semibold text-slate-800">
                                   {r.store_name || `Store #${r.firefly_account_id}`}
                                 </span>
-                                {historySort !== 'newest' && multiTripKeys.has(tripKey) && (
-                                  <span className="text-[10px] text-slate-500 bg-slate-200/70 px-1.5 py-0.2 rounded">
-                                    Same trip
-                                  </span>
-                                )}
                                 {isMerged && (
                                   <span className="inline-flex items-center gap-1 text-[10px] text-indigo-700 bg-indigo-50 border border-indigo-200/80 font-medium px-1.5 py-0.2 rounded">
                                     <GitMerge className="w-2.5 h-2.5" />
