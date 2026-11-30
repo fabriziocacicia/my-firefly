@@ -2409,7 +2409,7 @@ class FireflyBacklogSyncTests(unittest.TestCase):
                     paid_price=cents / 100.0,
                     quantity=1.0,
                     unit="g",
-                    package_size=500.0,
+                    package_size=600.0,
                     firefly_transaction_id=tx_id,
                     transaction_journal_id=jid,
                     source_type="firefly_sync",
@@ -2448,14 +2448,15 @@ class FireflyBacklogSyncTests(unittest.TestCase):
                 session,
                 product_id=self.product_id,
                 default_unit="g",
-                package_size=500.0,
+                package_size=600.0,
                 split=sp_8201,
             )
             session.commit()
             canonical_a = session.get(PriceRecord, canonical_a_id)
             self.assertIsNotNone(canonical_a)
             self.assertEqual(canonical_a.paid_price, 2.00)
-            self.assertEqual(canonical_a.normalized_unit_price, 4.0)
+            # €2.00 per 600 g package
+            self.assertEqual(canonical_a.normalized_unit_price, 3.333)
 
         # 2. Ignoring one split dissolves its merge group and restores sibling
         ignore_resp = self.client.post(
