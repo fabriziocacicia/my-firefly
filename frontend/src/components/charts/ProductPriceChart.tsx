@@ -169,7 +169,7 @@ export const ProductPriceChart: React.FC<ProductPriceChartProps> = ({
           </h3>
           <p className="text-[11px] text-slate-400">
             Per-store unit price history with normalized median regular baseline
-            {onSelectRecord ? ' · Click a point to jump to its transaction' : ''}
+            {onSelectRecord ? ' · Click a point to inspect its transaction' : ''}
           </p>
         </div>
 
@@ -357,7 +357,7 @@ export const ProductPriceChart: React.FC<ProductPriceChartProps> = ({
                 tabIndex={onSelectRecord ? 0 : undefined}
                 aria-label={
                   onSelectRecord
-                    ? `Jump to ${rec.recorded_date} ${getStoreLabel(rec)} €${rec.paid_price.toFixed(2)}`
+                    ? `Inspect ${rec.recorded_date} ${getStoreLabel(rec)} €${rec.paid_price.toFixed(2)}`
                     : undefined
                 }
                 className="cursor-pointer focus:outline-none"
@@ -421,7 +421,7 @@ export const ProductPriceChart: React.FC<ProductPriceChartProps> = ({
                   onClick={() => onSelectRecord(activePoint)}
                   className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 font-medium border border-slate-700 transition-colors"
                 >
-                  Jump to entry ↓
+                  Focus transaction
                 </button>
               )}
             </div>
