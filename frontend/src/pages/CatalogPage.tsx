@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpDown,
   BarChart3,
   DollarSign,
   Flame,
+  GitMerge,
   History,
   Layers,
   ListChecks,
@@ -14,6 +16,7 @@ import {
   Search,
   ThumbsUp,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
@@ -22,6 +25,15 @@ import { StoreCombobox } from '../components/common/StoreCombobox';
 import { CatalogAnalyticsTab } from '../components/catalog/CatalogAnalyticsTab';
 import { FireflyBacklogTab } from '../components/catalog/FireflyBacklogTab';
 import { ItemEditorModal } from '../components/catalog/ItemEditorModal';
+import {
+  PriceHistorySortMode,
+  canSelectForMerge,
+  computeSelectedMergeTotal,
+  getMultiEntryTripKeys,
+  getRecordTripKey,
+  groupPriceHistoryRecords,
+  isRecordMergeable,
+} from '../components/catalog/priceHistoryGrouping';
 import { SplitPriceEditor } from '../components/catalog/SplitPriceEditor';
 import { SyncHistoryDrawer } from '../components/catalog/SyncHistoryDrawer';
 import { SyncJobBadge } from '../components/catalog/SyncJobBadge';
@@ -84,6 +96,11 @@ export const CatalogPage: React.FC = () => {
   const [priceError, setPriceError] = useState<string | null>(null);
   const [savingPrice, setSavingPrice] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historySort, setHistorySort] = useState<PriceHistorySortMode>('newest');
+  const [selectedMergeIds, setSelectedMergeIds] = useState<number[]>([]);
+  const [hoveredTripKey, setHoveredTripKey] = useState<string | null>(null);
+  const [mergingSplits, setMergingSplits] = useState(false);
+  const [unmergingGroupId, setUnmergingGroupId] = useState<number | null>(null);
   const historySeqRef = useRef(0);
 
   const loadSeqRef = useRef(0);
@@ -240,6 +257,9 @@ export const CatalogPage: React.FC = () => {
     const isSameProductRefresh = showHistoryModal && selectedProduct?.id === product.id;
     if (!isSameProductRefresh) {
       setHistoryData(null);
+      setHistorySort('newest');
+      setSelectedMergeIds([]);
+      setHoveredTripKey(null);
     }
     setHistoryError(null);
     setSelectedProduct(product);
@@ -248,11 +268,65 @@ export const CatalogPage: React.FC = () => {
       const hist = await api.prices.getHistory(product.id);
       if (seq !== historySeqRef.current) return;
       setHistoryData({ analysis: hist.analysis, records: hist.records });
+      setSelectedMergeIds(prev =>
+        prev.filter(id =>
+          hist.records.some(r => r.id === id && isRecordMergeable(r))
+        )
+      );
     } catch (err) {
       if (seq !== historySeqRef.current) return;
       setHistoryError(
         err instanceof Error ? err.message : 'Failed to load price history'
       );
+    }
+  };
+
+  const selectedMergeRecords = (historyData?.records ?? []).filter(r =>
+    selectedMergeIds.includes(r.id)
+  );
+
+  const toggleMergeSelection = (record: PriceRecord) => {
+    if (selectedMergeIds.includes(record.id)) {
+      setSelectedMergeIds(prev => prev.filter(id => id !== record.id));
+      return;
+    }
+    if (!canSelectForMerge(record, selectedMergeRecords)) return;
+    setSelectedMergeIds(prev => [...prev, record.id]);
+  };
+
+  const handleMergeSelected = async () => {
+    if (!selectedProduct || selectedMergeIds.length < 2) return;
+    setMergingSplits(true);
+    setHistoryError(null);
+    try {
+      await api.prices.merge(selectedProduct.id, selectedMergeIds);
+      setSelectedMergeIds([]);
+      await openHistoryModal(selectedProduct);
+      await loadAll(true);
+    } catch (err) {
+      setHistoryError(
+        err instanceof Error ? err.message : 'Failed to merge selected splits'
+      );
+    } finally {
+      setMergingSplits(false);
+    }
+  };
+
+  const handleUnmergeGroup = async (mergeGroupId: number) => {
+    if (!selectedProduct) return;
+    setUnmergingGroupId(mergeGroupId);
+    setHistoryError(null);
+    try {
+      await api.prices.unmerge(mergeGroupId);
+      setSelectedMergeIds([]);
+      await openHistoryModal(selectedProduct);
+      await loadAll(true);
+    } catch (err) {
+      setHistoryError(
+        err instanceof Error ? err.message : 'Failed to unmerge split group'
+      );
+    } finally {
+      setUnmergingGroupId(null);
     }
   };
 
@@ -900,54 +974,235 @@ export const CatalogPage: React.FC = () => {
               />
             )}
 
-            <div className="mt-5 space-y-2">
-              <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                Recorded Prices
-              </h3>
+            <div className="mt-5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                  Recorded Prices
+                  {historyData?.records && historyData.records.length > 0 && (
+                    <span className="ml-1.5 text-[11px] font-medium text-slate-400 normal-case">
+                      ({historyData.records.length})
+                    </span>
+                  )}
+                </h3>
+                {historyData?.records && historyData.records.length > 1 && (
+                  <div
+                    role="group"
+                    aria-label="Sort recorded prices"
+                    className="inline-flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 text-[11px]"
+                  >
+                    <ArrowUpDown className="w-3 h-3 text-slate-400 mx-1.5" />
+                    {(
+                      [
+                        ['newest', 'Newest'],
+                        ['price_asc', 'Price ↑'],
+                        ['price_desc', 'Price ↓'],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setHistorySort(mode)}
+                        className={`px-2 py-0.5 rounded-md transition-colors ${
+                          historySort === mode
+                            ? 'bg-white text-slate-900 font-semibold shadow-xs'
+                            : 'text-slate-500 hover:text-slate-700'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {selectedMergeRecords.length > 0 && (
+                <div className="px-3 py-2 rounded-xl bg-indigo-50/75 border border-indigo-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-indigo-950">
+                    <GitMerge className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>
+                      <strong>{selectedMergeRecords.length}</strong> selected · Combined:{' '}
+                      <strong>
+                        €{computeSelectedMergeTotal(selectedMergeRecords).toFixed(2)}
+                      </strong>
+                    </span>
+                    {selectedMergeRecords.length === 1 && (
+                      <span className="text-[11px] text-indigo-600">
+                        Select at least 1 more split from the same date, time &amp; store
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedMergeIds([])}
+                      disabled={mergingSplits}
+                      className="text-[11px] font-medium text-slate-500 hover:text-slate-700 px-2 py-1"
+                    >
+                      Clear
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleMergeSelected}
+                      disabled={selectedMergeRecords.length < 2 || mergingSplits}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-semibold hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                    >
+                      <GitMerge className="w-3 h-3" />
+                      {mergingSplits ? 'Merging...' : 'Merge as 1 purchase'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {!historyData?.records || historyData.records.length === 0 ? (
                 <p className="text-xs text-slate-400">No prices recorded yet.</p>
               ) : (
-                [...historyData.records].reverse().map(r => (
-                  <div
-                    key={r.id}
-                    className="p-3 bg-slate-50 rounded-lg space-y-2 text-xs"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <span className="font-semibold text-slate-800">
-                          {r.store_name || `Store #${r.firefly_account_id}`}
-                        </span>
-                        <span className="block text-slate-400 text-[10px]">
-                          {r.recorded_date}
-                        </span>
-                      </div>
-                      <div className="text-right">
-                        <div className="flex items-center space-x-1.5 justify-end">
-                          <strong className="text-sm text-slate-900">
-                            €{r.paid_price.toFixed(2)}
-                          </strong>
-                          {r.is_discount && (
-                            <span className="text-[10px] text-amber-700 bg-amber-100 font-semibold px-1.5 py-0.2 rounded">
-                              SALE{r.regular_price > r.paid_price ? ` (reg €${r.regular_price.toFixed(2)})` : ''}
-                            </span>
-                          )}
+                (() => {
+                  const segments = groupPriceHistoryRecords(historyData.records, historySort);
+                  const multiTripKeys = getMultiEntryTripKeys(historyData.records);
+                  const activeTripKey =
+                    selectedMergeRecords.length > 0
+                      ? getRecordTripKey(selectedMergeRecords[0])
+                      : hoveredTripKey;
+
+                  const renderRow = (r: PriceRecord, insideTripGroup: boolean) => {
+                    const tripKey = getRecordTripKey(r);
+                    const mergeable = isRecordMergeable(r);
+                    const isSelected = selectedMergeIds.includes(r.id);
+                    const canSelect = canSelectForMerge(r, selectedMergeRecords);
+                    const isSiblingHighlighted =
+                      historySort !== 'newest' &&
+                      multiTripKeys.has(tripKey) &&
+                      activeTripKey === tripKey;
+                    const isMerged = r.merge_group_id != null;
+
+                    return (
+                      <div
+                        key={r.id}
+                        onMouseEnter={() => {
+                          if (multiTripKeys.has(tripKey)) setHoveredTripKey(tripKey);
+                        }}
+                        onMouseLeave={() => {
+                          if (hoveredTripKey === tripKey) setHoveredTripKey(null);
+                        }}
+                        className={`rounded-lg space-y-2 text-xs transition-colors ${
+                          insideTripGroup
+                            ? 'p-2.5 bg-white border border-slate-200/75'
+                            : 'p-3 bg-slate-50 border border-slate-200/60'
+                        } ${
+                          isSelected
+                            ? 'ring-1 ring-indigo-400 bg-indigo-50/35'
+                            : isSiblingHighlighted
+                              ? 'ring-1 ring-indigo-200/90 bg-indigo-50/25'
+                              : ''
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2.5">
+                            {mergeable && (
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                disabled={!isSelected && !canSelect}
+                                onChange={() => toggleMergeSelection(r)}
+                                aria-label={`Select split €${r.paid_price.toFixed(2)} on ${r.recorded_date}`}
+                                title={
+                                  !isSelected && !canSelect
+                                    ? 'Only splits from the exact same date, time, and store can be merged'
+                                    : 'Select split to merge into 1 purchase'
+                                }
+                                className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-35 disabled:cursor-not-allowed"
+                              />
+                            )}
+                            <div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold text-slate-800">
+                                  {r.store_name || `Store #${r.firefly_account_id}`}
+                                </span>
+                                {historySort !== 'newest' && multiTripKeys.has(tripKey) && (
+                                  <span className="text-[10px] text-slate-500 bg-slate-200/70 px-1.5 py-0.2 rounded">
+                                    Same trip
+                                  </span>
+                                )}
+                                {isMerged && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] text-indigo-700 bg-indigo-50 border border-indigo-200/80 font-medium px-1.5 py-0.2 rounded">
+                                    <GitMerge className="w-2.5 h-2.5" />
+                                    Merged ({r.merged_split_count || r.merged_part_prices?.length || 2}
+                                    {r.merged_part_prices && r.merged_part_prices.length > 0
+                                      ? `: ${r.merged_part_prices.map(p => `€${p.toFixed(2)}`).join(' + ')}`
+                                      : ' splits'}
+                                    )
+                                  </span>
+                                )}
+                              </div>
+                              <span className="block text-slate-400 text-[10px]">
+                                {r.recorded_date}
+                                {r.recorded_time ? ` · ${r.recorded_time.slice(0, 5)}` : ''}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="text-right flex items-center gap-2">
+                            <div className="flex items-center space-x-1.5 justify-end">
+                              <strong className="text-sm text-slate-900">
+                                €{r.paid_price.toFixed(2)}
+                              </strong>
+                              {r.is_discount && (
+                                <span className="text-[10px] text-amber-700 bg-amber-100 font-semibold px-1.5 py-0.2 rounded">
+                                  SALE{r.regular_price > r.paid_price ? ` (reg €${r.regular_price.toFixed(2)})` : ''}
+                                </span>
+                              )}
+                            </div>
+                            {isMerged && r.merge_group_id != null && (
+                              <button
+                                type="button"
+                                onClick={() => handleUnmergeGroup(r.merge_group_id!)}
+                                disabled={unmergingGroupId === r.merge_group_id}
+                                title="Split merged entry back into original Firefly splits"
+                                className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-500 hover:text-rose-700 bg-white border border-slate-200 hover:border-rose-200 px-1.5 py-0.5 rounded transition-colors disabled:opacity-45"
+                              >
+                                <Undo2 className="w-2.5 h-2.5" />
+                                {unmergingGroupId === r.merge_group_id ? 'Restoring...' : 'Unmerge'}
+                              </button>
+                            )}
+                          </div>
                         </div>
+                        <SplitPriceEditor
+                          priceRecordId={r.id}
+                          paidPrice={r.paid_price}
+                          regularPrice={r.regular_price}
+                          isDiscount={r.is_discount}
+                          quantity={r.quantity}
+                          unit={r.unit}
+                          packageSize={r.package_size ?? selectedProduct.package_size}
+                          normalizedUnitPrice={r.normalized_unit_price}
+                          verificationStatus={r.verification_status ?? 'verified'}
+                          onSaved={() => openHistoryModal(selectedProduct)}
+                        />
                       </div>
-                    </div>
-                    <SplitPriceEditor
-                      priceRecordId={r.id}
-                      paidPrice={r.paid_price}
-                      regularPrice={r.regular_price}
-                      isDiscount={r.is_discount}
-                      quantity={r.quantity}
-                      unit={r.unit}
-                      packageSize={r.package_size ?? selectedProduct.package_size}
-                      normalizedUnitPrice={r.normalized_unit_price}
-                      verificationStatus={r.verification_status ?? 'verified'}
-                      onSaved={() => openHistoryModal(selectedProduct)}
-                    />
-                  </div>
-                ))
+                    );
+                  };
+
+                  return segments.map(segment =>
+                    segment.isMultiEntryTrip ? (
+                      <div
+                        key={`trip-${segment.tripKey}-${segment.records[0].id}`}
+                        className="rounded-xl border border-slate-200/90 bg-slate-50/45 p-1.5 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between px-1.5 pt-0.5 text-[10px] text-slate-500">
+                          <span className="font-medium">
+                            {segment.storeName} · {segment.recordedDate}
+                            {segment.recordedTime ? ` ${segment.recordedTime.slice(0, 5)}` : ''}
+                          </span>
+                          <span className="text-slate-400">
+                            {segment.records.length} entries · Same transaction
+                          </span>
+                        </div>
+                        {segment.records.map(r => renderRow(r, true))}
+                      </div>
+                    ) : (
+                      renderRow(segment.records[0], false)
+                    )
+                  );
+                })()
               )}
             </div>
           </div>
