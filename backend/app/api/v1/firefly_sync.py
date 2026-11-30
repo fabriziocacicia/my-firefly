@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import List, Literal, Optional
 
 import httpx
@@ -88,6 +88,18 @@ def _parse_tx_date(raw_date: object) -> date:
         except ValueError:
             pass
     return date.today()
+
+
+def _parse_tx_time(raw_date: object) -> Optional[str]:
+    text = str(raw_date or "").strip()
+    if len(text) >= 19 and text[10] in ("T", " "):
+        candidate = text[11:19]
+        try:
+            time.fromisoformat(candidate)
+            return candidate
+        except ValueError:
+            return None
+    return None
 
 
 def _parse_amount_cents(raw_amount: object) -> int:
@@ -263,6 +275,7 @@ async def sync_firefly_transactions(
                     continue
                 norm_desc = desc.lower()
                 tx_date = _parse_tx_date(raw_split.get("date"))
+                tx_time = _parse_tx_time(raw_split.get("date"))
                 if max_date is None or tx_date > max_date:
                     max_date = tx_date
 
@@ -294,6 +307,7 @@ async def sync_firefly_transactions(
                     existing.firefly_transaction_id = ff_tx_id
                     existing.tx_type = str(raw_split.get("type") or "withdrawal")
                     existing.tx_date = tx_date
+                    existing.tx_time = tx_time
                     existing.amount_cents = amount_cents
                     existing.description = desc
                     existing.normalized_description = norm_desc
@@ -311,6 +325,7 @@ async def sync_firefly_transactions(
                         firefly_transaction_id=ff_tx_id,
                         tx_type=str(raw_split.get("type") or "withdrawal"),
                         tx_date=tx_date,
+                        tx_time=tx_time,
                         amount_cents=amount_cents,
                         description=desc,
                         normalized_description=norm_desc,

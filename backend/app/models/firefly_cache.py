@@ -12,6 +12,7 @@ class FireflySyncedSplit(SQLModel, table=True):
     firefly_transaction_id: int = Field(index=True)
     tx_type: str = Field(default="withdrawal", index=True)
     tx_date: date = Field(index=True)
+    tx_time: Optional[str] = Field(default=None)
     amount_cents: int
     description: str = Field(index=True)
     normalized_description: str = Field(index=True)
@@ -20,6 +21,15 @@ class FireflySyncedSplit(SQLModel, table=True):
     firefly_category_name: Optional[str] = Field(default=None, index=True)
     tags_json: str = Field(default="[]")
     linked_product_id: Optional[int] = Field(default=None, foreign_key="product.id", index=True)
+    merge_group_id: Optional[int] = Field(
+        default=None,
+        sa_column=sa.Column(
+            sa.Integer(),
+            sa.ForeignKey("split_merge_group.id", ondelete="SET NULL"),
+            nullable=True,
+            index=True,
+        ),
+    )
     is_ignored: bool = Field(default=False, index=True)
     synced_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
