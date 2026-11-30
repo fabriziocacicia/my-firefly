@@ -94,8 +94,8 @@ describe('StoreCombobox', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('Conad Via Roma')).toBeTruthy();
-      expect(screen.getByText('Conad City')).toBeTruthy();
+      expect(screen.getByRole('option', { name: /Conad Via Roma/ })).toBeTruthy();
+      expect(screen.getByRole('option', { name: /Conad City/ })).toBeTruthy();
     });
   });
 
@@ -111,7 +111,7 @@ describe('StoreCombobox', () => {
     fireEvent.change(input, { target: { value: 'Conad' } });
 
     await waitFor(() => {
-      expect(screen.getByText('Conad Via Roma')).toBeTruthy();
+      expect(screen.getByRole('option', { name: /Conad Via Roma/ })).toBeTruthy();
     });
 
     const option = screen.getByRole('option');
@@ -155,7 +155,7 @@ describe('StoreCombobox', () => {
     fireEvent.change(input, { target: { value: 'Store' } });
 
     await waitFor(() => {
-      expect(screen.getByText('First Store')).toBeTruthy();
+      expect(screen.getByRole('option', { name: /First Store/ })).toBeTruthy();
     });
 
     // ArrowDown to move to second item
