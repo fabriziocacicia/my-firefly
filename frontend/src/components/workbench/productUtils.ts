@@ -112,11 +112,16 @@ export function getEffectivePriceInputMode(
   return saleMode === 'loose_weight' ? 'total' : chosenMode;
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
 export function getEditablePaidPrice(
   item: Pick<DraftReceiptItem, 'sale_mode' | 'paid_price' | 'total_price' | 'line_total'>
 ): number {
   if (item.sale_mode === 'loose_weight') {
-    return item.total_price !== undefined ? round2(item.total_price) : round2(item.line_total);
+    if (isFiniteNumber(item.total_price)) return round2(item.total_price);
+    return isFiniteNumber(item.line_total) ? round2(item.line_total) : 0;
   }
   return item.paid_price;
 }
@@ -161,8 +166,7 @@ export function normalizeDraftItem(item: DraftReceiptItem): DraftReceiptItem {
   if (item.sale_mode !== 'loose_weight') {
     return item;
   }
-  const resolvedTotal =
-    item.total_price !== undefined ? round2(item.total_price) : round2(item.line_total);
+  const resolvedTotal = getEditablePaidPrice(item);
   const derivedPaid = item.quantity > 0 ? round4(resolvedTotal / item.quantity) : item.paid_price;
   return {
     ...item,
@@ -177,37 +181,57 @@ export function applyDraftItemUpdate(
   updates: Partial<Omit<DraftReceiptItem, 'temp_id' | 'line_total'>>
 ): DraftReceiptItem {
   const merged = { ...existing, ...updates };
+  const priceOrRegChanged =
+    'regular_price' in updates ||
+    'total_price' in updates ||
+    'paid_price' in updates ||
+    'quantity' in updates;
+
+  let nextItem: DraftReceiptItem;
   if (merged.sale_mode === 'loose_weight') {
-    const resolvedTotal =
-      updates.total_price !== undefined
-        ? round2(updates.total_price)
-        : existing.total_price !== undefined
-          ? round2(existing.total_price)
-          : round2(existing.line_total);
+    const resolvedTotal = isFiniteNumber(updates.total_price)
+      ? round2(updates.total_price)
+      : getEditablePaidPrice(existing);
     const derivedPaid =
       merged.quantity > 0 ? round4(resolvedTotal / merged.quantity) : merged.paid_price;
-    return {
+    nextItem = {
       ...merged,
       total_price: resolvedTotal,
       line_total: resolvedTotal,
       paid_price: derivedPaid,
     };
+  } else {
+    if (
+      ('quantity' in updates || 'paid_price' in updates) &&
+      updates.total_price === undefined
+    ) {
+      merged.total_price = undefined;
+    }
+    const lineTotal =
+      merged.total_price !== undefined
+        ? round2(merged.total_price)
+        : round2(merged.quantity * merged.paid_price);
+    nextItem = {
+      ...merged,
+      line_total: lineTotal,
+    };
   }
 
-  if (
-    ('quantity' in updates || 'paid_price' in updates) &&
-    updates.total_price === undefined
-  ) {
-    merged.total_price = undefined;
+  if (!('is_discount' in updates) && priceOrRegChanged) {
+    if (isFiniteNumber(nextItem.regular_price)) {
+      nextItem.is_discount = computeDiscountFlag({
+        saleMode: nextItem.sale_mode,
+        paidUnitPrice: nextItem.paid_price,
+        lineTotal: nextItem.line_total,
+        regularPrice: nextItem.regular_price,
+        explicitDiscount: false,
+      });
+    } else if ('regular_price' in updates) {
+      nextItem.is_discount = false;
+    }
   }
-  const lineTotal =
-    merged.total_price !== undefined
-      ? round2(merged.total_price)
-      : round2(merged.quantity * merged.paid_price);
-  return {
-    ...merged,
-    line_total: lineTotal,
-  };
+
+  return nextItem;
 }
 
 export function toReceiptItemPayload(item: DraftReceiptItem): ReceiptItemPayload {

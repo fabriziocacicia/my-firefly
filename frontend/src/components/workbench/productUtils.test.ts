@@ -3,6 +3,7 @@ import { DraftReceiptItem, Tag, TagImplication } from '../../types';
 import {
   applyDraftItemUpdate,
   computeDiscountFlag,
+  computePriceFromInput,
   formatPassiveUnitRate,
   getEditablePaidPrice,
   getEffectivePriceInputMode,
@@ -123,19 +124,58 @@ describe('loose_weight workbench pricing helpers', () => {
     expect(updated.line_total).toBe(4.5);
   });
 
-  it('hydrates legacy loose_weight drafts without total_price safely', () => {
+  it('hydrates legacy loose_weight drafts without total_price or with null/non-finite total_price safely', () => {
     const legacy = makeLooseDraft({ total_price: undefined, line_total: 2.56, paid_price: 2.7586 });
     const normalized = normalizeDraftItem(legacy);
 
     expect(normalized.total_price).toBe(2.56);
     expect(normalized.line_total).toBe(2.56);
+
+    const nullTotal = makeLooseDraft({
+      total_price: null as unknown as number,
+      line_total: 2.56,
+    });
+    expect(getEditablePaidPrice(nullTotal)).toBe(2.56);
+    expect(normalizeDraftItem(nullTotal).total_price).toBe(2.56);
+
+    const nanTotal = makeLooseDraft({
+      total_price: Number.NaN,
+      line_total: 2.56,
+    });
+    expect(getEditablePaidPrice(nanTotal)).toBe(2.56);
   });
 
-  it('formats passive unit rate cleanly across kg, g, l, ml and ignores invalid numbers', () => {
+  it('re-evaluates is_discount when inline edits change price or regular_price', () => {
+    const initial = makeLooseDraft({ total_price: 2.56, line_total: 2.56, is_discount: false });
+
+    const withRegular = applyDraftItemUpdate(initial, { regular_price: 3.2 });
+    expect(withRegular.is_discount).toBe(true);
+
+    const raisedAboveRegular = applyDraftItemUpdate(withRegular, { total_price: 3.5 });
+    expect(raisedAboveRegular.is_discount).toBe(false);
+
+    const discountedAgain = applyDraftItemUpdate(raisedAboveRegular, { total_price: 2.56 });
+    expect(discountedAgain.is_discount).toBe(true);
+
+    const clearedRegular = applyDraftItemUpdate(discountedAgain, { regular_price: undefined });
+    expect(clearedRegular.is_discount).toBe(false);
+  });
+
+  it('computes line total and derived paidPrice from computePriceFromInput in total mode', () => {
+    expect(computePriceFromInput('total', '2.56', 0.928)).toEqual({
+      paidPrice: 2.7586,
+      totalPrice: 2.56,
+      lineTotal: 2.56,
+    });
+    expect(computePriceFromInput('total', '-1', 0.928)).toBeNull();
+  });
+
+  it('formats passive unit rate cleanly across kg, g, l, ml, pcs and ignores invalid numbers', () => {
     expect(formatPassiveUnitRate(2.56, 0.928, 'kg')).toBe('€2.76/kg');
     expect(formatPassiveUnitRate(2.5, 500, 'g')).toBe('€5.00/kg');
     expect(formatPassiveUnitRate(3.0, 2, 'l')).toBe('€1.50/L');
     expect(formatPassiveUnitRate(1.5, 750, 'ml')).toBe('€2.00/L');
+    expect(formatPassiveUnitRate(1.0, 2, 'pcs')).toBe('€0.50/pc');
     expect(formatPassiveUnitRate(0, 1, 'kg')).toBeNull();
     expect(formatPassiveUnitRate(2.56, 0, 'kg')).toBeNull();
   });

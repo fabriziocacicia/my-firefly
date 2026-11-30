@@ -306,16 +306,16 @@ export const TabularGridView: React.FC = () => {
                 <td className="px-2 py-2">
                   <div className="flex items-center space-x-1">
                     <CommittedNumberInput
-                      step={item.sale_mode === 'loose_weight' ? 'any' : '1'}
-                      min={item.sale_mode === 'loose_weight' ? 0.001 : 1}
-                      integerOnly={item.sale_mode !== 'loose_weight'}
+                      step={isLooseRow ? 'any' : '1'}
+                      min={isLooseRow ? 0.001 : 1}
+                      integerOnly={!isLooseRow}
                       value={item.quantity}
                       onCommit={next => {
                         if (next !== undefined) updateExistingNumber(item, 'quantity', String(next));
                       }}
                       className="w-full px-2 py-1 border border-slate-200 rounded-md text-xs"
                     />
-                    {item.sale_mode === 'loose_weight' && (
+                    {isLooseRow && (
                       <span className="text-[11px] text-slate-500 font-medium">
                         {item.unit}
                       </span>

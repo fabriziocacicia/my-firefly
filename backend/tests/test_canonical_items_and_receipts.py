@@ -504,6 +504,43 @@ class CanonicalItemsAndReceiptsTests(unittest.TestCase):
             )
             self.assertEqual(bad_reg.status_code, 422)
 
+            equal_reg = self.client.post(
+                "/api/v1/receipts/",
+                json={
+                    "firefly_account_id": 50,
+                    "purchase_date": "2026-11-29",
+                    "purchase_time": "12:00:00",
+                    "items": [
+                        {
+                            "product_id": banane["id"],
+                            "quantity": 0.928,
+                            "total_price": 2.56,
+                            "regular_total_price": 2.56,
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(equal_reg.status_code, 200)
+            self.assertFalse(equal_reg.json()["items"][0]["is_discount"])
+
+            inf_reg = self.client.post(
+                "/api/v1/receipts/",
+                json={
+                    "firefly_account_id": 50,
+                    "purchase_date": "2026-11-29",
+                    "purchase_time": "12:00:00",
+                    "items": [
+                        {
+                            "product_id": banane["id"],
+                            "quantity": 0.928,
+                            "total_price": 2.56,
+                            "regular_total_price": "inf",
+                        }
+                    ],
+                },
+            )
+            self.assertEqual(inf_reg.status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()
