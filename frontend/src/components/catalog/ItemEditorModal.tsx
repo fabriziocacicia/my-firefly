@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Package, RefreshCw } from 'lucide-react';
 import { api } from '../../api/client';
 import {
@@ -63,6 +63,7 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
   const [pendingPropagationProduct, setPendingPropagationProduct] = useState<Product | null>(null);
   const [propagating, setPropagating] = useState(false);
   const [propagationNotice, setPropagationNotice] = useState<string | null>(null);
+  const backdropPressed = useRef(false);
 
   const initialTagNamesKey = initialTagNames.join('\0');
 
@@ -287,8 +288,18 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
+      onPointerDown={e => {
+        backdropPressed.current = e.target === e.currentTarget;
+      }}
+      onPointerUp={e => {
+        backdropPressed.current &&= e.target === e.currentTarget;
+      }}
+      onPointerCancel={() => {
+        backdropPressed.current = false;
+      }}
       onClick={e => {
-        if (e.target === e.currentTarget) onClose();
+        if (backdropPressed.current && e.target === e.currentTarget) onClose();
+        backdropPressed.current = false;
       }}
       className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
     >
