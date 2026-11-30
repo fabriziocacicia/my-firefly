@@ -102,7 +102,7 @@ Per [`granular_firefly_split_reconciliation.md`](./granular_firefly_split_reconc
   - `DELETE /api/v1/products/{product_id}` (`products.py`): clears `FireflySyncedSplit.merge_group_id = None` before deleting `SplitMergeGroup` and `PriceRecord` rows.
   - `compute_affected_firefly_stats` & `_collect_and_enqueue_propagation_job` (`products.py`): continue reading all linked `FireflySyncedSplit` rows regardless of `merge_group_id`, so Firefly III rewrites still update both Firefly transactions.
 
-### 3. Frontend UI/UX in Catalog Price History (`CatalogPage.tsx` & `catalog/`)
+### 3. Frontend UI/UX in Catalog Price History (`catalog/PriceHistoryModal.tsx`)
 
 - **Chronological Trips + Intra-Trip Price Sorting (`priceHistoryGrouping.ts`):**
   - Trips (`(recorded_date, recorded_time ?? '', firefly_account_id)`) are always ordered chronologically (newest first) without global price-sort chips.
@@ -173,9 +173,13 @@ frontend/
 ├── src/
 │   ├── api/client.ts                    # api.prices.merge & api.prices.unmerge
 │   ├── components/catalog/
+│   │   ├── PriceHistoryModal.tsx        # Price History modal: trip grouping, chart focus box, merge/unmerge UI
 │   │   ├── priceHistoryGrouping.ts      # Pure sorting, trip grouping, and highlight helpers
 │   │   └── priceHistoryGrouping.test.ts # Unit tests for sorting, grouping, and selection totals
-│   ├── pages/CatalogPage.tsx            # Price History modal sort, subtle trip border, merge/unmerge UI
+│   ├── components/charts/
+│   │   ├── ProductPriceChart.tsx        # Per-store price chart with point-click focus
+│   │   └── storeVisibilityUtils.ts      # Preserves hidden-store filters across history refreshes
+│   ├── pages/CatalogPage.tsx            # Opens PriceHistoryModal and refreshes the catalog after merges
 │   └── types/index.ts                   # PriceRecord merge & recorded_time fields
 ```
 
@@ -188,7 +192,7 @@ frontend/
   total_cents = sum(split_by_jid[r.transaction_journal_id].amount_cents for r in members)
   combined_paid = round(total_cents / 100.0, 2)
   ```
-- **Frontend:** Extract pure grouping/sorting logic into a tested `priceHistoryGrouping.ts` utility (mirroring `splitPriceUtils.ts` / `productUtils.ts`), keeping `CatalogPage.tsx` concise and declarative with subtle Tailwind slate/indigo tokens (`border-slate-200/90`, `bg-slate-50/35`).
+- **Frontend:** Extract pure grouping/sorting logic into a tested `priceHistoryGrouping.ts` utility (mirroring `splitPriceUtils.ts` / `productUtils.ts`), keeping `PriceHistoryModal.tsx` concise and declarative with subtle Tailwind slate/indigo tokens (`border-slate-200/90`, `bg-slate-50/35`).
 
 ---
 
@@ -203,6 +207,7 @@ frontend/
     - Validation errors on non-`firefly_sync` records, already-merged records, `< 2` IDs, cross-product merges, or mismatched date/time/store.
 - **Frontend (`bun test` + `bun --bun run build`):**
   - Unit tests (`priceHistoryGrouping.test.ts`) covering chronological trip-key grouping (with and without `recorded_time`), intra-trip `paid_price` ascending sorting, same-trip sibling merge eligibility, and combined merge preview sum.
+  - Unit tests (`storeVisibilityUtils.test.ts`) covering `ProductPriceChart` store filters staying hidden when stores appear or disappear after a merge/edit refresh.
   - TypeScript + Vite production build passes with zero errors.
 
 ---
