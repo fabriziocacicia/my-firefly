@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DealAnalysis, PriceRecord } from '../../types';
+import { reconcileVisibleStoreIds } from './storeVisibilityUtils';
 
 interface ProductPriceChartProps {
   records: PriceRecord[];
@@ -67,16 +68,14 @@ export const ProductPriceChart: React.FC<ProductPriceChartProps> = ({
 
   const [visibleStoreIds, setVisibleStoreIds] = useState<number[]>([]);
   const [activeRecordId, setActiveRecordId] = useState<number | null>(null);
+  const knownStoreIdsRef = useRef<number[] | null>(null);
   const storesMetaKey = useMemo(() => storesMeta.map(s => s.id).join(','), [storesMeta]);
 
   useEffect(() => {
     const nextIds = storesMeta.map(s => s.id);
-    setVisibleStoreIds(prev => {
-      if (prev.length === 0) return nextIds;
-      const retained = prev.filter(id => nextIds.includes(id));
-      const added = nextIds.filter(id => !prev.includes(id));
-      return retained.length > 0 ? [...retained, ...added] : nextIds;
-    });
+    const knownIds = knownStoreIdsRef.current;
+    knownStoreIdsRef.current = nextIds;
+    setVisibleStoreIds(prev => reconcileVisibleStoreIds(prev, knownIds, nextIds));
   }, [storesMetaKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
