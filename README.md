@@ -122,3 +122,36 @@ bun install
 bun --bun run dev
 ```
 Open [http://localhost:5173](http://localhost:5173).
+
+## Running the CI checks locally
+
+[CI](.github/workflows/ci.yml) runs two independent checks on Ubuntu for pull
+requests targeting `main` and pushes to `main`. Neither check needs Firefly
+credentials or a running Firefly instance. Start each block at the repository root.
+
+**Backend** (Python 3.13, uv 0.13.6):
+
+```bash
+cd backend
+uv lock --check
+uv sync --frozen
+uv run pytest
+```
+
+`uv lock --check` rejects a stale lockfile; `uv sync --frozen` installs from it
+without updating it.
+
+**Frontend** (Bun 1.4.5):
+
+```bash
+cd frontend
+bun install --frozen-lockfile
+bun install --lockfile-only
+git diff --exit-code -- bun.lock
+bun test
+bun --bun run build
+```
+
+Bun's frozen install can accept a changed dependency constraint if the locked
+version still satisfies it. The extra lockfile check reports those changes
+before the test suite runs.
