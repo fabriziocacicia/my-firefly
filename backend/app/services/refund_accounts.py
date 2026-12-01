@@ -1,6 +1,7 @@
-import json
 import asyncio
-from datetime import datetime, timezone
+import json
+from collections.abc import Iterable, Sequence
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 from sqlalchemy.exc import SQLAlchemyError
@@ -8,15 +9,72 @@ from sqlmodel import Session, select
 
 from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncedSplit
-from app.services.firefly import firefly_client
+from app.services.firefly import FireflyClient, firefly_client
+from app.services.firefly_backlog import fetch_splits_by_journal_ids
 from app.services.firefly_transaction_utils import (
+    JournalRows,
+    index_journals,
     parse_amount_cents,
-    parse_account_id,
+    parse_id,
     parse_transaction_date,
     parse_transaction_time,
 )
 
 firefly_account_sync_lock = asyncio.Lock()
+
+
+async def _refresh_missing_groups(
+    client: FireflyClient, incoming: JournalRows, cached_ids: Iterable[tuple[int, int]], liability_ids: set[int]
+) -> None:
+    missing: dict[int, set[int]] = {}
+    for jid, gid in cached_ids:
+        if jid not in incoming:
+            missing.setdefault(gid, set()).add(jid)
+    for gid, jids in missing.items():
+        group = await client.get_complete_transaction(gid, jids)
+        for jid, row in index_journals([group], require_direction=True).items():
+            if jid in incoming or jid in jids or _in_sync_scope(row[1], liability_ids):
+                incoming[jid] = row
+
+
+async def read_sync_journals(
+    client: FireflyClient,
+    session: Session,
+    *,
+    full: bool,
+    start: str | None,
+    cursor: datetime | None,
+    mappings: Sequence[RefundAccountMapping],
+) -> JournalRows:
+    incoming = index_journals(await client.get_all_transactions(tx_type="withdrawal", start=start))
+    liability_ids = {m.liability_account_id for m in mappings}
+    if full:
+        for account_id in sorted(liability_ids):
+            groups = await client.get_all_complete_transactions_for_account(account_id)
+            incoming.update(index_journals(groups, require_direction=True))
+
+        cached_ids = select(FireflySyncedSplit.transaction_journal_id, FireflySyncedSplit.firefly_transaction_id)
+        await _refresh_missing_groups(client, incoming, session.exec(cached_ids), liability_ids)
+    elif liability_ids and cursor is not None:
+        # Firefly's calendar need not match the host. UTC-12 gives the earliest
+        # possible local date; overlap one more day even across midnight or DST.
+        earliest_day = cursor.astimezone(timezone(-timedelta(hours=12))).date()
+        groups = await client.get_all_transactions_updated_after(earliest_day - timedelta(days=1))
+        changes = index_journals(groups, require_direction=True)
+        known = {r.transaction_journal_id for r in fetch_splits_by_journal_ids(session, list(changes))}
+        for jid, row in changes.items():
+            if jid in incoming or jid in known or _in_sync_scope(row[1], liability_ids):
+                incoming[jid] = row
+    return incoming
+
+
+def _in_sync_scope(split: dict, liability_ids: set[int]) -> bool:
+    return (
+        split["type"] == "withdrawal"
+        or parse_id(split["source_id"]) in liability_ids
+        or parse_id(split["destination_id"]) in liability_ids
+    )
+
 
 async def backfill_refund_account_history(
     session: Session,
@@ -26,27 +84,32 @@ async def backfill_refund_account_history(
     transactions = await firefly_client.get_all_complete_transactions_for_account(
         mapping.liability_account_id
     )
-    incoming: dict[int, tuple[int, dict]] = {}
-    for transaction in transactions:
-        try:
-            transaction_id = int(transaction.get("id"))
-        except (TypeError, ValueError) as exc:
-            raise RuntimeError("Firefly returned a transaction group without a valid ID") from exc
-        splits = (transaction.get("attributes") or {}).get("transactions")
-        if not isinstance(splits, list):
-            raise RuntimeError(
-                f"Firefly transaction group {transaction_id} has no transaction rows"
-            )
-        for split in splits:
-            try:
-                journal_id = int(split.get("transaction_journal_id"))
-            except (TypeError, ValueError) as exc:
-                raise RuntimeError(
-                    f"Firefly transaction group {transaction_id} has a row without a valid journal ID"
-                ) from exc
-            incoming[journal_id] = (transaction_id, split)
+    incoming = index_journals(transactions, require_direction=True)
+    account_id = mapping.liability_account_id
+    cached_ids = select(
+        FireflySyncedSplit.transaction_journal_id, FireflySyncedSplit.firefly_transaction_id
+    ).where(
+        (FireflySyncedSplit.firefly_source_account_id == account_id)
+        | (FireflySyncedSplit.firefly_expense_account_id == account_id)
+    )
+    await _refresh_missing_groups(firefly_client, incoming, session.exec(cached_ids), {account_id})
+    now = datetime.now(timezone.utc)
+    cache_journals(session, incoming, now)
+    mapping.history_status = "completed"
+    mapping.history_error = None
+    mapping.updated_at = now
+    session.add(mapping)
+    session.commit()
+    return len(incoming)
 
-    prepared: dict[int, dict] = {}
+
+def cache_journals(
+    session: Session, incoming: JournalRows, now: datetime,
+    receipt_products: dict[int, dict[str, int]] | None = None,
+) -> date | None:
+    """Stage remote fields only; callers commit the cache together with its coverage marker."""
+    existing_by_jid = {r.transaction_journal_id: r for r in fetch_splits_by_journal_ids(session, list(incoming))}
+    latest_withdrawal = None
     for journal_id, (transaction_id, raw_split) in incoming.items():
         description = str(raw_split.get("description") or "").strip()
         if not description:
@@ -59,16 +122,22 @@ async def backfill_refund_account_history(
                 f"Firefly transaction journal {journal_id} has invalid tags"
             )
         tags = [str(tag).strip() for tag in raw_tags if str(tag).strip()]
-        prepared[journal_id] = {
+        tx_date = parse_transaction_date(raw_split.get("date"))
+        tx_type = raw_split.get("type")
+        if not isinstance(tx_type, str) or not tx_type:
+            raise RuntimeError(f"Firefly transaction journal {journal_id} has no type")
+        if tx_type == "withdrawal" and (latest_withdrawal is None or tx_date > latest_withdrawal):
+            latest_withdrawal = tx_date
+        values = {
             "firefly_transaction_id": transaction_id,
-            "tx_type": str(raw_split.get("type") or "withdrawal"),
-            "tx_date": parse_transaction_date(raw_split.get("date")),
+            "tx_type": tx_type,
+            "tx_date": tx_date,
             "tx_time": parse_transaction_time(raw_split.get("date")),
             "amount_cents": parse_amount_cents(raw_split.get("amount")),
             "description": description,
             "normalized_description": description.lower(),
-            "firefly_source_account_id": parse_account_id(raw_split.get("source_id")),
-            "firefly_expense_account_id": parse_account_id(
+            "firefly_source_account_id": parse_id(raw_split.get("source_id")),
+            "firefly_expense_account_id": parse_id(
                 raw_split.get("destination_id")
             ),
             "firefly_expense_account_name": (
@@ -77,50 +146,30 @@ async def backfill_refund_account_history(
                 else None
             ),
             "firefly_category_name": (
-                str(raw_split.get("category_name")).strip()
+                str(raw_split.get("category_name")).strip() or None
                 if raw_split.get("category_name")
                 else None
             ),
             "tags_json": json.dumps(tags),
+            "synced_at": now,
         }
-
-    existing_by_journal_id: dict[int, FireflySyncedSplit] = {}
-    journal_ids = list(prepared)
-    for start in range(0, len(journal_ids), 500):
-        batch = journal_ids[start : start + 500]
-        rows = session.exec(
-            select(FireflySyncedSplit).where(
-                FireflySyncedSplit.transaction_journal_id.in_(batch)
-            )
-        ).all()
-        existing_by_journal_id.update(
-            {row.transaction_journal_id: row for row in rows}
-        )
-
-    now = datetime.now(timezone.utc)
-    for journal_id, values in prepared.items():
-        values["synced_at"] = now
-        existing = existing_by_journal_id.get(journal_id)
+        existing = existing_by_jid.get(journal_id)
+        product_id = (receipt_products or {}).get(transaction_id, {}).get(description.lower())
         if existing:
             for field, value in values.items():
                 setattr(existing, field, value)
+            if product_id and existing.linked_product_id is None:
+                existing.linked_product_id = product_id
             session.add(existing)
         else:
             row = FireflySyncedSplit(
                 transaction_journal_id=journal_id,
                 **values,
-                linked_product_id=None,
+                linked_product_id=product_id,
                 is_ignored=False,
             )
             session.add(row)
-            existing_by_journal_id[journal_id] = row
-
-    mapping.history_status = "completed"
-    mapping.history_error = None
-    mapping.updated_at = now
-    session.add(mapping)
-    session.commit()
-    return len(prepared)
+    return latest_withdrawal
 
 
 async def retry_refund_account_history(
@@ -130,11 +179,7 @@ async def retry_refund_account_history(
     try:
         await backfill_refund_account_history(session, mapping)
     except (httpx.HTTPError, RuntimeError, SQLAlchemyError) as exc:
-        if isinstance(exc, SQLAlchemyError):
-            session.rollback()
-            mapping = session.get(
-                RefundAccountMapping, mapping.liability_account_id
-            ) or mapping
+        session.rollback()
         mapping.history_status = "failed"
         mapping.history_error = str(exc)[:1000]
         mapping.updated_at = datetime.now(timezone.utc)

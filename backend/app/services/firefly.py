@@ -5,6 +5,7 @@ from datetime import date, time as dt_time
 from typing import Optional, Any
 import httpx
 from app.core.config import settings
+from app.services.firefly_transaction_utils import index_journals
 
 
 class FireflyClient:
@@ -260,6 +261,7 @@ class FireflyClient:
                 account_id=account_id, page=page, limit=100
             ),
             max_pages=max_pages,
+            verify_journals=True,
         )
 
     async def get_all_complete_transactions_for_account(
@@ -297,32 +299,17 @@ class FireflyClient:
                     ) from exc
 
         for transaction_id, required_journal_ids in journal_ids_by_transaction.items():
-            transaction = await self.get_transaction_by_id(transaction_id)
-            if transaction is None:
-                raise RuntimeError(
-                    f"Firefly transaction group {transaction_id} was not found"
-                )
-            full_splits = (transaction.get("attributes") or {}).get("transactions")
-            if not isinstance(full_splits, list):
-                raise RuntimeError(
-                    f"Firefly transaction group {transaction_id} has no transaction rows"
-                )
-            returned_journal_ids = set()
-            for split in full_splits:
-                try:
-                    returned_journal_ids.add(int(split.get("transaction_journal_id")))
-                except (TypeError, ValueError) as exc:
-                    raise RuntimeError(
-                        f"Firefly transaction group {transaction_id} "
-                        "has a row without a valid journal ID"
-                    ) from exc
-            if not required_journal_ids.issubset(returned_journal_ids):
-                raise RuntimeError(
-                    f"Firefly transaction group {transaction_id} is missing account history rows"
-                )
-            complete_transactions.append(transaction)
+            complete_transactions.append(await self.get_complete_transaction(transaction_id, required_journal_ids))
 
         return complete_transactions
+
+    async def get_complete_transaction(self, group_id: int, required_journals: set[int]) -> dict[str, Any]:
+        group = await self.get_transaction_by_id(group_id)
+        if group is None:
+            raise RuntimeError(f"Firefly transaction group {group_id} was not found")
+        if str(group.get("id")) != str(group_id) or not required_journals.issubset(index_journals([group])):
+            raise RuntimeError(f"Firefly transaction group {group_id} is missing account history rows")
+        return group
 
     async def update_transaction(
         self, transaction_id: int, transaction_data: dict[str, Any]
@@ -392,12 +379,15 @@ class FireflyClient:
                 updated_after=updated_after, page=page, limit=100
             ),
             max_pages=max_pages,
+            verify_journals=True,
         )
 
     async def _paginate_collection(
         self,
         fetch_page: Callable[[int], Awaitable[dict[str, Any]]],
         max_pages: int = 200,
+        *,
+        verify_journals: bool = False,
     ) -> list[dict[str, Any]]:
         """Collects paginated JSON:API items across Firefly III endpoints."""
         if max_pages < 1:
@@ -405,10 +395,29 @@ class FireflyClient:
 
         collected: list[dict[str, Any]] = []
         page = 1
+        expected_pages = expected_total = None
         while page <= max_pages:
             data = await fetch_page(page)
+            if not isinstance(data, dict):
+                raise RuntimeError(f"Invalid Firefly collection on page {page}")
             items = data.get("data", [])
-            pagination = data.get("meta", {}).get("pagination", {})
+            meta = data.get("meta")
+            pagination = meta.get("pagination", {}) if isinstance(meta, dict) else {}
+            if verify_journals:
+                if not isinstance(data.get("data"), list) or not isinstance(pagination, dict):
+                    raise RuntimeError(f"Invalid Firefly transaction page {page}")
+                pages = pagination.get("total_pages")
+                if (
+                    not isinstance(pages, int) or pages < 1
+                    or pagination.get("current_page", page) != page
+                    or (expected_pages is not None and pages != expected_pages)
+                ):
+                    raise RuntimeError(f"Inconsistent Firefly pagination on page {page}")
+                expected_pages = pages
+                total = pagination.get("total")
+                if page > 1 and total != expected_total:
+                    raise RuntimeError("Firefly journal total changed during pagination")
+                expected_total = total
             total_pages = int(pagination.get("total_pages") or 1)
             if total_pages > max_pages:
                 raise RuntimeError(
@@ -425,6 +434,8 @@ class FireflyClient:
             if page >= total_pages:
                 break
             page += 1
+        if expected_total is not None and len(index_journals(collected)) != expected_total:
+            raise RuntimeError("Firefly journal count does not match the advertised total")
         return collected
 
     async def get_all_transactions(
@@ -440,6 +451,7 @@ class FireflyClient:
                 tx_type=tx_type, start=start, end=end, page=page, limit=100
             ),
             max_pages=max_pages,
+            verify_journals=True,
         )
 
     async def get_categories(self, page: int = 1, limit: int = 100) -> dict[str, Any]:

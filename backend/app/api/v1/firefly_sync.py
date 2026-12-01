@@ -13,17 +13,12 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from app.core.database import get_session
+from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncJob, FireflySyncState, FireflySyncedSplit
 from app.models.product import Product, format_firefly_description
 from app.models.receipt import Receipt, ReceiptItem
 from app.services.firefly import firefly_client
-from app.services.firefly_transaction_utils import (
-    parse_amount_cents,
-    parse_account_id,
-    parse_transaction_date,
-    parse_transaction_time,
-)
-from app.services.refund_accounts import firefly_account_sync_lock
+from app.services.refund_accounts import cache_journals, firefly_account_sync_lock, read_sync_journals
 from app.services.firefly_backlog import (
     AttentionQueueResponse,
     BacklogIgnoreRequest,
@@ -158,9 +153,11 @@ async def sync_firefly_transactions(
             session.refresh(state)
 
         now = datetime.now(timezone.utc)
+        mappings = session.exec(select(RefundAccountMapping)).all()
+        cursor = ensure_aware_utc(state.modification_scan_started_at)
 
         if mode == "incremental":
-            if state.last_full_sync_at is None:
+            if state.last_full_sync_at is None or (mappings and cursor is None):
                 return SyncTransactionsResponse(
                     status="requires_full_sync",
                     mode=mode,
@@ -187,14 +184,13 @@ async def sync_firefly_transactions(
             ).isoformat()
 
         try:
-            raw_txs = await firefly_client.get_all_transactions(
-                tx_type="withdrawal",
-                start=start_param,
+            incoming = await read_sync_journals(
+                firefly_client, session, full=mode == "full", start=start_param, cursor=cursor, mappings=mappings
             )
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, RuntimeError) as exc:
             raise HTTPException(
                 status_code=502,
-                detail=f"Unable to reach Firefly III to sync transactions: {exc}",
+                detail=f"Unable to complete Firefly III transaction sync: {exc}",
             ) from exc
 
         pushed_receipts = session.exec(
@@ -221,107 +217,21 @@ async def sync_firefly_transactions(
             if rec.firefly_voucher_transaction_id:
                 receipt_tx_product_map[rec.firefly_voucher_transaction_id] = name_map
 
-        incoming_jids: set[int] = set()
-        for tx in raw_txs:
-            for raw_split in tx.get("attributes", {}).get("transactions", []):
-                try:
-                    incoming_jids.add(int(raw_split.get("transaction_journal_id")))
-                except (TypeError, ValueError):
-                    continue
-
-        existing_by_jid = {
-            row.transaction_journal_id: row
-            for row in fetch_splits_by_journal_ids(session, list(incoming_jids))
-        }
-
-        upserted = 0
-        max_date = state.high_watermark_date
-
-        for tx in raw_txs:
-            try:
-                ff_tx_id = int(tx.get("id"))
-            except (TypeError, ValueError):
-                continue
-            splits = tx.get("attributes", {}).get("transactions", [])
-            for raw_split in splits:
-                try:
-                    jid = int(raw_split.get("transaction_journal_id"))
-                except (TypeError, ValueError):
-                    continue
-
-                desc = str(raw_split.get("description") or "").strip()
-                if not desc:
-                    continue
-                norm_desc = desc.lower()
-                tx_date = parse_transaction_date(raw_split.get("date"))
-                tx_time = parse_transaction_time(raw_split.get("date"))
-                if max_date is None or tx_date > max_date:
-                    max_date = tx_date
-
-                amount_cents = parse_amount_cents(raw_split.get("amount"))
-                raw_cat = raw_split.get("category_name")
-                cat_name = str(raw_cat).strip() if raw_cat else None
-                if cat_name == "":
-                    cat_name = None
-
-                dest_id = parse_account_id(raw_split.get("destination_id"))
-                source_id = parse_account_id(raw_split.get("source_id"))
-                dest_name = (
-                    str(raw_split.get("destination_name")).strip()
-                    if raw_split.get("destination_name")
-                    else None
-                )
-                tags_list = [
-                    str(t).strip() for t in (raw_split.get("tags") or []) if str(t).strip()
-                ]
-                auto_receipt_product_id = receipt_tx_product_map.get(ff_tx_id, {}).get(
-                    norm_desc
-                )
-
-                existing = existing_by_jid.get(jid)
-                if existing:
-                    existing.firefly_transaction_id = ff_tx_id
-                    existing.tx_type = str(raw_split.get("type") or "withdrawal")
-                    existing.tx_date = tx_date
-                    existing.tx_time = tx_time
-                    existing.amount_cents = amount_cents
-                    existing.description = desc
-                    existing.normalized_description = norm_desc
-                    existing.firefly_expense_account_id = dest_id
-                    existing.firefly_expense_account_name = dest_name
-                    existing.firefly_source_account_id = source_id
-                    existing.firefly_category_name = cat_name
-                    existing.tags_json = json.dumps(tags_list)
-                    if existing.linked_product_id is None and auto_receipt_product_id:
-                        existing.linked_product_id = auto_receipt_product_id
-                    existing.synced_at = now
-                    session.add(existing)
-                else:
-                    row = FireflySyncedSplit(
-                        transaction_journal_id=jid,
-                        firefly_transaction_id=ff_tx_id,
-                        tx_type=str(raw_split.get("type") or "withdrawal"),
-                        tx_date=tx_date,
-                        tx_time=tx_time,
-                        amount_cents=amount_cents,
-                        description=desc,
-                        normalized_description=norm_desc,
-                        firefly_expense_account_id=dest_id,
-                        firefly_expense_account_name=dest_name,
-                        firefly_source_account_id=source_id,
-                        firefly_category_name=cat_name,
-                        tags_json=json.dumps(tags_list),
-                        linked_product_id=auto_receipt_product_id,
-                        is_ignored=False,
-                        synced_at=now,
-                    )
-                    session.add(row)
-                    existing_by_jid[jid] = row
-                upserted += 1
-
-        state.high_watermark_date = max_date
+        try:
+            latest = cache_journals(session, incoming, now, receipt_tx_product_map)
+        except RuntimeError as exc:
+            session.rollback()
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if latest and (not state.high_watermark_date or latest > state.high_watermark_date):
+            state.high_watermark_date = latest
         if mode == "full":
             state.last_full_sync_at = now
+            for mapping in mappings:
+                mapping.history_status = "completed"
+                mapping.history_error = None
+                mapping.updated_at = now
+        if mode == "full" or mappings:
+            state.modification_scan_started_at = now
         state.last_incremental_sync_at = now
         session.add(state)
         session.commit()
@@ -329,7 +239,7 @@ async def sync_firefly_transactions(
         return SyncTransactionsResponse(
             status="synced",
             mode=mode,
-            splits_upserted=upserted,
+            splits_upserted=len(incoming),
             last_full_sync_at=state.last_full_sync_at,
             last_incremental_sync_at=state.last_incremental_sync_at,
             high_watermark_date=state.high_watermark_date,

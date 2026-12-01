@@ -13,10 +13,12 @@ from sqlmodel import SQLModel, Session, select
 
 from app.core.database import configure_sqlite_pragmas, get_session
 from app.main import app
+from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncJob, FireflySyncState, FireflySyncedSplit
 from app.models.price import PriceRecord, SplitMergeGroup
 from app.models.product import ItemFireflyAlias, Product
 from app.models.tag import ProductTagLink, Tag, TagImplication
+from app.services.firefly import FireflyClient
 
 
 class FireflyBacklogSyncTests(unittest.TestCase):
@@ -76,6 +78,139 @@ class FireflyBacklogSyncTests(unittest.TestCase):
 
     def tearDown(self):
         pass
+
+    def use_firefly_transport(self, handler):
+        remote = FireflyClient(
+            base_url="http://firefly.test", token="test",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        self.enterContext(patch("app.api.v1.firefly_sync.firefly_client", remote))
+        self.addCleanup(self.client.portal.call, remote.aclose)
+
+    @staticmethod
+    def group(group_id, *rows):
+        return {"id": str(group_id), "attributes": {"transactions": [
+            {"transaction_journal_id": str(jid), "type": kind, "source_id": str(src),
+             "destination_id": str(dest), "description": f"Item {jid}",
+             "date": "2021-01-03T08:30:00-10:00", "amount": "5.00"}
+            for jid, kind, src, dest in rows
+        ]}}
+
+    def test_refund_incremental_reads_two_global_pages_and_replays_old_edits(self):
+        # The previous scan began on Jan 2 UTC, still Jan 1 in Firefly (-10).
+        cursor = datetime(2026, 1, 2, 0, 5, tzinfo=timezone.utc)
+        with Session(self.engine) as session:
+            session.add(FireflySyncState(last_full_sync_at=cursor, last_incremental_sync_at=cursor,
+                                         modification_scan_started_at=cursor, high_watermark_date=cursor.date()))
+            session.add_all([RefundAccountMapping(liability_account_id=90+i, store_account_id=20+i,
+                                                  history_status="completed") for i in range(20)])
+            session.add(FireflySyncedSplit(transaction_journal_id=551, firefly_transaction_id=55,
+                        tx_date=date(2021, 1, 3), amount_cents=500, description="Item 551",
+                        normalized_description="item 551", firefly_expense_account_id=20,
+                        linked_product_id=self.product_id, is_ignored=True))
+            session.commit()
+
+        calls = []
+        dest, kind, failure = 90, "transfer", "http"
+        scan_start = datetime(2026, 1, 2, 10, 1, tzinfo=timezone.utc)
+        clock = self.enterContext(patch("app.api.v1.firefly_sync.datetime", wraps=datetime))
+        clock.now.side_effect = lambda tz: scan_start.astimezone(tz)
+
+        def handler(req):
+            self.assertEqual(req.method, "GET")
+            page = int(req.url.params["page"])
+            if req.url.path == "/api/v1/transactions":
+                self.assertEqual(req.url.params["start"], "2025-12-26")
+                return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
+            self.assertEqual(req.url.path, "/api/v1/search/transactions")
+            calls.append((page, req.url.params["query"]))
+            if page == 2 and failure == "http":
+                return httpx.Response(503)
+            data = ([self.group(55, (551, kind, 1, dest))] if page == 1 else [
+                self.group(55, (552, "withdrawal", 1, 20)),
+                self.group(56, (560, "transfer", 90, 1)),
+                self.group(57, (570, "transfer", 2, 3)),
+            ])
+            for group in data:
+                # The edit is at midnight on Firefly's calendar, years after purchase.
+                group["attributes"]["updated_at"] = "2026-01-02T00:00:00-10:00"
+            if failure == "bad direction" and page == 2:
+                del data[-1]["attributes"]["transactions"][0]["source_id"]
+            if failure == "bad amount" and page == 2:
+                data[1]["attributes"]["transactions"][0]["amount"] = "n/a"
+            return httpx.Response(200, json={"data": data, "meta": {"pagination": {
+                "current_page": page, "total_pages": 2, "total": 5 if failure == "short" else 4,
+            }}})
+
+        self.use_firefly_transport(handler)
+        sync = "/api/v1/firefly-sync/transactions"
+        for failure in ("http", "short", "bad direction", "bad amount"):
+            self.assertEqual(self.client.post(sync).status_code, 502)
+            with Session(self.engine) as session:
+                cached = session.exec(select(FireflySyncedSplit)).one()
+                self.assertEqual(cached.firefly_expense_account_id, 20)
+                self.assertEqual(session.get(FireflySyncState, 1).modification_scan_started_at, cursor)
+
+        failure = None
+        for dest, kind in [(90, "transfer"), (20, "withdrawal"), (20, "withdrawal")]:
+            result = self.client.post(sync)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["splits_upserted"], 3)
+            with Session(self.engine) as session:
+                rows = {r.transaction_journal_id: r for r in session.exec(select(FireflySyncedSplit))}
+                self.assertEqual(set(rows), {551, 552, 560})
+                self.assertEqual(rows[551].tx_type, kind)
+                self.assertEqual(rows[551].firefly_expense_account_id, dest)
+                self.assertEqual(rows[551].linked_product_id, self.product_id)
+                self.assertTrue(rows[551].is_ignored)
+                self.assertEqual(rows[560].firefly_source_account_id, 90)
+                self.assertEqual(session.get(FireflySyncState, 1).modification_scan_started_at, scan_start)
+            scan_start += timedelta(days=1)
+        self.assertEqual([p for p, q in calls], [1, 2] * 7)
+        self.assertEqual({q for p, q in calls[:-2]}, {"updated_at_after:2025-12-31"})
+        self.assertEqual(calls[-1], (2, "updated_at_after:2026-01-01"))
+
+    def test_full_refund_sync_recovers_missing_known_journals_before_seeding_cursor(self):
+        before = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        with Session(self.engine) as session:
+            session.add(FireflySyncState(last_full_sync_at=before))
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20,
+                                             history_status="failed", history_error="unavailable"))
+            session.add(FireflySyncedSplit(transaction_journal_id=551, firefly_transaction_id=55,
+                        tx_date=before.date(), amount_cents=100, description="Old", normalized_description="old",
+                        firefly_expense_account_id=90))
+            session.commit()
+        missing = True
+        def handler(req):
+            path = req.url.path
+            if path == "/api/v1/transactions/55":
+                return httpx.Response(200, json={"data": self.group(55, (
+                    559 if missing else 551, "transfer", 1, 3))})
+            if path == "/api/v1/transactions/56":
+                return httpx.Response(200, json={"data": self.group(56, (561, "transfer", 90, 1),
+                                                                     (562, "withdrawal", 1, 20))})
+            self.assertIn(path, ["/api/v1/transactions", "/api/v1/accounts/90/transactions"])
+            data = ([] if path == "/api/v1/transactions" else [self.group(56, (561, "transfer", 90, 1))])
+            return httpx.Response(200, json={"data": data, "meta": {"pagination": {"total_pages": 1}}})
+        self.use_firefly_transport(handler)
+        sync = "/api/v1/firefly-sync/transactions"
+        self.assertEqual(self.client.post(sync).json()["status"], "requires_full_sync")
+        self.assertEqual(self.client.post(sync + "?mode=full").status_code, 502)
+        with Session(self.engine) as session:
+            self.assertIsNone(session.get(FireflySyncState, 1).modification_scan_started_at)
+            self.assertEqual(session.exec(select(FireflySyncedSplit)).one().firefly_expense_account_id, 90)
+            self.assertEqual(session.get(RefundAccountMapping, 90).history_status, "failed")
+        missing = False
+        result = self.client.post(sync + "?mode=full")
+        self.assertEqual(result.status_code, 200, result.text)
+        with Session(self.engine) as session:
+            self.assertIsNotNone(session.get(FireflySyncState, 1).modification_scan_started_at)
+            mapping = session.get(RefundAccountMapping, 90)
+            self.assertEqual(mapping.history_status, "completed")
+            self.assertIsNone(mapping.history_error)
+            rows = {r.transaction_journal_id: r for r in session.exec(select(FireflySyncedSplit))}
+            self.assertEqual(set(rows), {551, 561, 562})
+            self.assertEqual(rows[551].firefly_expense_account_id, 3)
 
     def test_full_and_incremental_sync_with_cooldown_and_backlog_counts(self):
         mock_txs = [

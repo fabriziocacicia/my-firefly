@@ -656,6 +656,19 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.aclose()
 
+    async def test_withdrawal_baseline_rejects_short_final_page_even_if_nonempty(self):
+        body = {"data": [{"id": "1", "attributes": {"transactions": [
+            {"transaction_journal_id": "11"}, {"transaction_journal_id": "12"},
+        ]}}], "meta": {"pagination": {"total_pages": 1, "total": 3}}}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, json=body)
+        )) as transport:
+            client = FireflyClient(base_url="http://firefly.test", token="test", client=transport)
+            with self.assertRaisesRegex(RuntimeError, "journal count"):
+                await client.get_all_transactions()
+            body["meta"]["pagination"]["total"] = 2
+            self.assertEqual(await client.get_all_transactions(), body["data"])
+
     async def test_paginated_reads_propagate_http_errors(self):
         def handler(request: httpx.Request) -> httpx.Response:
             if request.url.params["page"] == "1":

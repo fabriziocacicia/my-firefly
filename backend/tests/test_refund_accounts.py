@@ -161,6 +161,31 @@ class RefundAccountHistoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("database unavailable", result.history_error)
             self.assertEqual(session.exec(select(FireflySyncedSplit)).all(), [])
 
+    async def test_backfill_rechecks_only_cached_groups_missing_from_this_account(self):
+        with Session(self.engine) as session:
+            mapping = RefundAccountMapping(liability_account_id=90, store_account_id=77)
+            session.add(mapping)
+            for jid, gid, dest in [(551, 55, 90), (561, 56, 20)]:
+                session.add(FireflySyncedSplit(
+                    transaction_journal_id=jid, firefly_transaction_id=gid, tx_date=date(2021, 1, 3),
+                    amount_cents=500, description="Item", normalized_description="item",
+                    firefly_expense_account_id=dest, is_ignored=True,
+                ))
+            session.commit()
+            remote = "app.services.refund_accounts.firefly_client"
+            group = {"id": "55", "attributes": {"transactions": [{
+                "transaction_journal_id": "551", "type": "withdrawal", "date": "2021-01-03",
+                "description": "Item", "amount": "5.00", "source_id": "1", "destination_id": "77",
+            }]}}
+            with patch(f"{remote}.get_all_complete_transactions_for_account", return_value=[]), patch(
+                f"{remote}.get_transaction_by_id", return_value=group
+            ) as detail:
+                await backfill_refund_account_history(session, mapping)
+            rows = {r.transaction_journal_id: r for r in session.exec(select(FireflySyncedSplit))}
+            self.assertEqual(rows[551].firefly_expense_account_id, 77)
+            self.assertTrue(rows[551].is_ignored)
+            detail.assert_awaited_once_with(55)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,7 +14,7 @@ liability account. That edit, not the later reimbursement, removes the purchase
 from the companion's spending and price history. Firefly remains the ledger;
 the store, original receipt and movements remain traceable.
 
-## Current behavior
+## Baseline before this feature
 
 | Area | What the companion reads today |
 |---|---|
@@ -123,6 +123,18 @@ not by purchase date, current refund account or `withdrawal` type. The
 [account-update path](https://github.com/firefly-iii/firefly-iii/blob/v6.7.9/app/Services/Internal/Update/JournalUpdateService.php#L466)
 updates the journal timestamp. Overlap calendar days and only advance after
 the entire read succeeds. This also discovers moves *away* from a mapped account.
+
+The full sync seeds the cursor with its **start** time. It combines withdrawals
+and complete mapped account histories and re-reads known journals missing from
+those lists by group ID. A missing group or journal fails the read; it is not
+interpreted as a deletion. With a mapping and an older, pre-cursor cache, a full
+sync is required once. Ordinary incrementals keep their purchase-date window
+and cooldown. The additional search uses the earliest possible Firefly calendar
+date at the last cursor instant (UTC−12), minus one day. This guarantees at least
+one local calendar day of overlap without relying on the companion host's zone.
+Pages are merged by journal ID, not group ID: the Firefly 6.7.9
+[collector](https://github.com/firefly-iii/firefly-iii/blob/v6.7.9/app/Helpers/Collector/GroupCollector.php)
+counts rows before grouping them for the API.
 
 **Open product questions:** none for V1. The live acceptance above remains
 outstanding; source inspection and mocked responses do not substitute for it.
