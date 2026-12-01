@@ -9,6 +9,7 @@ from sqlmodel import SQLModel, Session, select
 
 from app.core.database import configure_sqlite_pragmas, get_session
 from app.main import app
+from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncedSplit
 from app.models.price import PriceRecord
 from app.models.product import Product
@@ -372,6 +373,33 @@ class TagAnalyticsTests(unittest.TestCase):
         ).json()
         self.assertEqual(restored["total_spend"], 1.50)
         self.assertEqual(restored["total_purchases"], 2)
+
+    @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
+    def test_reimbursement_is_not_a_purchase_and_unrelated_manual_price_survives(self, resolve_names):
+        resolve_names.return_value = {20: "Store"}
+        with Session(self.engine) as session:
+            product_id = session.exec(select(Product.id).where(Product.name == "Mele Golden 1kg")).one()
+            day = date(2027, 2, 1)
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            session.add(FireflySyncedSplit(
+                transaction_journal_id=771, firefly_transaction_id=77, tx_type="transfer",
+                tx_date=day, amount_cents=500, description="Settlement", normalized_description="settlement",
+                firefly_source_account_id=90, firefly_expense_account_id=1, linked_product_id=product_id,
+            ))
+            for source, journal, price in (("manual", None, 9), ("firefly_sync", 771, 5)):
+                session.add(PriceRecord(
+                    product_id=product_id, firefly_account_id=20, recorded_date=day,
+                    firefly_transaction_id=77, transaction_journal_id=journal, source_type=source,
+                    paid_price=price, regular_price=price, normalized_unit_price=price,
+                ))
+            session.commit()
+
+        stats = self.client.get("/api/v1/analytics/tags?start_date=2027-02-01&end_date=2027-02-28").json()
+        self.assertEqual((stats["total_spend"], stats["total_purchases"]), (0, 0))
+        item = next(i for i in stats["items"] if i["product_id"] == product_id)
+        self.assertEqual((item["min_unit_price"], item["median_unit_price"], item["latest_unit_price"]), (9, 9, 9))
+        history = self.client.get(f"/api/v1/prices/history/{product_id}").json()
+        self.assertEqual([(r["source_type"], r["paid_price"]) for r in history["records"]], [("manual", 9)])
 
 
 if __name__ == "__main__":

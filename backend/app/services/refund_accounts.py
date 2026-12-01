@@ -4,11 +4,13 @@ from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timedelta, timezone
 
 import httpx
+from sqlalchemy import ColumnElement
 from sqlalchemy.exc import SQLAlchemyError
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncedSplit
+from app.models.price import PriceRecord
 from app.services.firefly import FireflyClient, firefly_client
 from app.services.firefly_backlog import fetch_splits_by_journal_ids
 from app.services.firefly_transaction_utils import (
@@ -21,6 +23,26 @@ from app.services.firefly_transaction_utils import (
 )
 
 firefly_account_sync_lock = asyncio.Lock()
+
+
+def is_single_refund_movement() -> ColumnElement[bool]:
+    """A redirected journal or a settlement; merged purchases need group-level treatment."""
+    liability = col(RefundAccountMapping.liability_account_id)
+    mapped_endpoint = select(liability).where(
+        (liability == col(FireflySyncedSplit.firefly_expense_account_id))
+        | (liability == col(FireflySyncedSplit.firefly_source_account_id))
+    ).exists()
+    return col(FireflySyncedSplit.merge_group_id).is_(None) & mapped_endpoint
+
+
+def is_visible_purchase_price() -> ColumnElement[bool]:
+    refund_journal = select(FireflySyncedSplit.id).where(
+        col(FireflySyncedSplit.transaction_journal_id) == col(PriceRecord.transaction_journal_id),
+        is_single_refund_movement(),
+    ).exists()
+    return col(PriceRecord.merged_into_group_id).is_(None) & (
+        (col(PriceRecord.source_type) != "firefly_sync") | ~refund_journal
+    )
 
 
 async def _refresh_missing_groups(

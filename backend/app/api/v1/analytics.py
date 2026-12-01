@@ -13,6 +13,7 @@ from app.models.price import PriceRecord
 from app.models.product import Product
 from app.models.receipt import Receipt, ReceiptItem
 from app.models.tag import Tag, TagRead
+from app.services.refund_accounts import is_single_refund_movement, is_visible_purchase_price
 from app.services.taxonomy import (
     expand_tag_ids,
     expand_tags_ordered,
@@ -135,6 +136,7 @@ def get_tag_analytics(
     split_query = select(FireflySyncedSplit).where(
         FireflySyncedSplit.linked_product_id.in_(matched_ids),
         FireflySyncedSplit.is_ignored.is_(False),
+        ~is_single_refund_movement(),
     )
     if start_date is not None:
         split_query = split_query.where(FireflySyncedSplit.tx_date >= start_date)
@@ -157,7 +159,7 @@ def get_tag_analytics(
         select(PriceRecord)
         .where(
             PriceRecord.product_id.in_(matched_ids),
-            PriceRecord.merged_into_group_id.is_(None),
+            is_visible_purchase_price(),
         )
         .order_by(PriceRecord.recorded_date.asc(), PriceRecord.id.asc())
     )

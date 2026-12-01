@@ -212,6 +212,58 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             self.assertEqual(set(rows), {551, 561, 562})
             self.assertEqual(rows[551].firefly_expense_account_id, 3)
 
+    @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
+    def test_returned_journals_are_reversibly_excluded_from_history_and_spend(self, resolve_names):
+        resolve_names.return_value = {20: "Store"}
+        purchase_day = date(2026, 1, 21)
+        with Session(self.engine) as session:
+            for jid, euros, destination in [(551, 8, 20), (552, 5, 90)]:
+                session.add(FireflySyncedSplit(
+                    transaction_journal_id=jid, firefly_transaction_id=55, tx_date=purchase_day,
+                    amount_cents=euros * 100, description="Item", normalized_description="item",
+                    firefly_expense_account_id=destination, linked_product_id=self.product_id,
+                ))
+                session.add(PriceRecord(
+                    product_id=self.product_id, firefly_account_id=20, recorded_date=purchase_day,
+                    transaction_journal_id=jid, firefly_transaction_id=55, source_type="firefly_sync",
+                    unit="pcs", quantity=1, paid_price=euros, regular_price=euros,
+                    normalized_unit_price=euros, normalized_regular_price=euros,
+                ))
+            session.commit()
+
+        def assert_purchases(prices, minimum, median, latest):
+            history = self.client.get(f"/api/v1/prices/history/{self.product_id}").json()
+            self.assertEqual([r["paid_price"] for r in history["records"]], prices)
+            if prices:
+                analysis = history["analysis"]
+                for key, expected in (("current_price", latest), ("all_time_low", minimum),
+                                      ("baseline_regular_price", median), ("normalized_current_price", latest),
+                                      ("normalized_all_time_low", minimum), ("normalized_baseline_regular_price", median)):
+                    self.assertEqual(analysis[key], expected, key)
+            else:
+                self.assertIsNone(history["analysis"])
+            for dates in ({}, {"start_date": "2026-01-01", "end_date": "2026-01-31"}):
+                stats = self.client.get("/api/v1/analytics/tags", params=dates).json()
+                self.assertEqual((stats["total_spend"], stats["total_purchases"]), (sum(prices), len(prices)))
+                item, = stats["items"]
+                self.assertEqual((item["total_spend"], item["purchase_count"]), (sum(prices), len(prices)))
+                self.assertEqual((item["min_unit_price"], item["median_unit_price"], item["latest_unit_price"]),
+                                 (minimum, median, latest))
+
+        assert_purchases([8, 5], 5, 6.5, 5)
+        with Session(self.engine) as session:
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            session.commit()
+        assert_purchases([8], 8, 8, 8)
+        with Session(self.engine) as session:
+            sibling = session.exec(select(FireflySyncedSplit).where(FireflySyncedSplit.transaction_journal_id == 551)).one()
+            sibling.firefly_expense_account_id = 90
+            sibling.tx_type = "transfer"
+            session.commit()
+        assert_purchases([], None, None, None)
+        self.assertEqual(self.client.delete("/api/v1/accounts/refund-mappings/90").status_code, 204)
+        assert_purchases([8, 5], 5, 6.5, 5)
+
     def test_full_and_incremental_sync_with_cooldown_and_backlog_counts(self):
         mock_txs = [
             {
