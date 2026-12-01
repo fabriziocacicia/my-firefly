@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import List, Literal, Optional
 
 import httpx
@@ -17,6 +17,13 @@ from app.models.firefly_cache import FireflySyncJob, FireflySyncState, FireflySy
 from app.models.product import Product, format_firefly_description
 from app.models.receipt import Receipt, ReceiptItem
 from app.services.firefly import firefly_client
+from app.services.firefly_transaction_utils import (
+    parse_amount_cents,
+    parse_account_id,
+    parse_transaction_date,
+    parse_transaction_time,
+)
+from app.services.refund_accounts import firefly_account_sync_lock
 from app.services.firefly_backlog import (
     AttentionQueueResponse,
     BacklogIgnoreRequest,
@@ -54,7 +61,7 @@ router = APIRouter(prefix="/firefly-sync", tags=["Firefly Backlog & Sync"])
 INCREMENTAL_COOLDOWN_SECONDS = 60
 INCREMENTAL_LOOKBACK_DAYS = 7
 
-_sync_transactions_lock = asyncio.Lock()
+_sync_transactions_lock = firefly_account_sync_lock
 
 
 class SyncStatusResponse(BaseModel):
@@ -79,35 +86,6 @@ class SyncTransactionsResponse(BaseModel):
 
 class DismissAllSyncJobsResponse(BaseModel):
     dismissed_count: int
-
-
-def _parse_tx_date(raw_date: object) -> date:
-    text = str(raw_date or "").strip()
-    if len(text) >= 10:
-        try:
-            return date.fromisoformat(text[:10])
-        except ValueError:
-            pass
-    return date.today()
-
-
-def _parse_tx_time(raw_date: object) -> Optional[str]:
-    text = str(raw_date or "").strip()
-    if len(text) >= 19 and text[10] in ("T", " "):
-        candidate = text[11:19]
-        try:
-            time.fromisoformat(candidate)
-            return candidate
-        except ValueError:
-            return None
-    return None
-
-
-def _parse_amount_cents(raw_amount: object) -> int:
-    try:
-        return round(float(str(raw_amount or "0")) * 100)
-    except (TypeError, ValueError):
-        return 0
 
 
 @router.get("/status", response_model=SyncStatusResponse)
@@ -275,22 +253,19 @@ async def sync_firefly_transactions(
                 if not desc:
                     continue
                 norm_desc = desc.lower()
-                tx_date = _parse_tx_date(raw_split.get("date"))
-                tx_time = _parse_tx_time(raw_split.get("date"))
+                tx_date = parse_transaction_date(raw_split.get("date"))
+                tx_time = parse_transaction_time(raw_split.get("date"))
                 if max_date is None or tx_date > max_date:
                     max_date = tx_date
 
-                amount_cents = _parse_amount_cents(raw_split.get("amount"))
+                amount_cents = parse_amount_cents(raw_split.get("amount"))
                 raw_cat = raw_split.get("category_name")
                 cat_name = str(raw_cat).strip() if raw_cat else None
                 if cat_name == "":
                     cat_name = None
 
-                dest_id_raw = raw_split.get("destination_id")
-                try:
-                    dest_id = int(dest_id_raw) if dest_id_raw is not None else None
-                except (TypeError, ValueError):
-                    dest_id = None
+                dest_id = parse_account_id(raw_split.get("destination_id"))
+                source_id = parse_account_id(raw_split.get("source_id"))
                 dest_name = (
                     str(raw_split.get("destination_name")).strip()
                     if raw_split.get("destination_name")
@@ -314,6 +289,7 @@ async def sync_firefly_transactions(
                     existing.normalized_description = norm_desc
                     existing.firefly_expense_account_id = dest_id
                     existing.firefly_expense_account_name = dest_name
+                    existing.firefly_source_account_id = source_id
                     existing.firefly_category_name = cat_name
                     existing.tags_json = json.dumps(tags_list)
                     if existing.linked_product_id is None and auto_receipt_product_id:
@@ -332,6 +308,7 @@ async def sync_firefly_transactions(
                         normalized_description=norm_desc,
                         firefly_expense_account_id=dest_id,
                         firefly_expense_account_name=dest_name,
+                        firefly_source_account_id=source_id,
                         firefly_category_name=cat_name,
                         tags_json=json.dumps(tags_list),
                         linked_product_id=auto_receipt_product_id,

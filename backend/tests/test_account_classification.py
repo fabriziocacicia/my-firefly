@@ -6,7 +6,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.database import get_session
 from app.main import app
-from app.models.account_metadata import AccountRole, AccountMetadata
+from app.models.account_metadata import AccountRole, AccountMetadata, RefundAccountMapping
 from app.models.company import Company
 
 
@@ -242,6 +242,124 @@ class AccountClassificationApiTests(unittest.TestCase):
         self.assertEqual(data["role"], "person")
         self.assertIsNone(data["category"])
         self.assertIsNone(data["company_id"])
+
+    def test_refund_account_mapping_is_one_to_one_and_can_be_removed(self):
+        async def get_account(account_id, expected_type=None):
+            account_type = "liabilities" if account_id >= 500 else "expense"
+            if expected_type != account_type:
+                return None
+            return {
+                "id": str(account_id),
+                "attributes": {"type": account_type, "name": f"Account {account_id}"},
+            }
+
+        with patch(
+            "app.api.v1.accounts.firefly_client.get_account_by_id",
+            new=AsyncMock(side_effect=get_account),
+        ), patch(
+            "app.services.refund_accounts.firefly_client.get_all_complete_transactions_for_account",
+            new=AsyncMock(return_value=[]),
+        ) as get_history:
+            first = self.client.post(
+                "/api/v1/accounts/refund-mappings",
+                json={"liability_account_id": 501, "store_account_id": 77},
+            )
+            second = self.client.post(
+                "/api/v1/accounts/refund-mappings",
+                json={"liability_account_id": 502, "store_account_id": 88},
+            )
+            duplicate_store = self.client.post(
+                "/api/v1/accounts/refund-mappings",
+                json={"liability_account_id": 503, "store_account_id": 77},
+            )
+            changed_to_occupied = self.client.put(
+                "/api/v1/accounts/refund-mappings/501",
+                json={"store_account_id": 88},
+            )
+            changed = self.client.put(
+                "/api/v1/accounts/refund-mappings/501",
+                json={"store_account_id": 99},
+            )
+            self.assertEqual(get_history.await_count, 2)
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(first.json()["history_status"], "completed")
+        self.assertEqual(second.status_code, 201)
+        self.assertEqual(duplicate_store.status_code, 409)
+        self.assertEqual(changed_to_occupied.status_code, 409)
+        self.assertEqual(changed.status_code, 200)
+        self.assertEqual(changed.json()["store_account_id"], 99)
+
+        with Session(self.engine) as session:
+            mapping = session.get(RefundAccountMapping, 501)
+            self.assertIsNotNone(mapping)
+            self.assertEqual(mapping.store_account_id, 99)
+            self.assertEqual(session.get(RefundAccountMapping, 502).store_account_id, 88)
+
+        removed = self.client.delete("/api/v1/accounts/refund-mappings/501")
+        self.assertEqual(removed.status_code, 204)
+        with Session(self.engine) as session:
+            self.assertIsNone(session.get(RefundAccountMapping, 501))
+
+    def test_refund_mapping_remains_confirmed_and_retryable_after_history_failure(self):
+        async def get_account(account_id, expected_type=None):
+            return {
+                "id": str(account_id),
+                "attributes": {"type": expected_type, "name": f"Account {account_id}"},
+            }
+
+        with patch(
+            "app.api.v1.accounts.firefly_client.get_account_by_id",
+            new=AsyncMock(side_effect=get_account),
+        ), patch(
+            "app.services.refund_accounts.firefly_client.get_all_complete_transactions_for_account",
+            new=AsyncMock(
+                side_effect=[
+                    RuntimeError("Firefly transaction group 55 was not found"),
+                    [],
+                ]
+            ),
+        ) as get_history:
+            created = self.client.post(
+                "/api/v1/accounts/refund-mappings",
+                json={"liability_account_id": 501, "store_account_id": 77},
+            )
+            after_failure = self.client.get("/api/v1/accounts/refund-mappings")
+            retried = self.client.post(
+                "/api/v1/accounts/refund-mappings/501/history"
+            )
+
+        self.assertEqual(created.status_code, 502)
+        self.assertIn("Refund account was associated", created.json()["detail"])
+        self.assertEqual(after_failure.json()[0]["history_status"], "failed")
+        self.assertIn("transaction group 55", after_failure.json()[0]["history_error"])
+        self.assertEqual(retried.status_code, 200)
+        self.assertEqual(retried.json()["history_status"], "completed")
+        self.assertEqual(get_history.await_count, 2)
+
+    def test_refund_mapping_rejects_ids_that_are_not_a_liability_and_store(self):
+        async def get_account(account_id, expected_type=None):
+            actual_type = "asset" if account_id == 700 else "expense"
+            if expected_type != actual_type:
+                return None
+            return {"id": str(account_id), "attributes": {"type": actual_type}}
+
+        with patch(
+            "app.api.v1.accounts.firefly_client.get_account_by_id",
+            new=AsyncMock(side_effect=get_account),
+        ), patch(
+            "app.services.refund_accounts.firefly_client.get_all_complete_transactions_for_account",
+            new=AsyncMock(return_value=[]),
+        ) as get_history:
+            response = self.client.post(
+                "/api/v1/accounts/refund-mappings",
+                json={"liability_account_id": 700, "store_account_id": 77},
+            )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(get_history.await_count, 0)
+        with Session(self.engine) as session:
+            self.assertIsNone(session.get(RefundAccountMapping, 700))
 
     @patch("app.api.v1.firefly.firefly_client.get_all_expense_accounts")
     def test_list_expense_accounts_enrichment(self, mock_get_all):

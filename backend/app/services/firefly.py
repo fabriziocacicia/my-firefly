@@ -262,6 +262,68 @@ class FireflyClient:
             max_pages=max_pages,
         )
 
+    async def get_all_complete_transactions_for_account(
+        self, account_id: int, max_pages: int = 100
+    ) -> list[dict[str, Any]]:
+        """Fetches each complete transaction group associated with an account."""
+        account_transactions = await self.get_all_transactions_for_account(
+            account_id=account_id, max_pages=max_pages
+        )
+        complete_transactions: list[dict[str, Any]] = []
+        journal_ids_by_transaction: dict[int, set[int]] = {}
+
+        for account_transaction in account_transactions:
+            try:
+                transaction_id = int(account_transaction.get("id"))
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError(
+                    "Firefly account history returned a transaction without a valid ID"
+                ) from exc
+            splits = (account_transaction.get("attributes") or {}).get("transactions")
+            if not isinstance(splits, list):
+                raise RuntimeError(
+                    f"Firefly account history transaction group {transaction_id} has no transaction rows"
+                )
+            required_journal_ids = journal_ids_by_transaction.setdefault(
+                transaction_id, set()
+            )
+            for split in splits:
+                try:
+                    required_journal_ids.add(int(split.get("transaction_journal_id")))
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeError(
+                        f"Firefly account history transaction group {transaction_id} "
+                        "has a row without a valid journal ID"
+                    ) from exc
+
+        for transaction_id, required_journal_ids in journal_ids_by_transaction.items():
+            transaction = await self.get_transaction_by_id(transaction_id)
+            if transaction is None:
+                raise RuntimeError(
+                    f"Firefly transaction group {transaction_id} was not found"
+                )
+            full_splits = (transaction.get("attributes") or {}).get("transactions")
+            if not isinstance(full_splits, list):
+                raise RuntimeError(
+                    f"Firefly transaction group {transaction_id} has no transaction rows"
+                )
+            returned_journal_ids = set()
+            for split in full_splits:
+                try:
+                    returned_journal_ids.add(int(split.get("transaction_journal_id")))
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeError(
+                        f"Firefly transaction group {transaction_id} "
+                        "has a row without a valid journal ID"
+                    ) from exc
+            if not required_journal_ids.issubset(returned_journal_ids):
+                raise RuntimeError(
+                    f"Firefly transaction group {transaction_id} is missing account history rows"
+                )
+            complete_transactions.append(transaction)
+
+        return complete_transactions
+
     async def update_transaction(
         self, transaction_id: int, transaction_data: dict[str, Any]
     ) -> dict[str, Any]:

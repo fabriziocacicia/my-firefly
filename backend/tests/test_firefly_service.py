@@ -364,6 +364,137 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.aclose()
 
+    async def test_get_all_complete_transactions_for_account_fetches_full_groups_once(self):
+        requests = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request.url.path)
+            if request.url.path == "/api/v1/accounts/90/transactions":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {
+                                "id": "55",
+                                "attributes": {
+                                    "transactions": [
+                                        {"transaction_journal_id": "551", "destination_id": "90"}
+                                    ]
+                                },
+                            },
+                            {
+                                "id": "55",
+                                "attributes": {
+                                    "transactions": [
+                                        {"transaction_journal_id": "552", "destination_id": "90"}
+                                    ]
+                                },
+                            },
+                        ],
+                        "meta": {"pagination": {"total_pages": 1}},
+                    },
+                )
+            if request.url.path == "/api/v1/transactions/55":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "id": "55",
+                            "attributes": {
+                                "transactions": [
+                                    {"transaction_journal_id": "551", "destination_id": "90"},
+                                    {"transaction_journal_id": "552", "destination_id": "90"},
+                                    {"transaction_journal_id": "553", "destination_id": "20"},
+                                ]
+                            },
+                        }
+                    },
+                )
+            return httpx.Response(404)
+
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            transactions = await client.get_all_complete_transactions_for_account(90)
+
+            self.assertEqual(len(transactions), 1)
+            self.assertEqual(
+                [
+                    split["transaction_journal_id"]
+                    for split in transactions[0]["attributes"]["transactions"]
+                ],
+                ["551", "552", "553"],
+            )
+            self.assertEqual(
+                requests,
+                ["/api/v1/accounts/90/transactions", "/api/v1/transactions/55"],
+            )
+        finally:
+            await client.aclose()
+
+    async def test_get_all_complete_transactions_for_account_fails_if_group_is_missing(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/v1/accounts/90/transactions":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [{"id": "55", "attributes": {"transactions": []}}],
+                        "meta": {"pagination": {"total_pages": 1}},
+                    },
+                )
+            return httpx.Response(404, json={"message": "Not found"})
+
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            with self.assertRaisesRegex(RuntimeError, "transaction group 55 was not found"):
+                await client.get_all_complete_transactions_for_account(90)
+        finally:
+            await client.aclose()
+
+    async def test_get_all_complete_transactions_for_account_rejects_incomplete_group(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/v1/accounts/90/transactions":
+                transactions = [
+                    {"transaction_journal_id": "551"},
+                    {"transaction_journal_id": "552"},
+                ]
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [{"id": "55", "attributes": {"transactions": transactions}}],
+                        "meta": {"pagination": {"total_pages": 1}},
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": "55",
+                        "attributes": {"transactions": [{"transaction_journal_id": "551"}]},
+                    }
+                },
+            )
+
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            with self.assertRaisesRegex(
+                RuntimeError, "transaction group 55 is missing account history rows"
+            ):
+                await client.get_all_complete_transactions_for_account(90)
+        finally:
+            await client.aclose()
+
     async def test_get_all_transactions_updated_after_uses_search_and_keeps_split_ids(self):
         requests = []
 

@@ -89,6 +89,7 @@ class FireflyBacklogSyncTests(unittest.TestCase):
                             "date": "2026-11-20T10:00:00+00:00",
                             "amount": "2.40",
                             "description": "mele rosse bioo 600g",
+                            "source_id": "1",
                             "destination_id": "20",
                             "destination_name": "Conad",
                             "category_name": "Groceries",
@@ -153,6 +154,13 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         self.assertEqual(full_resp.status_code, 200)
         self.assertEqual(full_resp.json()["status"], "synced")
         self.assertEqual(full_resp.json()["splits_upserted"], 4)
+        with Session(self.engine) as session:
+            synced_split = session.exec(
+                select(FireflySyncedSplit).where(
+                    FireflySyncedSplit.transaction_journal_id == 551
+                )
+            ).one()
+            self.assertEqual(synced_split.firefly_source_account_id, 1)
 
         # Immediate incremental call hits 60s cooldown without querying Firefly
         inc_cooldown = self.client.post("/api/v1/firefly-sync/transactions?mode=incremental")
