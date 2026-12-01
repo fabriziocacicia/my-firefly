@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { ItemEditorModal } from './ItemEditorModal';
 
 vi.mock('../../api/client', () => ({
@@ -14,9 +14,11 @@ vi.mock('../../api/client', () => ({
 }));
 
 describe('ItemEditorModal', () => {
-  it('only closes for a click that starts and ends on the backdrop', () => {
+  it('only closes for a click that starts and ends on the backdrop', async () => {
     const onClose = vi.fn();
-    render(<ItemEditorModal isOpen onClose={onClose} onSaved={vi.fn()} />);
+    await act(async () => {
+      render(<ItemEditorModal isOpen onClose={onClose} onSaved={vi.fn()} />);
+    });
 
     const backdrop = screen.getByRole('dialog');
     const input = screen.getByPlaceholderText(/Fusilli Integrali Bio/);
