@@ -27,7 +27,7 @@ from app.services.pricing import (
     normalize_unit_price,
     recompute_normalized_prices,
 )
-from app.services.refund_accounts import is_visible_purchase_price, product_refund_merge_groups
+from app.services.refund_eligibility import is_visible_purchase_price, product_refund_merge_groups
 
 router = APIRouter(prefix="/prices", tags=["Price Intelligence & History"])
 

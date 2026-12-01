@@ -13,7 +13,7 @@ from app.models.price import PriceRecord
 from app.models.product import Product
 from app.models.receipt import Receipt, ReceiptItem
 from app.models.tag import Tag, TagRead
-from app.services.refund_accounts import is_excluded_purchase_split, is_visible_purchase_price
+from app.services.refund_eligibility import is_excluded_purchase_split, is_visible_purchase_price
 from app.services.taxonomy import (
     expand_tag_ids,
     expand_tags_ordered,
