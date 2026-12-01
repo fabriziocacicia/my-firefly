@@ -5,6 +5,7 @@ import {
   AliasScope, AttentionQueueResponse, BacklogResponse, BacklogSplitsResponse,
   BacklogStatusFilter, FireflySyncJob, TagAnalyticsResponse,
   FireflyExpenseAccount, FireflyExpenseAccountBrief, FireflyAssetAccount, FireflyRevenueAccount,
+  FireflyLiabilityAccount, RefundAccountMapping,
   AccountMetadata, AccountMetadataUpdate, AssetAccountMetadataUpdate,
   VoucherRechargeRequest, VoucherRechargeResponse,
   ProductPriceHistoryResponse, ReceiptCreatePayload, ReceiptRecord, ReceiptAttachment
@@ -82,6 +83,7 @@ export const api = {
       request<FireflyExpenseAccount>(`/firefly/expense-accounts/${id}`),
     getAssetAccounts: () => request<FireflyAssetAccount[]>('/firefly/asset-accounts'),
     getRevenueAccounts: () => request<FireflyRevenueAccount[]>('/firefly/revenue-accounts'),
+    getLiabilityAccounts: () => request<FireflyLiabilityAccount[]>('/firefly/liability-accounts'),
     getCategories: () => request<FireflyCategoryBrief[]>('/firefly/categories'),
   },
 
@@ -124,6 +126,22 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify(data),
       }),
+  },
+
+  refundMappings: {
+    list: () => request<RefundAccountMapping[]>('/accounts/refund-mappings'),
+    create: (liabilityId: number, storeId: number) =>
+      request<RefundAccountMapping>('/accounts/refund-mappings', {
+        method: 'POST', body: JSON.stringify({ liability_account_id: liabilityId, store_account_id: storeId }),
+      }),
+    update: (liabilityId: number, storeId: number) =>
+      request<RefundAccountMapping>(`/accounts/refund-mappings/${liabilityId}`, {
+        method: 'PUT', body: JSON.stringify({ store_account_id: storeId }),
+      }),
+    remove: (liabilityId: number) =>
+      request<void>(`/accounts/refund-mappings/${liabilityId}`, { method: 'DELETE' }),
+    retryHistory: (liabilityId: number) =>
+      request<RefundAccountMapping>(`/accounts/refund-mappings/${liabilityId}/history`, { method: 'POST' }),
   },
 
   categories: {

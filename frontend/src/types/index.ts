@@ -179,6 +179,19 @@ export interface FireflyExpenseAccountBrief {
   name: string;
 }
 
+export interface FireflyLiabilityAccount {
+  id: number;
+  name: string;
+  active: boolean;
+}
+
+export interface RefundAccountMapping {
+  liability_account_id: number;
+  store_account_id: number;
+  history_status: 'pending' | 'completed' | 'failed';
+  history_error: string | null;
+}
+
 export interface FireflyExpenseAccount {
   id: number;
   name: string;

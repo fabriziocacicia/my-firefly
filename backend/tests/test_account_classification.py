@@ -361,6 +361,31 @@ class AccountClassificationApiTests(unittest.TestCase):
         with Session(self.engine) as session:
             self.assertIsNone(session.get(RefundAccountMapping, 700))
 
+    @patch("app.api.v1.firefly.firefly_client.get_all_liability_accounts")
+    def test_liability_directory_keeps_identity_and_activity(self, get_accounts):
+        get_accounts.return_value = [
+            {"id": "501", "attributes": {"name": "Returns", "active": True}},
+            {"id": "502", "attributes": {"name": "Returns", "active": False}},
+        ]
+        response = self.client.get("/api/v1/firefly/liability-accounts")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [
+            {"id": 501, "name": "Returns", "active": True},
+            {"id": 502, "name": "Returns", "active": False},
+        ])
+
+    @patch("app.api.v1.firefly.firefly_client.get_all_liability_accounts")
+    def test_failed_liability_directory_is_not_an_empty_list(self, get_accounts):
+        get_accounts.side_effect = RuntimeError("Firefly unavailable")
+        response = self.client.get("/api/v1/firefly/liability-accounts")
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("Firefly unavailable", response.json()["detail"])
+
+    @patch("app.api.v1.firefly.firefly_client.get_all_liability_accounts")
+    def test_liability_directory_rejects_an_incomplete_account(self, get_accounts):
+        get_accounts.return_value = [{"id": "501", "attributes": {"active": True}}]
+        self.assertEqual(self.client.get("/api/v1/firefly/liability-accounts").status_code, 502)
+
     @patch("app.api.v1.firefly.firefly_client.get_all_expense_accounts")
     def test_list_expense_accounts_enrichment(self, mock_get_all):
         mock_get_all.return_value = [
