@@ -39,10 +39,12 @@ name such as `Refund Roma` may suggest a store but never activates a mapping. Th
 user can inspect, change or remove the association. A liability or store that
 is already associated cannot enter a second association: the attempt, including
 a change towards a store that has another refund account, is rejected and leaves
-the existing pairs intact. Changes apply to the available history, not just
-future purchases. Removing an association restores ordinary treatment under
-existing rules; it does not un-ignore a manually ignored split or undo a voucher
-merge.
+the existing pairs intact. Selectors therefore offer only liabilities and stores
+that are not yet associated; an existing pair is changed or removed from its own
+entry, and once removed, both accounts become selectable again. Changes apply
+to the available history, not just future purchases. Removing an association
+restores ordinary treatment under existing rules; it does not un-ignore a
+manually ignored split or undo a voucher merge.
 
 **2. Distinguish the two movements by direction.** Apply these rules once the
 companion has observed the Firefly change, without waiting for the money to arrive:
@@ -85,7 +87,7 @@ not net-spend reports and must not be rewritten.
 | Same single-unit product bought for EUR 8 and then EUR 5; the EUR 5 split is moved to a mapped account. | Before reimbursement: spend EUR 8, one purchase, one chart point; minimum, median and latest paid unit price all EUR 8. The EUR 5 row cannot influence deal analysis. If the EUR 8 purchase is also returned, history is empty, analysis is absent and spend/count are zero, not a zero-price observation. |
 | A receipt has EUR 30 and EUR 10 lines. Only the EUR 10 line is returned in January; the store reimburses it in February. | January spend is EUR 30 and one purchase. February gains neither income nor a spending adjustment from the settlement. The archived EUR 40 receipt and unaffected line stay intact. Verify both imported and companion-origin purchases. |
 | A candidate account is unconfirmed, then linked, renamed and unlinked. | No exclusions before confirmation. Existing returns for that ID are excluded immediately on confirmation against known history. Renaming does not change results. Unlinking restores the previous eligibility, counts and prices without duplicate rows. Another similarly named liability is unaffected. |
-| Store S has refund account A and store T has refund account B. The user tries to link a new liability C to S, or to change A's store to T. | Both attempts are rejected; both pairs, exclusions, counts and prices are unchanged. After A is unlinked, C can be confirmed for S. |
+| Store S has refund account A and store T has refund account B. | Selectors for a new association or a change offer none of A, B, S or T. A direct request to link a new liability C to S, or to change A's store to T, is rejected; both pairs, exclusions, counts and prices are unchanged. After A is unlinked, A and S are offered again and C can be confirmed for S. |
 | A EUR 2 + EUR 3 voucher/card group is returned. | Normally one EUR 5 purchase; with one redirected member observed, one review case and no contribution; with both redirected, a confirmed return with no contribution. No EUR 2 or EUR 3 price point appears. |
 | Two identical EUR 5 lines in a legacy receipt could match one refund. A third, unrelated EUR 8 line exists. | Pending choice: EUR 8 and one purchase, with the ambiguity visible. After the user selects one EUR 5 line: EUR 13 and two purchases. A second sync preserves the selection and totals. |
 | An old linked purchase is redirected outside the incremental date window, or its changed movement is no longer returned as a withdrawal. | A successful full reconciliation observes the changed split and corrects existing local spending and prices. Repeating it is idempotent. A failed or partial fetch is not evidence of a return and must not silently erase purchases. |
