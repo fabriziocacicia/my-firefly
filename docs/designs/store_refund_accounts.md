@@ -62,6 +62,16 @@ product propagation job. This is separate from the user's manual **Ignore**
 action. The original receipt, attachment, face total and Firefly balances are
 not net-spend reports and must not be rewritten.
 
+In the Firefly backlog this means: excluded splits are absent from the
+Unassociated, Linked and Ignored tabs, their counts (`GET /api/v1/firefly-sync/backlog`
+and `/status`; `total_cached_splits` stays the raw cache size), the drill-down
+and the price-verification queue. `POST /api/v1/firefly-sync/backlog/link` rejects
+the whole request with `409` and a text `detail` naming the excluded journals
+before creating aliases or a rewrite job; eligible siblings remain linkable.
+`BacklogResponse.refund_review_count` counts merged purchases in `needs_review`,
+separately from the ordinary purchase queue. Removing the mapping restores
+every row to its previous tab and state.
+
 **3. Reconcile at purchase level, never at whole-receipt level.**
 
 - For a historical linked split, identify the occurrence by its journal ID. For

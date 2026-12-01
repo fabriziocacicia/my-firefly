@@ -19,6 +19,7 @@ from app.models.product import Product, format_firefly_description
 from app.models.receipt import Receipt, ReceiptItem
 from app.services.firefly import firefly_client
 from app.services.refund_accounts import cache_journals, firefly_account_sync_lock, read_sync_journals
+from app.services.refund_eligibility import is_excluded_purchase_split
 from app.services.firefly_backlog import (
     AttentionQueueResponse,
     BacklogIgnoreRequest,
@@ -28,6 +29,7 @@ from app.services.firefly_backlog import (
     BacklogUnlinkRequest,
     count_needs_attention,
     dissolve_merge_groups,
+    excluded_journal_ids,
     fetch_prices_by_journal_ids,
     fetch_splits_by_journal_ids,
     query_attention_queue,
@@ -86,6 +88,7 @@ class DismissAllSyncJobsResponse(BaseModel):
 @router.get("/status", response_model=SyncStatusResponse)
 def get_sync_status(session: Session = Depends(get_session)):
     state = session.get(FireflySyncState, 1)
+    purchase = ~is_excluded_purchase_split()
     counts = session.exec(
         select(
             func.count(FireflySyncedSplit.id),
@@ -93,7 +96,8 @@ def get_sync_status(session: Session = Depends(get_session)):
                 func.sum(
                     case(
                         (
-                            FireflySyncedSplit.linked_product_id.is_(None)
+                            purchase
+                            & FireflySyncedSplit.linked_product_id.is_(None)
                             & FireflySyncedSplit.is_ignored.is_(False),
                             1,
                         ),
@@ -106,7 +110,8 @@ def get_sync_status(session: Session = Depends(get_session)):
                 func.sum(
                     case(
                         (
-                            FireflySyncedSplit.linked_product_id.is_not(None)
+                            purchase
+                            & FireflySyncedSplit.linked_product_id.is_not(None)
                             & FireflySyncedSplit.is_ignored.is_(False),
                             1,
                         ),
@@ -116,7 +121,9 @@ def get_sync_status(session: Session = Depends(get_session)):
                 0,
             ),
             func.coalesce(
-                func.sum(case((FireflySyncedSplit.is_ignored.is_(True), 1), else_=0)),
+                func.sum(
+                    case((purchase & FireflySyncedSplit.is_ignored.is_(True), 1), else_=0)
+                ),
                 0,
             ),
         )
@@ -372,6 +379,13 @@ async def link_backlog_splits_to_product(
     if not splits:
         raise HTTPException(
             status_code=404, detail="No matching cached Firefly splits found"
+        )
+    excluded = excluded_journal_ids(session, req.transaction_journal_ids)
+    if excluded:
+        raise HTTPException(
+            status_code=409,
+            detail="Returned or refund settlement splits cannot be linked: journals "
+            + ", ".join(map(str, excluded)),
         )
 
     record_scoped_aliases_for_link(

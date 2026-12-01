@@ -45,6 +45,8 @@ class BacklogResponse(BaseModel):
     linked_count: int = 0
     ignored_count: int
     needs_attention_count: int = 0
+    # Voucher/card merges with only some members redirected to a refund account.
+    refund_review_count: int = 0
     category_counts: List[CategoryBacklogCount]
     available_chains: List[ChainFilterOption] = []
     available_stores: List[StoreFilterOption] = []

@@ -2067,6 +2067,114 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             self.assertCountEqual(session.exec(select(PriceRecord.id)).all(), [*member_ids, canonical["id"]])
             self.assertEqual(session.exec(select(SplitMergeGroup.id)).all(), [gid])
 
+    def seed_refund_backlog(self) -> int:
+        """Store 20 returns to liability 90; every split is EUR 5 "Item". Returns the half-returned merge."""
+        day = date(2026, 1, 21)
+        with Session(self.engine) as session:
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            group = SplitMergeGroup(product_id=self.product_id)
+            session.add(group)
+            session.flush()
+            for jid, src, dest, linked, ignored, merged in [
+                (551, 1, 20, False, False, False), (552, 1, 90, False, False, False),  # sibling of a return
+                (560, 90, 1, False, False, False),  # reimbursement
+                (571, 1, 20, True, False, False), (572, 1, 90, True, False, False),
+                (581, 1, 90, False, True, False),  # ignored, then returned
+                (591, 1, 90, True, False, True), (592, 1, 20, True, False, True),  # voucher/card, one moved
+            ]:
+                session.add(FireflySyncedSplit(
+                    transaction_journal_id=jid, firefly_transaction_id=jid // 10, tx_date=day, amount_cents=500,
+                    description="Item", normalized_description="item", firefly_category_name="Groceries",
+                    firefly_source_account_id=src, firefly_expense_account_id=dest, is_ignored=ignored,
+                    linked_product_id=self.product_id if linked else None,
+                    merge_group_id=group.id if merged else None,
+                ))
+                if linked:
+                    session.add(PriceRecord(
+                        product_id=self.product_id, firefly_account_id=20, recorded_date=day,
+                        transaction_journal_id=jid, firefly_transaction_id=jid // 10, source_type="firefly_sync",
+                        paid_price=5, regular_price=5, verification_status="missing",
+                        merged_into_group_id=group.id if merged else None,
+                    ))
+            session.add(PriceRecord(
+                product_id=self.product_id, firefly_account_id=20, recorded_date=day, source_type="firefly_sync",
+                paid_price=10, regular_price=10, verification_status="needs_review", merge_group_id=group.id,
+            ))
+            session.commit()
+            return group.id
+
+    @patch("app.services.firefly_backlog.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
+    def test_refund_movements_leave_backlog_surfaces_until_mapping_is_removed(self, resolve_names):
+        resolve_names.return_value = {20: "Store"}
+        self.seed_refund_backlog()
+        statuses = ("unassociated", "linked", "ignored")
+
+        def assert_surfaces(journals, counts, queue):
+            for status in statuses:
+                groups = self.client.get("/api/v1/firefly-sync/backlog", params={"status": status}).json()["groups"]
+                self.assertEqual(sorted(j for g in groups for j in g["journal_ids"]), journals[status], status)
+                drill = self.client.get("/api/v1/firefly-sync/backlog/splits", params={
+                    "normalized_description": "item", "category_name": "Groceries", "status": status}).json()
+                self.assertEqual(sorted(j for b in drill["unchained_stores"] for j in b["journal_ids"]),
+                                 journals[status], status)
+                self.assertEqual(drill["occurrence_count"], len(journals[status]))
+            backlog = self.client.get("/api/v1/firefly-sync/backlog").json()
+            status = self.client.get("/api/v1/firefly-sync/status").json()
+            self.assertEqual(tuple(backlog[k] for k in ("total_unassociated", "linked_count", "ignored_count",
+                                                        "needs_attention_count", "refund_review_count")), counts)
+            self.assertEqual(tuple(status[k] for k in ("unassociated_count", "linked_count", "ignored_count",
+                                                       "needs_attention_count")), counts[:4])
+            self.assertEqual(status["total_cached_splits"], 8)
+            attention = self.client.get("/api/v1/firefly-sync/backlog/attention").json()
+            self.assertEqual(sorted(i["transaction_journal_id"] or 0 for i in attention["items"]), queue)
+            self.assertEqual(attention["missing_count"] + attention["needs_review_count"], counts[3])
+
+        # The half-returned merge is an exception, not a purchase awaiting a price.
+        assert_surfaces({"unassociated": [551], "linked": [571], "ignored": []}, (1, 1, 0, 1, 1), [571])
+        self.assertEqual(self.client.delete("/api/v1/accounts/refund-mappings/90").status_code, 204)
+        assert_surfaces({"unassociated": [551, 552, 560], "linked": [571, 572, 591, 592], "ignored": [581]},
+                        (3, 4, 1, 3, 0), [0, 571, 572])
+
+    def test_link_rejects_excluded_journals_before_aliases_or_jobs(self):
+        gid = self.seed_refund_backlog()
+        link = "/api/v1/firefly-sync/backlog/link"
+        for jids in ([551, 552], [560], [581], [592]):
+            res = self.client.post(link, json={"product_id": self.product_id, "transaction_journal_ids": jids,
+                                               "alias_scope": "global"})
+            self.assertEqual(res.status_code, 409, res.text)
+            self.assertIn(str(jids[-1]), res.json()["detail"])
+        with Session(self.engine) as session:
+            self.assertEqual(session.exec(select(ItemFireflyAlias)).all(), [])
+            self.assertEqual(session.exec(select(FireflySyncJob)).all(), [])
+            rows = {r.transaction_journal_id: r for r in session.exec(select(FireflySyncedSplit))}
+            self.assertTrue(rows[581].is_ignored)
+            self.assertEqual((rows[591].merge_group_id, rows[592].merge_group_id), (gid, gid))
+            self.assertIsNone(rows[551].linked_product_id)
+
+        puts = []
+
+        async def get_tx(tx_id):
+            return {"id": str(tx_id), "attributes": {"transactions": [
+                {"transaction_journal_id": "551", "description": "Item"},
+                {"transaction_journal_id": "552", "description": "Item"},
+            ]}}
+
+        async def put_tx(tx_id, payload):
+            puts.append(payload["transactions"])
+            return {"data": {"id": str(tx_id)}}
+
+        with (
+            patch("app.services.firefly_sync_jobs.firefly_client.get_transaction_by_id", side_effect=get_tx),
+            patch("app.services.firefly_sync_jobs.firefly_client.update_transaction", side_effect=put_tx),
+        ):
+            res = self.client.post(link, json={"product_id": self.product_id, "transaction_journal_ids": [551]})
+            self.assertEqual(res.status_code, 202, res.text)
+            self.assertEqual(self._wait_for_job(res.json()["id"])["status"], "completed")
+        self.assertEqual(puts[0][1], {"transaction_journal_id": 552})
+        with Session(self.engine) as session:
+            rows = {r.transaction_journal_id: r for r in session.exec(select(FireflySyncedSplit))}
+            self.assertEqual((rows[551].linked_product_id, rows[552].linked_product_id), (self.product_id, None))
+
     def test_merge_and_unmerge_voucher_split_price_records_and_history_hydration(self):
         with Session(self.engine) as session:
             pasta = Product(

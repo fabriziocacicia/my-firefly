@@ -32,6 +32,11 @@ from app.models.product import (
     format_firefly_description,
 )
 from app.services.firefly import firefly_client
+from app.services.refund_eligibility import (
+    is_excluded_purchase_split,
+    is_visible_purchase_price,
+    refund_merge_groups,
+)
 
 T = TypeVar("T")
 SQLITE_IN_CHUNK_SIZE = 500
@@ -54,6 +59,21 @@ def fetch_splits_by_journal_ids(
             ).all()
         )
     return rows
+
+
+def excluded_journal_ids(session: Session, journal_ids: Sequence[int]) -> List[int]:
+    """Cached journals that are refund movements or part of a merge touched by a return."""
+    rows: List[int] = []
+    for batch in chunked(list(journal_ids)):
+        rows.extend(
+            session.exec(
+                select(FireflySyncedSplit.transaction_journal_id).where(
+                    FireflySyncedSplit.transaction_journal_id.in_(batch),
+                    is_excluded_purchase_split(),
+                )
+            ).all()
+        )
+    return sorted(rows)
 
 
 def fetch_prices_by_journal_ids(
@@ -303,20 +323,18 @@ def build_filter_options(
 
 
 def count_needs_attention(session: Session) -> int:
-    stmt = (
-        select(func.count(PriceRecord.id))
-        .outerjoin(
-            FireflySyncedSplit,
+    ignored_split = (
+        select(FireflySyncedSplit.id)
+        .where(
             FireflySyncedSplit.transaction_journal_id == PriceRecord.transaction_journal_id,
+            FireflySyncedSplit.is_ignored.is_(True),
         )
-        .where(
-            PriceRecord.verification_status.in_(["missing", "needs_review"]),
-            PriceRecord.merged_into_group_id.is_(None),
-        )
-        .where(
-            FireflySyncedSplit.id.is_(None)
-            | FireflySyncedSplit.is_ignored.is_(False)
-        )
+        .exists()
+    )
+    stmt = select(func.count(PriceRecord.id)).where(
+        PriceRecord.verification_status.in_(["missing", "needs_review"]),
+        is_visible_purchase_price(),
+        ~ignored_split,
     )
     return int(session.exec(stmt).one() or 0)
 
@@ -440,7 +458,9 @@ def query_backlog(
     company_id: Optional[int],
     account_id: Optional[int],
 ) -> BacklogResponse:
-    all_splits = session.exec(select(FireflySyncedSplit)).all()
+    all_splits = session.exec(
+        select(FireflySyncedSplit).where(~is_excluded_purchase_split())
+    ).all()
     ignored_splits = [s for s in all_splits if s.is_ignored]
     linked_splits = [
         s for s in all_splits if s.linked_product_id is not None and not s.is_ignored
@@ -575,6 +595,9 @@ def query_backlog(
         linked_count=len(linked_splits),
         ignored_count=len(ignored_splits),
         needs_attention_count=count_needs_attention(session),
+        refund_review_count=sum(
+            1 for g in refund_merge_groups(session) if g["status"] == "needs_review"
+        ),
         category_counts=category_counts,
         available_chains=available_chains,
         available_stores=available_stores,
@@ -595,7 +618,7 @@ async def query_attention_queue(
         select(PriceRecord)
         .where(
             PriceRecord.verification_status.in_(["missing", "needs_review"]),
-            PriceRecord.merged_into_group_id.is_(None),
+            is_visible_purchase_price(),
         )
         .options(selectinload(PriceRecord.product).selectinload(Product.brand))
     ).all()
@@ -828,7 +851,8 @@ def query_backlog_group_splits(
 ) -> BacklogSplitsResponse:
     norm_desc = normalized_description.strip().lower()
     stmt = select(FireflySyncedSplit).where(
-        FireflySyncedSplit.normalized_description == norm_desc
+        FireflySyncedSplit.normalized_description == norm_desc,
+        ~is_excluded_purchase_split(),
     )
     if status == "ignored":
         stmt = stmt.where(FireflySyncedSplit.is_ignored.is_(True))
