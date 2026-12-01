@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
 import type { FireflyExpenseAccount, FireflyLiabilityAccount, RefundAccountMapping } from '../../types';
-import { accountLabel, actionClass, RefundAccountForm } from './RefundAccountForm';
+import { accountLabel } from './AccountCombobox';
+import { actionClass, RefundAccountForm } from './RefundAccountForm';
 
 type Directory = { liabilities: FireflyLiabilityAccount[]; mappings: RefundAccountMapping[] };
 type RowAction = { id: number; kind: 'change' | 'remove' };
