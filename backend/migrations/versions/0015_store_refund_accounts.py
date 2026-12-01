@@ -42,7 +42,7 @@ def upgrade() -> None:
             "ix_refund_account_mapping_store_account_id",
             "refund_account_mapping",
             ["store_account_id"],
-            unique=False,
+            unique=True,
         )
 
     if "firefly_synced_split" in tables:

@@ -26,13 +26,23 @@ the store, original receipt and movements remain traceable.
 
 ## New behavior
 
-**1. Confirm which account represents a store's returns.** In Accounts & Chains,
-the user selects a Firefly liability account and the actual store expense account.
-The association uses Firefly IDs and survives renames. A name such as `Refund Roma`
-may suggest a store but never activates a mapping. The user can inspect, change
-or remove the association. Changes apply to the available history, not just future
-purchases. Removing it restores ordinary treatment under existing rules; it does
-not un-ignore a manually ignored split or undo a voucher merge.
+**1. Confirm which account represents a store's returns.** A *refund account*
+is a companion role, not a Firefly account type: a Firefly liability becomes one
+only when the user associates it with a store. The pairing is one-to-one. A
+refund account serves exactly one store expense account, and a store has at most
+one refund account; as the store is the expense account, each branch of a chain
+has its own. No other liability is managed in V1.
+
+In Accounts & Chains, the user selects a Firefly liability account and the actual
+store expense account. The association uses Firefly IDs and survives renames. A
+name such as `Refund Roma` may suggest a store but never activates a mapping. The
+user can inspect, change or remove the association. A liability or store that
+is already associated cannot enter a second association: the attempt, including
+a change towards a store that has another refund account, is rejected and leaves
+the existing pairs intact. Changes apply to the available history, not just
+future purchases. Removing an association restores ordinary treatment under
+existing rules; it does not un-ignore a manually ignored split or undo a voucher
+merge.
 
 **2. Distinguish the two movements by direction.** Apply these rules once the
 companion has observed the Firefly change, without waiting for the money to arrive:
@@ -75,6 +85,7 @@ not net-spend reports and must not be rewritten.
 | Same single-unit product bought for EUR 8 and then EUR 5; the EUR 5 split is moved to a mapped account. | Before reimbursement: spend EUR 8, one purchase, one chart point; minimum, median and latest paid unit price all EUR 8. The EUR 5 row cannot influence deal analysis. If the EUR 8 purchase is also returned, history is empty, analysis is absent and spend/count are zero, not a zero-price observation. |
 | A receipt has EUR 30 and EUR 10 lines. Only the EUR 10 line is returned in January; the store reimburses it in February. | January spend is EUR 30 and one purchase. February gains neither income nor a spending adjustment from the settlement. The archived EUR 40 receipt and unaffected line stay intact. Verify both imported and companion-origin purchases. |
 | A candidate account is unconfirmed, then linked, renamed and unlinked. | No exclusions before confirmation. Existing returns for that ID are excluded immediately on confirmation against known history. Renaming does not change results. Unlinking restores the previous eligibility, counts and prices without duplicate rows. Another similarly named liability is unaffected. |
+| Store S has refund account A and store T has refund account B. The user tries to link a new liability C to S, or to change A's store to T. | Both attempts are rejected; both pairs, exclusions, counts and prices are unchanged. After A is unlinked, C can be confirmed for S. |
 | A EUR 2 + EUR 3 voucher/card group is returned. | Normally one EUR 5 purchase; with one redirected member observed, one review case and no contribution; with both redirected, a confirmed return with no contribution. No EUR 2 or EUR 3 price point appears. |
 | Two identical EUR 5 lines in a legacy receipt could match one refund. A third, unrelated EUR 8 line exists. | Pending choice: EUR 8 and one purchase, with the ambiguity visible. After the user selects one EUR 5 line: EUR 13 and two purchases. A second sync preserves the selection and totals. |
 | An old linked purchase is redirected outside the incremental date window, or its changed movement is no longer returned as a withdrawal. | A successful full reconciliation observes the changed split and corrects existing local spending and prices. Repeating it is idempotent. A failed or partial fetch is not evidence of a return and must not silently erase purchases. |
@@ -95,9 +106,11 @@ Frontend from `frontend`: `bun test` and `bun run build`.
   direction of movement as a refund. Storage and API design belong to planning.
 - **Never:** classify by name alone, delete historical evidence, or remove
   unaffected lines merely because they share a transaction or product.
-- **Deferred:** a general liabilities dashboard, refund aging or settlement
-  matching, partial-amount refunds within an item, and tracking shelf prices
-  for returned goods. None is needed to measure kept purchases.
+- **Deferred:** a general liabilities dashboard or other liability roles,
+  several refund accounts per store or one shared by several stores, refund
+  aging or settlement matching, partial-amount refunds within an item, and
+  tracking shelf prices for returned goods. None is needed to measure kept
+  purchases.
 
 **Sync decision (Firefly III 6.7.9):** Read all pages of a newly confirmed
 [account's transactions](https://github.com/firefly-iii/firefly-iii/blob/v6.7.9/routes/api.php#L336)

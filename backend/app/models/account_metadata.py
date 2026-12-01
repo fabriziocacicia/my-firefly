@@ -16,12 +16,12 @@ from app.models.company import (
 
 
 class RefundAccountMapping(SQLModel, table=True):
-    """Confirmed link from a Firefly liability to the store expense account it refunds."""
+    """Confirmed one-to-one link between a Firefly liability and the store expense account it refunds."""
 
     __tablename__ = "refund_account_mapping"
 
     liability_account_id: int = Field(primary_key=True)
-    store_account_id: int = Field(index=True)
+    store_account_id: int = Field(unique=True, index=True)
     history_status: str = Field(
         default="pending",
         sa_column=sa.Column(sa.String(16), nullable=False, server_default="pending"),

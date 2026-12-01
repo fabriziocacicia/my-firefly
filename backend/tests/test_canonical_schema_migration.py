@@ -380,6 +380,10 @@ class CanonicalSchemaMigrationTests(unittest.TestCase):
                 self.assertEqual(fresh, refund_schema(upgraded_engine))
                 self.assertEqual(fresh["mapping_pk"], ["liability_account_id"])
                 self.assertFalse(fresh["mapping_columns"]["store_account_id"])
+                self.assertIn(
+                    ("ix_refund_account_mapping_store_account_id", ("store_account_id",), True),
+                    fresh["mapping_indexes"],
+                )
                 self.assertTrue(fresh["source_nullable"])
                 self.assertTrue(fresh["source_indexed"])
                 self.assertTrue(fresh["cursor_nullable"])
@@ -388,7 +392,13 @@ class CanonicalSchemaMigrationTests(unittest.TestCase):
                     with self.subTest(engine=str(engine.url)):
                         with engine.begin() as conn:
                             _insert_refund_mapping(conn, liability_id=501, store_id=77)
-                            _insert_refund_mapping(conn, liability_id=502, store_id=77)
+                            _insert_refund_mapping(conn, liability_id=502, store_id=88)
+                        with self.assertRaises(IntegrityError, msg="one refund account per store"):
+                            with engine.begin() as conn:
+                                _insert_refund_mapping(conn, liability_id=503, store_id=77)
+                        with self.assertRaises(IntegrityError, msg="one store per refund account"):
+                            with engine.begin() as conn:
+                                _insert_refund_mapping(conn, liability_id=501, store_id=99)
                         with engine.connect() as conn:
                             rows = conn.execute(
                                 text(
@@ -398,11 +408,8 @@ class CanonicalSchemaMigrationTests(unittest.TestCase):
                             ).fetchall()
                         self.assertEqual(
                             [tuple(r) for r in rows],
-                            [(501, 77, "pending", None), (502, 77, "pending", None)],
+                            [(501, 77, "pending", None), (502, 88, "pending", None)],
                         )
-                        with self.assertRaises(IntegrityError):
-                            with engine.begin() as conn:
-                                _insert_refund_mapping(conn, liability_id=501, store_id=88)
             finally:
                 fresh_engine.dispose()
                 upgraded_engine.dispose()
