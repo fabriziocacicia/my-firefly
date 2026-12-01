@@ -17,10 +17,15 @@ interface Props {
 export function RefundAccountForm({ liabilities, stores, editingId, onCancel, onConfirm }: Props) {
   const [liabilityId, setLiabilityId] = useState('');
   const [storeId, setStoreId] = useState('');
+  const [liabilitySearch, setLiabilitySearch] = useState('');
   const [search, setSearch] = useState('');
-  const query = search.trim().toLowerCase();
-  const choices = stores.filter(store => accountLabel(store).toLowerCase().includes(query));
-  const liability = editingId ?? liabilities.find(account => String(account.id) === liabilityId)?.id;
+  const matching = (accounts: Account[], text: string) => {
+    const query = text.trim().toLowerCase();
+    return accounts.filter(account => accountLabel(account).toLowerCase().includes(query));
+  };
+  const liabilityChoices = matching(liabilities, liabilitySearch);
+  const choices = matching(stores, search);
+  const liability = editingId ?? liabilityChoices.find(account => String(account.id) === liabilityId)?.id;
   const store = choices.find(account => String(account.id) === storeId);
 
   return (
@@ -30,14 +35,23 @@ export function RefundAccountForm({ liabilities, stores, editingId, onCancel, on
     }}>
       <div className="grid gap-4 sm:grid-cols-2">
         {editingId === undefined && (
-          <label className="text-sm font-medium text-slate-700">
-            Liability account
-            <select className={fieldClass} value={liability === undefined ? '' : liabilityId}
-              disabled={!liabilities.length} onChange={event => setLiabilityId(event.target.value)}>
-              <option value="">{liabilities.length ? 'Select a liability account' : 'No unassociated liability accounts'}</option>
-              {liabilities.map(account => <option key={account.id} value={account.id}>{accountLabel(account)}</option>)}
-            </select>
-          </label>
+          <div className="space-y-2">
+            <label className="block text-sm font-medium text-slate-700">
+              Search liability accounts
+              <input type="search" className={fieldClass} placeholder="Account name or Firefly ID" value={liabilitySearch}
+                onChange={event => { setLiabilitySearch(event.target.value); setLiabilityId(''); }} />
+            </label>
+            <label className="block text-sm font-medium text-slate-700">
+              Liability account
+              <select className={fieldClass} value={liability === undefined ? '' : liabilityId}
+                disabled={!liabilityChoices.length} onChange={event => setLiabilityId(event.target.value)}>
+                <option value="">{liabilities.length === 0 ? 'No unassociated liability accounts'
+                  : liabilityChoices.length === 0 ? 'No available liability accounts match this search.'
+                    : 'Select a liability account'}</option>
+                {liabilityChoices.map(account => <option key={account.id} value={account.id}>{accountLabel(account)}</option>)}
+              </select>
+            </label>
+          </div>
         )}
         <div className="space-y-2">
           <label className="block text-sm font-medium text-slate-700">

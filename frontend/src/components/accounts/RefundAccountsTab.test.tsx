@@ -43,6 +43,9 @@ const select = (label: string, id: number) => fireEvent.change(
 );
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 const option = (name: string) => screen.queryByRole('option', { name });
+const search = (label: string, text: string) => fireEvent.change(
+  screen.getByRole('searchbox', { name: label }), { target: { value: text } }
+);
 
 describe('refund account associations', () => {
   it('uses IDs for namesakes and never writes an association just by selecting accounts', async () => {
@@ -65,6 +68,32 @@ describe('refund account associations', () => {
     expect(option('Market (#12)')).toBeNull();
   });
 
+  it('narrows liability accounts by name or Firefly ID before associating', async () => {
+    const writes = serve([], (path, method, body) => {
+      if (path.endsWith('liability-accounts')) return json([...liabilities, { id: 61, name: 'Esselunga resi', active: true }]);
+      if (method === 'POST') return json(pair(body.liability_account_id, body.store_account_id), 201);
+    });
+    render(<RefundAccountsTab stores={stores} />);
+    await screen.findByRole('option', { name: 'Esselunga resi (#61)' });
+    select('Liability account', 51);
+    search('Search liability accounts', 'ESSE');
+    expect((screen.getByRole('combobox', { name: 'Liability account' }) as HTMLSelectElement).value).toBe('');
+    expect(option('Esselunga resi (#61)')).toBeTruthy();
+    expect(option('Returns (#51)')).toBeNull();
+    search('Search liability accounts', '52');
+    expect(option('Returns (#52)')).toBeTruthy();
+    expect(option('Returns (#51)')).toBeNull();
+    expect(option('Esselunga resi (#61)')).toBeNull();
+    search('Search liability accounts', 'missing');
+    expect(screen.getByText('No available liability accounts match this search.')).toBeTruthy();
+    search('Search liability accounts', 'resi');
+    select('Liability account', 61);
+    select('Store expense account', 13);
+    click('Confirm association');
+    await screen.findByText('History complete');
+    expect(writes).toEqual([['POST', mappingsPath, { liability_account_id: 61, store_account_id: 13 }]]);
+  });
+
   it('offers only free stores for correction; confirms or cancels removal from its own entry', async () => {
     const writes = serve([pair(51, 11), pair(52, 12)], (_path, method, body) => {
       if (method === 'PUT') return json(pair(51, body.store_account_id));
@@ -72,7 +101,7 @@ describe('refund account associations', () => {
     });
     render(<RefundAccountsTab stores={stores} />);
     await screen.findByText(/No unassociated liability accounts/);
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'market' } });
+    search('Search stores', 'market');
     expect(screen.getByText('No available stores match this search.')).toBeTruthy();
     expect(screen.queryByText(/create the expense account/i)).toBeNull();
     const row = () => within(screen.getByRole('article', { name: 'Returns (#51)' }));
