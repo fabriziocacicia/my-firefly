@@ -11,7 +11,7 @@ from app.core.database import configure_sqlite_pragmas, get_session
 from app.main import app
 from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncedSplit
-from app.models.price import PriceRecord
+from app.models.price import PriceRecord, SplitMergeGroup
 from app.models.product import Product
 from app.models.receipt import Receipt, ReceiptItem
 from app.models.tag import ProductTagLink, Tag, TagImplication
@@ -373,6 +373,31 @@ class TagAnalyticsTests(unittest.TestCase):
         ).json()
         self.assertEqual(restored["total_spend"], 1.50)
         self.assertEqual(restored["total_purchases"], 2)
+
+    def test_missing_merged_journal_is_not_evidence_of_a_complete_return(self):
+        with Session(self.engine) as session:
+            original = session.exec(select(FireflySyncedSplit).where(FireflySyncedSplit.transaction_journal_id == 561)).one()
+            pid = original.linked_product_id
+            group = SplitMergeGroup(product_id=pid)
+            session.add(group)
+            session.flush()
+            gid = group.id
+            original.merge_group_id = gid
+            original.firefly_expense_account_id = 90
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            for jid, price in [(561, 1.8), (571, 2.2)]:
+                session.add(PriceRecord(product_id=pid, firefly_account_id=20, recorded_date=original.tx_date,
+                                        paid_price=price, regular_price=price, transaction_journal_id=jid,
+                                        source_type="firefly_sync", merged_into_group_id=gid))
+            session.add(PriceRecord(product_id=pid, firefly_account_id=20, recorded_date=original.tx_date,
+                                    paid_price=4, regular_price=4, source_type="merged_firefly_sync", merge_group_id=gid))
+            session.commit()
+
+        history = self.client.get(f"/api/v1/prices/history/{pid}").json()
+        self.assertEqual(history["refund_merge_groups"], [{"merge_group_id": gid, "status": "needs_review"}])
+        self.assertEqual(history["records"], [])
+        fruit = self.client.get(f"/api/v1/analytics/tags?tag_ids={self.tag_ids['Frutta']}").json()
+        self.assertEqual((fruit["total_spend"], fruit["total_purchases"]), (7.2, 2))
 
     @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
     def test_reimbursement_is_not_a_purchase_and_unrelated_manual_price_survives(self, resolve_names):

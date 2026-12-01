@@ -395,6 +395,7 @@ export interface ProductPriceHistoryResponse {
   default_unit: string;
   analysis: DealAnalysis | null;
   records: PriceRecord[];
+  refund_merge_groups: { merge_group_id: number; status: 'needs_review' | 'returned' }[];
 }
 
 export interface FireflySyncStatus {

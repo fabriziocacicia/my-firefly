@@ -72,7 +72,11 @@ not net-spend reports and must not be rewritten.
   members on return. Once both moves are observed, neither the combined price
   nor either member counts. If only one member has arrived, mark the group
   for review and temporarily exclude the whole group; do not treat the
-  remaining member as the price of an item.
+  remaining member as the price of an item. `GET /api/v1/prices/history/{product_id}`
+  lists affected groups separately from price observations in `refund_merge_groups`.
+  Each entry has a `merge_group_id` and a `status`: `needs_review` until every
+  original member is observed going to the same mapped account, then `returned`.
+  An outgoing reimbursement or a missing journal does not confirm a return.
 - Where a legacy receipt has several plausible lines, show the refund split,
   store and candidate lines for manual selection. Until resolved, flag the case
   and temporarily exclude **only the candidates involved** from spending,

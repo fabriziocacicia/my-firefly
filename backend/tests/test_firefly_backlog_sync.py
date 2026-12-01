@@ -2002,6 +2002,71 @@ class FireflyBacklogSyncTests(unittest.TestCase):
                 by_scope = {a.scope_key: a.product_id for a in aliases}
                 self.assertEqual(by_scope, {"store:401": pa_id, "global": pb_id})
 
+    @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
+    def test_merged_refund_is_one_purchase_through_partial_complete_and_replayed_sync(self, resolve_names):
+        resolve_names.return_value = {20: "Store"}
+        now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        day = date(2021, 1, 3)
+        with Session(self.engine) as session:
+            session.add(FireflySyncState(last_full_sync_at=now, modification_scan_started_at=now))
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            for jid, euros in [(551, 2), (561, 3)]:
+                session.add(FireflySyncedSplit(
+                    transaction_journal_id=jid, firefly_transaction_id=jid // 10, tx_date=day,
+                    amount_cents=euros * 100, description="Item", normalized_description="item",
+                    firefly_expense_account_id=20, linked_product_id=self.product_id,
+                ))
+                session.add(PriceRecord(
+                    product_id=self.product_id, firefly_account_id=20, recorded_date=day,
+                    transaction_journal_id=jid, firefly_transaction_id=jid // 10, source_type="firefly_sync",
+                    paid_price=euros, regular_price=euros,
+                ))
+            session.commit()
+            member_ids = session.exec(select(PriceRecord.id)).all()
+        merge = self.client.post("/api/v1/prices/merge", json={"product_id": self.product_id, "price_record_ids": member_ids})
+        self.assertEqual(merge.status_code, 201, merge.text)
+        canonical = merge.json()
+        gid = canonical["merge_group_id"]
+
+        def verify(status):
+            history = self.client.get(f"/api/v1/prices/history/{self.product_id}").json()
+            stats = self.client.get("/api/v1/analytics/tags?start_date=2021-01-01&end_date=2021-01-31").json()
+            if status is None:
+                self.assertEqual((stats["total_spend"], stats["total_purchases"]), (5, 1))
+                record, = history["records"]
+                self.assertEqual((record["id"], record["paid_price"], record["merged_part_prices"]),
+                                 (canonical["id"], 5, [2, 3]))
+            else:
+                self.assertEqual((stats["total_spend"], stats["total_purchases"]), (0, 0))
+                self.assertEqual(history["records"], [])
+                self.assertIsNone(history["analysis"])
+                self.assertIsNone(stats["items"][0]["latest_unit_price"])
+                self.assertEqual(history["refund_merge_groups"], [{"merge_group_id": gid, "status": status}])
+
+        verify(None)
+        changes = self.enterContext(patch("app.api.v1.firefly_sync.firefly_client.get_all_transactions_updated_after"))
+        self.enterContext(patch("app.api.v1.firefly_sync.firefly_client.get_all_transactions", return_value=[]))
+        clock = self.enterContext(patch("app.api.v1.firefly_sync.datetime", wraps=datetime))
+        # A movement *from* a liability cannot confirm the outstanding member's return.
+        for jid, src, dest, expected in [(551, 1, 90, "needs_review"), (551, 1, 90, "needs_review"),
+                                         (561, 90, 2, "needs_review"), (561, 2, 90, "returned"),
+                                         (561, 2, 90, "returned")]:
+            now += timedelta(days=1)
+            clock.now.return_value = now
+            group = self.group(jid // 10, (jid, "transfer", src, dest))
+            group["attributes"]["transactions"][0]["amount"] = "2.00" if jid == 551 else "3.00"
+            changes.return_value = [group]
+            result = self.client.post("/api/v1/firefly-sync/transactions")
+            self.assertEqual(result.json()["status"], "synced", result.text)
+            verify(expected)
+
+        self.assertEqual(self.client.delete("/api/v1/accounts/refund-mappings/90").status_code, 204)
+        verify(None)
+        self.assertEqual(self.client.get(f"/api/v1/prices/history/{self.product_id}").json()["refund_merge_groups"], [])
+        with Session(self.engine) as session:
+            self.assertCountEqual(session.exec(select(PriceRecord.id)).all(), [*member_ids, canonical["id"]])
+            self.assertEqual(session.exec(select(SplitMergeGroup.id)).all(), [gid])
+
     def test_merge_and_unmerge_voucher_split_price_records_and_history_hydration(self):
         with Session(self.engine) as session:
             pasta = Product(

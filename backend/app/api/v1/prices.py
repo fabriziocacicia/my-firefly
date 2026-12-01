@@ -27,7 +27,7 @@ from app.services.pricing import (
     normalize_unit_price,
     recompute_normalized_prices,
 )
-from app.services.refund_accounts import is_visible_purchase_price
+from app.services.refund_accounts import is_visible_purchase_price, product_refund_merge_groups
 
 router = APIRouter(prefix="/prices", tags=["Price Intelligence & History"])
 
@@ -159,6 +159,7 @@ async def get_product_price_history(
         "product_name": product.name,
         "brand": product.brand.name if product.brand else None,
         "default_unit": product.default_unit,
+        "refund_merge_groups": product_refund_merge_groups(session, product_id),
     }
 
     if not records:
