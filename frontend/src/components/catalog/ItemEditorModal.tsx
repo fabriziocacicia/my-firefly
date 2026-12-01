@@ -292,7 +292,10 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
         backdropPressed.current = e.target === e.currentTarget;
       }}
       onPointerUp={e => {
-        backdropPressed.current &&= e.target === e.currentTarget;
+        const releaseTarget = e.pointerType === 'touch' || e.pointerType === 'pen'
+          ? document.elementFromPoint(e.clientX, e.clientY)
+          : e.target;
+        backdropPressed.current &&= releaseTarget === e.currentTarget;
       }}
       onPointerCancel={() => {
         backdropPressed.current = false;
