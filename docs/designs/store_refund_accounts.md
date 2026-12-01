@@ -1,0 +1,113 @@
+# Spec Delta: Store refund accounts and kept purchases — V1
+
+**Status:** Approved  
+**Issue:** [#53](https://github.com/fabriziocacicia/my-firefly/issues/53)  
+**Extends:** [split reconciliation and verified prices](./granular_firefly_split_reconciliation.md),
+[receipt spending and price history](./receipt_workbench_and_price_analytics.md),
+and [merged voucher purchases](./voucher_split_price_merge.md).
+
+## Objective
+
+Answer “What did I spend on items I kept?” The user records a return in Firefly III
+by changing the destination of the item's split from the store to its refund
+liability account. That edit, not the later reimbursement, removes the purchase
+from the companion's spending and price history. Firefly remains the ledger;
+the store, original receipt and movements remain traceable.
+
+## Current behavior
+
+| Area | What the companion reads today |
+|---|---|
+| Accounts & Chains | The [account page](../../frontend/src/pages/AccountsAndChainsPage.tsx) loads expense, asset and revenue accounts, but offers no liability-to-store association. Store identity is a Firefly expense account, not its parent chain. |
+| Transaction sync | [Transaction sync](../../backend/app/api/v1/firefly_sync.py) requests `withdrawal` in both modes. It upserts by journal ID, stores the destination in `firefly_expense_account_id`, and preserves an existing product link. The [split cache](../../backend/app/models/firefly_cache.py) does not store the source account ID. A returned withdrawal can therefore still look like a purchase; a movement not returned by the withdrawal query is not refreshed. Incremental sync reads from the high-watermark date minus seven days, not from the last modification time. |
+| Catalog | [Price history](../../backend/app/api/v1/prices.py) reads local price records, hides merged members and computes deal analysis from the remaining rows. Changing a destination in Firefly does not itself withdraw an existing price observation. |
+| Spending | [Tag analytics](../../backend/app/api/v1/analytics.py) counts local receipt lines and linked, non-ignored historical splits; it skips historical transactions already owned by a local receipt. Unit-price statistics read price records separately. Ignoring just the cached split cannot exclude a local receipt line or its price. |
+| Receipt identity | [Receipt entry](../../backend/app/api/v1/receipts.py) creates a receipt line and a price observation per item. It saves Firefly transaction IDs on the receipt; sync can match a description to a product, not necessarily to one occurrence of that product. Two identical lines are not interchangeable for reconciliation. |
+
+## New behavior
+
+**1. Confirm which account represents a store's returns.** In Accounts & Chains,
+the user selects a Firefly liability account and the actual store expense account.
+The association uses Firefly IDs and survives renames. A name such as `Refund Roma`
+may suggest a store but never activates a mapping. The user can inspect, change
+or remove the association. Changes apply to the available history, not just future
+purchases. Removing it restores ordinary treatment under existing rules; it does
+not un-ignore a manually ignored split or undo a voucher merge.
+
+**2. Distinguish the two movements by direction.** Apply these rules once the
+companion has observed the Firefly change, without waiting for the money to arrive:
+
+| Movement | Treatment in the companion |
+|---|---|
+| Purchase split redirected **to** a confirmed refund account | Keep the original journal identity and the associated store. Exclude that purchase from spending, purchase counts, price history, charts, unit-price statistics and deal comparisons, including in the original purchase period. |
+| Reimbursement **from** that account back to the payment account | Settlement only. Not income, a purchase, a price observation or negative spending in the reimbursement period. No pairing by amount or date is required. |
+| Movement involving an unmapped liability | Preserve pre-feature behavior. A name, a balance of zero, or a matching amount is not evidence of a return. |
+
+The same eligibility rule applies to existing records and newly synced ones, on
+the server before aggregation. Returned and settlement splits must not appear
+as purchases to link, price or verify in the backlog, or be reintroduced by a
+product propagation job. This is separate from the user's manual **Ignore**
+action. The original receipt, attachment, face total and Firefly balances are
+not net-spend reports and must not be rewritten.
+
+**3. Reconcile at purchase level, never at whole-receipt level.**
+
+- For a historical linked split, identify the occurrence by its journal ID. For
+  a companion receipt, apply the decision to the corresponding receipt line
+  **and** its price observation; do not subtract a second time via the cache.
+  Leave standalone manual prices and unrelated receipt lines untouched.
+- A merged voucher/card purchase is one item. The user redirects **both**
+  members on return. Once both moves are observed, neither the combined price
+  nor either member counts. If only one member has arrived, mark the group
+  for review and temporarily exclude the whole group; do not treat the
+  remaining member as the price of an item.
+- Where a legacy receipt has several plausible lines, show the refund split,
+  store and candidate lines for manual selection. Until resolved, flag the case
+  and temporarily exclude **only the candidates involved** from spending,
+  counts and prices. After selection, exclude the chosen line and restore all
+  other eligible candidates. Retain the choice across refreshes and syncs;
+  never select the first matching description on the user's behalf.
+
+## Acceptance criteria
+
+| Given / when | Expected result |
+|---|---|
+| Same single-unit product bought for EUR 8 and then EUR 5; the EUR 5 split is moved to a mapped account. | Before reimbursement: spend EUR 8, one purchase, one chart point; minimum, median and latest paid unit price all EUR 8. The EUR 5 row cannot influence deal analysis. If the EUR 8 purchase is also returned, history is empty, analysis is absent and spend/count are zero, not a zero-price observation. |
+| A receipt has EUR 30 and EUR 10 lines. Only the EUR 10 line is returned in January; the store reimburses it in February. | January spend is EUR 30 and one purchase. February gains neither income nor a spending adjustment from the settlement. The archived EUR 40 receipt and unaffected line stay intact. Verify both imported and companion-origin purchases. |
+| A candidate account is unconfirmed, then linked, renamed and unlinked. | No exclusions before confirmation. Existing returns for that ID are excluded immediately on confirmation against known history. Renaming does not change results. Unlinking restores the previous eligibility, counts and prices without duplicate rows. Another similarly named liability is unaffected. |
+| A EUR 2 + EUR 3 voucher/card group is returned. | Normally one EUR 5 purchase; with one redirected member observed, one review case and no contribution; with both redirected, a confirmed return with no contribution. No EUR 2 or EUR 3 price point appears. |
+| Two identical EUR 5 lines in a legacy receipt could match one refund. A third, unrelated EUR 8 line exists. | Pending choice: EUR 8 and one purchase, with the ambiguity visible. After the user selects one EUR 5 line: EUR 13 and two purchases. A second sync preserves the selection and totals. |
+| An old linked purchase is redirected outside the incremental date window, or its changed movement is no longer returned as a withdrawal. | A successful full reconciliation observes the changed split and corrects existing local spending and prices. Repeating it is idempotent. A failed or partial fetch is not evidence of a return and must not silently erase purchases. |
+| **Live acceptance, Firefly III 6.7.9 (pending):** For a real return already recorded by the user, choose a purchase older than the companion's seven-day window with a known edit date and a confirmed store mapping. In Firefly, search `updated_at_on:YYYY-MM-DD` using the **edit date**. | The original transaction is discoverable despite its older purchase date. Verify the journal ID and the new destination; any unaffected sibling still targets its original account. With the new companion, one incremental sync (no full sync or reimbursement required) excludes just the returned item from the original period and price history. A second eligible sync does not change the result. Inspect existing data only; if no suitable return is available, leave this check pending. |
+
+## Verification and boundaries
+
+Extend the existing [backend tests](../../backend/tests) for sync, receipt
+reconciliation, history and tag analytics with the examples above, using mocked
+Firefly responses and SQLite. Add UI tests alongside the account and catalog
+components for explicit confirmation and manual line selection. Backend suites
+from `backend`: `uv run pytest tests/test_account_classification.py tests/test_firefly_backlog_sync.py tests/test_tag_analytics.py tests/test_receipt_workbench.py`.
+Frontend from `frontend`: `bun test` and `bun run build`.
+
+- **Always:** evaluate the same purchase consistently across all read paths,
+  preserve journal/receipt identity, and make unresolved exclusions visible.
+- **Ask first:** before introducing Firefly write-back or treating a new
+  direction of movement as a refund. Storage and API design belong to planning.
+- **Never:** classify by name alone, delete historical evidence, or remove
+  unaffected lines merely because they share a transaction or product.
+- **Deferred:** a general liabilities dashboard, refund aging or settlement
+  matching, partial-amount refunds within an item, and tracking shelf prices
+  for returned goods. None is needed to measure kept purchases.
+
+**Sync decision (Firefly III 6.7.9):** Read all pages of a newly confirmed
+[account's transactions](https://github.com/firefly-iii/firefly-iii/blob/v6.7.9/routes/api.php#L336)
+for historical coverage. Subsequently discover edits with a global
+[transaction search](https://github.com/firefly-iii/firefly-iii/blob/v6.7.9/routes/api.php#L742)
+by [last modification date](https://docs.firefly-iii.org/references/firefly-iii/search/#date-and-time),
+not by purchase date, current refund account or `withdrawal` type. The
+[account-update path](https://github.com/firefly-iii/firefly-iii/blob/v6.7.9/app/Services/Internal/Update/JournalUpdateService.php#L466)
+updates the journal timestamp. Overlap calendar days and only advance after
+the entire read succeeds. This also discovers moves *away* from a mapped account.
+
+**Open product questions:** none for V1. The live acceptance above remains
+outstanding; source inspection and mocked responses do not substitute for it.
