@@ -1,5 +1,6 @@
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from datetime import date, time as dt_time
 from typing import Optional, Any
 import httpx
@@ -56,23 +57,16 @@ class FireflyClient:
         resp.raise_for_status()
         return resp.json()
 
-    async def _get_all_accounts_by_type(self, account_type: str) -> list[dict[str, Any]]:
+    async def _get_all_accounts_by_type(
+        self, account_type: str, max_pages: int = 100
+    ) -> list[dict[str, Any]]:
         """Fetches all accounts of a given type across paginated Firefly III responses."""
-        accounts = []
-        page = 1
-        max_pages = 100
-        while page <= max_pages:
-            data = await self.get_accounts(account_type=account_type, page=page, limit=100)
-            items = data.get("data", [])
-            if not items:
-                break
-            accounts.extend(items)
-            pagination = data.get("meta", {}).get("pagination", {})
-            total_pages = pagination.get("total_pages", 1)
-            if page >= total_pages:
-                break
-            page += 1
-        return accounts
+        return await self._paginate_collection(
+            lambda page: self.get_accounts(
+                account_type=account_type, page=page, limit=100
+            ),
+            max_pages=max_pages,
+        )
 
     async def get_all_expense_accounts(self) -> list[dict[str, Any]]:
         """Fetches all expense accounts across pages."""
@@ -85,6 +79,14 @@ class FireflyClient:
     async def get_all_revenue_accounts(self) -> list[dict[str, Any]]:
         """Fetches all revenue accounts across pages (employers, income sources)."""
         return await self._get_all_accounts_by_type("revenue")
+
+    async def get_all_liability_accounts(
+        self, max_pages: int = 100
+    ) -> list[dict[str, Any]]:
+        """Fetches all liability accounts across pages."""
+        return await self._get_all_accounts_by_type(
+            "liabilities", max_pages=max_pages
+        )
 
     async def search_expense_accounts(
         self, query: str, limit: int = 20
@@ -236,6 +238,30 @@ class FireflyClient:
         resp.raise_for_status()
         return resp.json().get("data")
 
+    async def get_transactions_for_account(
+        self, account_id: int, page: int = 1, limit: int = 100
+    ) -> dict[str, Any]:
+        """Fetches one page of all transaction types associated with an account."""
+        client = self._get_client()
+        resp = await client.get(
+            f"{self.base_url}/api/v1/accounts/{account_id}/transactions",
+            headers=self.headers,
+            params={"type": "all", "page": page, "limit": limit},
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    async def get_all_transactions_for_account(
+        self, account_id: int, max_pages: int = 100
+    ) -> list[dict[str, Any]]:
+        """Fetches all pages of all transaction types associated with an account."""
+        return await self._paginate_collection(
+            lambda page: self.get_transactions_for_account(
+                account_id=account_id, page=page, limit=100
+            ),
+            max_pages=max_pages,
+        )
+
     async def update_transaction(
         self, transaction_id: int, transaction_data: dict[str, Any]
     ) -> dict[str, Any]:
@@ -272,22 +298,68 @@ class FireflyClient:
         resp.raise_for_status()
         return resp.json()
 
+    async def search_transactions(
+        self, query: str, page: int = 1, limit: int = 100
+    ) -> dict[str, Any]:
+        """Fetches one page from Firefly III's transaction search endpoint."""
+        client = self._get_client()
+        resp = await client.get(
+            f"{self.base_url}/api/v1/search/transactions",
+            headers=self.headers,
+            params={"query": query, "page": page, "limit": limit},
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    async def get_transactions_updated_after(
+        self, updated_after: date, page: int = 1, limit: int = 100
+    ) -> dict[str, Any]:
+        """Fetches one page of transactions last modified after the given date."""
+        return await self.search_transactions(
+            query=f"updated_at_after:{updated_after.isoformat()}",
+            page=page,
+            limit=limit,
+        )
+
+    async def get_all_transactions_updated_after(
+        self, updated_after: date, max_pages: int = 200
+    ) -> list[dict[str, Any]]:
+        """Fetches every page of transactions last modified after the given date."""
+        return await self._paginate_collection(
+            lambda page: self.get_transactions_updated_after(
+                updated_after=updated_after, page=page, limit=100
+            ),
+            max_pages=max_pages,
+        )
+
     async def _paginate_collection(
         self,
-        fetch_page,
+        fetch_page: Callable[[int], Awaitable[dict[str, Any]]],
         max_pages: int = 200,
     ) -> list[dict[str, Any]]:
         """Collects paginated JSON:API items across Firefly III endpoints."""
+        if max_pages < 1:
+            raise ValueError("max_pages must be at least 1")
+
         collected: list[dict[str, Any]] = []
         page = 1
         while page <= max_pages:
             data = await fetch_page(page)
             items = data.get("data", [])
+            pagination = data.get("meta", {}).get("pagination", {})
+            total_pages = int(pagination.get("total_pages") or 1)
+            if total_pages > max_pages:
+                raise RuntimeError(
+                    f"Firefly pagination reports {total_pages} pages, "
+                    f"which exceeds maximum of {max_pages}"
+                )
             if not items:
+                if page < total_pages or collected:
+                    raise RuntimeError(
+                        f"Firefly returned an empty page {page} of {total_pages}"
+                    )
                 break
             collected.extend(items)
-            pagination = data.get("meta", {}).get("pagination", {})
-            total_pages = pagination.get("total_pages", 1)
             if page >= total_pages:
                 break
             page += 1
