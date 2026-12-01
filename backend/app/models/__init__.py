@@ -5,6 +5,7 @@ from app.models.account_metadata import (
     AccountMetadataCreate,
     AccountMetadataUpdate,
     AccountMetadataRead,
+    RefundAccountMapping,
 )
 from app.models.asset_account import (
     AssetAccountType,
@@ -72,6 +73,7 @@ from app.models.receipt import (
 __all__ = [
     "AccountRole", "AccountMetadata", "AccountMetadataBase",
     "AccountMetadataCreate", "AccountMetadataUpdate", "AccountMetadataRead",
+    "RefundAccountMapping",
     "AssetAccountType", "AssetAccountMetadata", "AssetAccountMetadataBase",
     "AssetAccountMetadataUpdate", "AssetAccountMetadataRead",
     "Tag", "TagBase", "TagCreate", "TagRead", "ProductTagLink",

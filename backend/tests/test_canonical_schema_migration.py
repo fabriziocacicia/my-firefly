@@ -5,6 +5,39 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
+
+from app.core.database import create_db_and_tables
+
+
+SPLIT_SNAPSHOT_SQL = (
+    "SELECT transaction_journal_id, firefly_transaction_id, tx_type, tx_date, amount_cents, "
+    "description, firefly_expense_account_id, linked_product_id, merge_group_id, is_ignored "
+    "FROM firefly_synced_split ORDER BY transaction_journal_id"
+)
+PRICE_SNAPSHOT_SQL = (
+    "SELECT id, product_id, firefly_account_id, paid_price, source_type, transaction_journal_id, "
+    "merged_into_group_id, merge_group_id, verification_status FROM pricerecord ORDER BY id"
+)
+
+
+def _alembic_config(db_url: str) -> Config:
+    backend_dir = Path(__file__).resolve().parents[1]
+    cfg = Config(str(backend_dir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(backend_dir / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", db_url)
+    return cfg
+
+
+def _insert_refund_mapping(conn, liability_id: int, store_id: int) -> None:
+    conn.execute(
+        text(
+            "INSERT INTO refund_account_mapping "
+            "(liability_account_id, store_account_id, created_at, updated_at) "
+            "VALUES (:liability_id, :store_id, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        ),
+        {"liability_id": liability_id, "store_id": store_id},
+    )
 
 
 class CanonicalSchemaMigrationTests(unittest.TestCase):
@@ -218,6 +251,161 @@ class CanonicalSchemaMigrationTests(unittest.TestCase):
                 self.assertIn("split_merge_group", set(inspector_up.get_table_names()))
             finally:
                 engine.dispose()
+
+    def test_upgrade_0014_to_0015_adds_refund_state_without_reclassifying_existing_rows(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_url = f"sqlite:///{Path(tmpdir) / 'test_mig_0015.db'}"
+            cfg = _alembic_config(db_url)
+            command.upgrade(cfg, "0014_split_merge_groups")
+
+            engine = create_engine(db_url)
+            try:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            "INSERT INTO product (id, name, sale_mode, pack_count, unit_size, default_unit, package_size, created_at) "
+                            "VALUES (1, 'Yogurt', 'packaged', 1, 1.0, 'pcs', 1.0, CURRENT_TIMESTAMP)"
+                        )
+                    )
+                    conn.execute(
+                        text(
+                            "INSERT INTO split_merge_group (id, product_id, created_at) "
+                            "VALUES (1, 1, CURRENT_TIMESTAMP)"
+                        )
+                    )
+                    conn.execute(
+                        text(
+                            "INSERT INTO firefly_synced_split (transaction_journal_id, firefly_transaction_id, tx_type, tx_date, "
+                            "amount_cents, description, normalized_description, firefly_expense_account_id, linked_product_id, "
+                            "merge_group_id, is_ignored) VALUES "
+                            "(101, 10, 'withdrawal', '2026-10-01', 200, 'Yogurt', 'yogurt', 77, 1, 1, 0), "
+                            "(102, 10, 'withdrawal', '2026-10-01', 300, 'Yogurt', 'yogurt', 77, 1, 1, 0), "
+                            "(103, 11, 'withdrawal', '2026-10-02', 500, 'Pane', 'pane', 88, NULL, NULL, 1)"
+                        )
+                    )
+                    conn.execute(
+                        text(
+                            "INSERT INTO pricerecord (id, product_id, firefly_account_id, recorded_date, regular_price, paid_price, "
+                            "is_discount, quantity, unit, source_type, transaction_journal_id, merged_into_group_id, merge_group_id, "
+                            "verification_status, created_at) VALUES "
+                            "(1, 1, 77, '2026-10-01', 2.0, 2.0, 0, 1.0, 'pcs', 'firefly_sync', 101, 1, NULL, 'verified', CURRENT_TIMESTAMP), "
+                            "(2, 1, 77, '2026-10-01', 3.0, 3.0, 0, 1.0, 'pcs', 'firefly_sync', 102, 1, NULL, 'verified', CURRENT_TIMESTAMP), "
+                            "(3, 1, 77, '2026-10-01', 5.0, 5.0, 0, 1.0, 'pcs', 'merged_firefly_sync', NULL, NULL, 1, 'verified', CURRENT_TIMESTAMP), "
+                            "(4, 1, 99, '2026-09-15', 4.0, 4.0, 0, 1.0, 'pcs', 'manual', NULL, NULL, NULL, 'verified', CURRENT_TIMESTAMP)"
+                        )
+                    )
+                    conn.execute(
+                        text("INSERT INTO firefly_sync_state (id, high_watermark_date) VALUES (1, '2026-10-02')")
+                    )
+                with engine.connect() as conn:
+                    splits_before = conn.execute(text(SPLIT_SNAPSHOT_SQL)).fetchall()
+                    prices_before = conn.execute(text(PRICE_SNAPSHOT_SQL)).fetchall()
+
+                command.upgrade(cfg, "0015_store_refund_accounts")
+
+                with engine.connect() as conn:
+                    self.assertEqual(conn.execute(text(SPLIT_SNAPSHOT_SQL)).fetchall(), splits_before)
+                    self.assertEqual(conn.execute(text(PRICE_SNAPSHOT_SQL)).fetchall(), prices_before)
+                    self.assertEqual(
+                        conn.execute(
+                            text("SELECT COUNT(*) FROM firefly_synced_split WHERE firefly_source_account_id IS NOT NULL")
+                        ).scalar_one(),
+                        0,
+                    )
+                    self.assertEqual(
+                        conn.execute(text("SELECT COUNT(*) FROM refund_account_mapping")).scalar_one(),
+                        0,
+                    )
+                    state = conn.execute(
+                        text("SELECT high_watermark_date, modification_scan_started_at FROM firefly_sync_state")
+                    ).one()
+                    self.assertEqual(tuple(state), ("2026-10-02", None))
+
+                command.downgrade(cfg, "0014_split_merge_groups")
+                inspector_down = inspect(engine)
+                self.assertNotIn("refund_account_mapping", set(inspector_down.get_table_names()))
+                self.assertNotIn(
+                    "firefly_source_account_id",
+                    {c["name"] for c in inspector_down.get_columns("firefly_synced_split")},
+                )
+                self.assertNotIn(
+                    "modification_scan_started_at",
+                    {c["name"] for c in inspector_down.get_columns("firefly_sync_state")},
+                )
+                with engine.connect() as conn:
+                    self.assertEqual(conn.execute(text(SPLIT_SNAPSHOT_SQL)).fetchall(), splits_before)
+                    self.assertEqual(conn.execute(text(PRICE_SNAPSHOT_SQL)).fetchall(), prices_before)
+
+                command.upgrade(cfg, "head")
+                self.assertIn("refund_account_mapping", set(inspect(engine).get_table_names()))
+            finally:
+                engine.dispose()
+
+    def test_fresh_and_upgraded_databases_share_refund_state_schema(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fresh_engine = create_engine(f"sqlite:///{Path(tmpdir) / 'fresh.db'}")
+            upgraded_url = f"sqlite:///{Path(tmpdir) / 'upgraded.db'}"
+            cfg = _alembic_config(upgraded_url)
+            command.upgrade(cfg, "0014_split_merge_groups")
+            command.upgrade(cfg, "head")
+            upgraded_engine = create_engine(upgraded_url)
+            try:
+                create_db_and_tables(fresh_engine)
+
+                def refund_schema(engine):
+                    inspector = inspect(engine)
+                    split_cols = {c["name"]: c for c in inspector.get_columns("firefly_synced_split")}
+                    state_cols = {c["name"]: c for c in inspector.get_columns("firefly_sync_state")}
+                    return {
+                        "mapping_columns": {
+                            c["name"]: c["nullable"]
+                            for c in inspector.get_columns("refund_account_mapping")
+                        },
+                        "mapping_pk": inspector.get_pk_constraint("refund_account_mapping")[
+                            "constrained_columns"
+                        ],
+                        "mapping_indexes": {
+                            (idx["name"], tuple(idx["column_names"]), bool(idx["unique"]))
+                            for idx in inspector.get_indexes("refund_account_mapping")
+                        },
+                        "source_nullable": split_cols["firefly_source_account_id"]["nullable"],
+                        "source_indexed": any(
+                            idx["column_names"] == ["firefly_source_account_id"]
+                            for idx in inspector.get_indexes("firefly_synced_split")
+                        ),
+                        "cursor_nullable": state_cols["modification_scan_started_at"]["nullable"],
+                    }
+
+                fresh = refund_schema(fresh_engine)
+                self.assertEqual(fresh, refund_schema(upgraded_engine))
+                self.assertEqual(fresh["mapping_pk"], ["liability_account_id"])
+                self.assertFalse(fresh["mapping_columns"]["store_account_id"])
+                self.assertTrue(fresh["source_nullable"])
+                self.assertTrue(fresh["source_indexed"])
+                self.assertTrue(fresh["cursor_nullable"])
+
+                for engine in (fresh_engine, upgraded_engine):
+                    with self.subTest(engine=str(engine.url)):
+                        with engine.begin() as conn:
+                            _insert_refund_mapping(conn, liability_id=501, store_id=77)
+                            _insert_refund_mapping(conn, liability_id=502, store_id=77)
+                        with engine.connect() as conn:
+                            rows = conn.execute(
+                                text(
+                                    "SELECT liability_account_id, store_account_id, history_status, history_error "
+                                    "FROM refund_account_mapping ORDER BY liability_account_id"
+                                )
+                            ).fetchall()
+                        self.assertEqual(
+                            [tuple(r) for r in rows],
+                            [(501, 77, "pending", None), (502, 77, "pending", None)],
+                        )
+                        with self.assertRaises(IntegrityError):
+                            with engine.begin() as conn:
+                                _insert_refund_mapping(conn, liability_id=501, store_id=88)
+            finally:
+                fresh_engine.dispose()
+                upgraded_engine.dispose()
 
 
 if __name__ == "__main__":
