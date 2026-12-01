@@ -20,6 +20,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=8.0.0,<10.0.0",
+    "sqlalchemy",
 ]
 
 [tool.pytest.ini_options]
