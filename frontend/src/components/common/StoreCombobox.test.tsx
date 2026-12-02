@@ -1,21 +1,18 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { StoreCombobox } from './StoreCombobox';
 import { api } from '../../api/client';
 
-vi.mock('../../api/client', () => ({
-  api: {
-    firefly: {
-      searchExpenseAccounts: vi.fn(),
-      getExpenseAccount: vi.fn(),
-    },
-  },
-}));
+const spyOnSearch = () => vi.spyOn(api.firefly, 'searchExpenseAccounts');
 
 describe('StoreCombobox', () => {
+  let search: ReturnType<typeof spyOnSearch>;
+
   beforeEach(() => {
-    vi.clearAllMocks();
+    search = spyOnSearch().mockResolvedValue([]);
   });
+
+  afterEach(() => { vi.restoreAllMocks(); });
 
   it('renders input with placeholder and initial value hint', () => {
     render(
@@ -31,7 +28,7 @@ describe('StoreCombobox', () => {
   });
 
   it('resolves account name asynchronously when hint is omitted', async () => {
-    (api.firefly.getExpenseAccount as any).mockResolvedValue({
+    vi.spyOn(api.firefly, 'getExpenseAccount').mockResolvedValue({
       id: 102,
       name: 'Coop Italia',
       active: true,
@@ -46,10 +43,10 @@ describe('StoreCombobox', () => {
   });
 
   it('updates and resolves account name when value prop changes without hint', async () => {
-    (api.firefly.getExpenseAccount as any).mockImplementation(async (id: number) => {
-      if (id === 101) return { id: 101, name: 'First Account', active: true };
-      if (id === 102) return { id: 102, name: 'Second Account', active: true };
-      return null;
+    vi.spyOn(api.firefly, 'getExpenseAccount').mockImplementation(async (id: number) => {
+      if (id === 101) return { id, name: 'First Account', active: true };
+      if (id === 102) return { id, name: 'Second Account', active: true };
+      throw new Error(`Unexpected expense account ${id}`);
     });
 
     const { rerender } = render(<StoreCombobox value={101} onChange={vi.fn()} />);
@@ -69,7 +66,7 @@ describe('StoreCombobox', () => {
   });
 
   it('debounces search requests and renders matching results', async () => {
-    (api.firefly.searchExpenseAccounts as any).mockResolvedValue([
+    search.mockResolvedValue([
       { id: 101, name: 'Conad Via Roma' },
       { id: 102, name: 'Conad City' },
     ]);
@@ -80,11 +77,11 @@ describe('StoreCombobox', () => {
     fireEvent.change(input, { target: { value: 'Conad' } });
 
     // Should not call immediately before debounce time (150ms)
-    expect(api.firefly.searchExpenseAccounts).not.toHaveBeenCalled();
+    expect(search).not.toHaveBeenCalled();
 
     await waitFor(
       () => {
-        expect(api.firefly.searchExpenseAccounts).toHaveBeenCalledWith(
+        expect(search).toHaveBeenCalledWith(
           'Conad',
           20,
           expect.any(AbortSignal)
@@ -100,7 +97,7 @@ describe('StoreCombobox', () => {
   });
 
   it('selects option on click and invokes onChange with id and name', async () => {
-    (api.firefly.searchExpenseAccounts as any).mockResolvedValue([
+    search.mockResolvedValue([
       { id: 101, name: 'Conad Via Roma' },
     ]);
 
@@ -137,13 +134,13 @@ describe('StoreCombobox', () => {
     expect(handleChange).toHaveBeenCalledWith(null, '');
     const input = screen.getByRole('combobox') as HTMLInputElement;
     expect(input.value).toBe('');
-    expect(api.firefly.searchExpenseAccounts).not.toHaveBeenCalled();
+    expect(search).not.toHaveBeenCalled();
     expect(screen.queryByRole('listbox')).toBeNull();
     expect(screen.queryByText(/Searching Firefly accounts/i)).toBeNull();
   });
 
   it('supports keyboard navigation with Arrow keys and Enter', async () => {
-    (api.firefly.searchExpenseAccounts as any).mockResolvedValue([
+    search.mockResolvedValue([
       { id: 101, name: 'First Store' },
       { id: 102, name: 'Second Store' },
     ]);
@@ -184,8 +181,6 @@ describe('StoreCombobox', () => {
   });
 
   it('renders empty state when no accounts match query', async () => {
-    (api.firefly.searchExpenseAccounts as any).mockResolvedValue([]);
-
     render(<StoreCombobox value={null} onChange={vi.fn()} />);
 
     const input = screen.getByRole('combobox');
@@ -202,12 +197,12 @@ describe('StoreCombobox', () => {
     const input = screen.getByRole('combobox');
     fireEvent.focus(input);
 
-    expect(api.firefly.searchExpenseAccounts).not.toHaveBeenCalled();
+    expect(search).not.toHaveBeenCalled();
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 
   it('resets results and closes dropdown when input text is cleared', async () => {
-    (api.firefly.searchExpenseAccounts as any).mockResolvedValue([
+    search.mockResolvedValue([
       { id: 101, name: 'Conad' },
     ]);
 
@@ -227,7 +222,7 @@ describe('StoreCombobox', () => {
   });
 
   it('displays calm error UI with retry action on search failure', async () => {
-    (api.firefly.searchExpenseAccounts as any).mockRejectedValue(
+    search.mockRejectedValue(
       new Error('Failed to connect to Firefly III')
     );
 
