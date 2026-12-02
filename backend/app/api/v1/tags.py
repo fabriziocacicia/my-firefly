@@ -20,6 +20,7 @@ from app.models.tag import (
     TagRead,
 )
 from app.services.firefly import firefly_client
+from app.services.refund_eligibility import is_excluded_purchase_split
 from app.services.taxonomy import (
     expand_tags_ordered,
     get_descendant_tag_ids,
@@ -315,6 +316,7 @@ def preview_tag_implication_impact(
                 ).where(
                     FireflySyncedSplit.linked_product_id.in_(unchanged_pids),
                     FireflySyncedSplit.is_ignored.is_(False),
+                    ~is_excluded_purchase_split(),
                 )
             ).all()
             if unchanged_pids

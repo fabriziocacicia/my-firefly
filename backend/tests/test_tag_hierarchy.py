@@ -10,6 +10,7 @@ from sqlmodel import SQLModel, Session
 
 from app.core.database import configure_sqlite_pragmas, get_session
 from app.main import app
+from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncJob, FireflySyncedSplit
 from app.models.product import Product
 from app.models.tag import ProductTagLink, Tag, TagImplication
@@ -532,6 +533,46 @@ class ImplicationImpactAndBatchSyncTests(unittest.TestCase):
         self.assertEqual(
             set(body["affected_items"][0]["after_tags"]), {"Bio", "Lenticchie", "Legumi"}
         )
+
+    def test_impact_preview_and_batch_sync_leave_out_returned_splits(self):
+        with Session(self.engine) as session:
+            lenticchie = Tag(name="Lenticchie", firefly_tag_id=10)
+            legumi = Tag(name="Legumi", firefly_tag_id=11)
+            products = [Product(name=n, default_unit="g", sale_mode="packaged")
+                        for n in ("Lenticchie Secche", "Lenticchie Rosse", "Lenticchie Rese")]
+            session.add_all([lenticchie, legumi, *products,
+                             RefundAccountMapping(liability_account_id=90, store_account_id=20)])
+            session.commit()
+            changing, synced, returned = (p.id for p in products)
+            session.add_all([
+                ProductTagLink(product_id=changing, tag_id=lenticchie.id),
+                ProductTagLink(product_id=synced, tag_id=lenticchie.id),
+                ProductTagLink(product_id=synced, tag_id=legumi.id),
+            ])
+            # Splits sent to liability 90 are returns: neither stale tags nor counts may come from them.
+            for jid, pid, dest, tags in [
+                (3101, changing, 20, '["Lenticchie"]'), (3102, changing, 90, '["Lenticchie"]'),
+                (3201, synced, 20, '["Lenticchie", "Legumi"]'), (3202, synced, 90, '["Lenticchie"]'),
+                (3301, returned, 90, "[]"),
+            ]:
+                session.add(FireflySyncedSplit(
+                    transaction_journal_id=jid, firefly_transaction_id=jid, tx_date=date(2026, 11, 20),
+                    amount_cents=200, description="Lenticchie", normalized_description="lenticchie",
+                    tags_json=tags, firefly_expense_account_id=dest, linked_product_id=pid,
+                ))
+            session.commit()
+            lenticchie_id, legumi_id = lenticchie.id, legumi.id
+
+        body = self.client.get(
+            "/api/v1/tags/implications/impact",
+            params={"action": "add", "child_tag_id": lenticchie_id, "parent_tag_id": legumi_id},
+        ).json()
+        self.assertEqual([i["product_id"] for i in body["affected_items"]], [changing])
+        self.assertEqual((body["total_affected_transactions"], body["total_affected_splits"]), (1, 1))
+
+        batch = self.client.post("/api/v1/products/propagate-firefly-batch", json={"product_ids": [returned]})
+        self.assertEqual(batch.status_code, 202, batch.text)
+        self.assertEqual(batch.json(), {"jobs": [], "skipped_active_product_ids": []})
 
     def test_propagate_firefly_batch_enqueues_jobs_and_skips_zero_or_active(self):
         with Session(self.engine) as session:

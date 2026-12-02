@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, List, Literal, Optional
+from typing import Any, Callable, List, Literal, Optional
 
 import httpx
 from fastapi import HTTPException
@@ -15,11 +15,12 @@ from app.models.price import PriceRecord
 from app.models.product import Product, format_firefly_description
 from app.models.tag import Tag
 from app.services.firefly import firefly_client
-from app.services.firefly_backlog import dissolve_merge_groups
+from app.services.firefly_backlog import dissolve_merge_groups, excluded_journal_ids
 from app.services.pricing import (
     compute_linked_initial_pricing,
     recompute_normalized_prices,
 )
+from app.services.refund_eligibility import is_excluded_purchase_split
 from app.services.taxonomy import expand_tags_ordered, get_implication_map
 
 logger = logging.getLogger(__name__)
@@ -423,16 +424,21 @@ async def _rewrite_single_firefly_transaction(
     category_name: Optional[str],
     expanded_tag_names: List[str],
     match_descriptions_lower: Optional[set[str]] = None,
-) -> tuple[List[int], Optional[FailedTransactionRewrite]]:
+    excluded_jids_of: Optional[Callable[[List[int]], set[int]]] = None,
+) -> tuple[List[int], List[int], Optional[FailedTransactionRewrite]]:
     """
     Safely rewrites matching splits inside one Firefly III transaction group via
     GET -> PUT while preserving every sibling split and original group_title.
     Holds no database session across network I/O.
+
+    Targets that `excluded_jids_of` reports as returns or refund settlements
+    after the GET are sent back unchanged and returned as skipped; when no
+    target remains, the PUT is not sent. Returns `(matched, skipped, failure)`.
     """
     try:
         tx_data = await firefly_client.get_transaction_by_id(ff_tx_id)
         if not tx_data:
-            return [], FailedTransactionRewrite(
+            return [], [], FailedTransactionRewrite(
                 firefly_transaction_id=ff_tx_id,
                 error="Transaction not found in Firefly III (404)",
                 split_count=max(1, len(target_jids)),
@@ -442,18 +448,28 @@ async def _rewrite_single_firefly_transaction(
         current_splits = tx_attrs.get("transactions", [])
         put_splits: List[dict] = []
         matched_jids: List[int] = []
+        skipped_jids: List[int] = []
 
+        parsed_splits: List[tuple[int, dict]] = []
         for raw_split in current_splits:
             try:
-                jid = int(raw_split.get("transaction_journal_id"))
+                parsed_splits.append((int(raw_split.get("transaction_journal_id")), raw_split))
             except (TypeError, ValueError):
                 continue
+        excluded = (
+            excluded_jids_of([jid for jid, _ in parsed_splits]) if excluded_jids_of else set()
+        )
+
+        for jid, raw_split in parsed_splits:
             raw_desc_lower = str(raw_split.get("description") or "").strip().lower()
             is_target = jid in target_jids or (
                 not target_jids
                 and match_descriptions_lower is not None
                 and raw_desc_lower in match_descriptions_lower
             )
+            if is_target and jid in excluded:
+                skipped_jids.append(jid)
+                is_target = False
             if is_target:
                 matched_jids.append(jid)
                 split_payload: dict[str, Any] = {
@@ -468,7 +484,9 @@ async def _rewrite_single_firefly_transaction(
                 put_splits.append({"transaction_journal_id": jid})
 
         if not matched_jids:
-            return [], FailedTransactionRewrite(
+            if skipped_jids:
+                return [], skipped_jids, None
+            return [], [], FailedTransactionRewrite(
                 firefly_transaction_id=ff_tx_id,
                 error="Target split journal IDs not present in Firefly transaction",
                 split_count=max(1, len(target_jids)),
@@ -499,7 +517,7 @@ async def _rewrite_single_firefly_transaction(
             put_body["group_title"] = group_title
 
         await firefly_client.update_transaction(ff_tx_id, put_body)
-        return matched_jids, None
+        return matched_jids, skipped_jids, None
     except httpx.HTTPError as exc:
         err_msg = _format_httpx_error(exc)
         logger.warning(
@@ -507,7 +525,7 @@ async def _rewrite_single_firefly_transaction(
             ff_tx_id,
             err_msg,
         )
-        return [], FailedTransactionRewrite(
+        return [], [], FailedTransactionRewrite(
             firefly_transaction_id=ff_tx_id,
             error=err_msg,
             split_count=max(1, len(target_jids)),
@@ -541,15 +559,20 @@ async def _run_firefly_sync_job(
         db_session.commit()
         broadcast_jobs_snapshot(db_session)
 
+    def _excluded_jids(jids: List[int]) -> set[int]:
+        with Session(bind) as db_session:
+            return set(excluded_journal_ids(db_session, jids))
+
     async def _process_one(ff_tx_id: int, target_jids: List[int]) -> None:
         async with sem:
-            matched_jids, failure = await _rewrite_single_firefly_transaction(
+            matched_jids, skipped_jids, failure = await _rewrite_single_firefly_transaction(
                 ff_tx_id=ff_tx_id,
                 target_jids=set(target_jids),
                 ff_description=ff_description,
                 category_name=category_name,
                 expanded_tag_names=expanded_tag_names,
                 match_descriptions_lower=match_descriptions_lower,
+                excluded_jids_of=_excluded_jids,
             )
 
         with Session(bind) as db_session:
@@ -557,6 +580,9 @@ async def _run_firefly_sync_job(
             if not job:
                 return
             job.processed_transactions += 1
+            if skipped_jids:
+                # Skipped returns leave the job's scope; a receipt matched by description counts as one entry.
+                job.total_splits -= len(skipped_jids) if target_jids else int(not matched_jids)
             if failure is not None:
                 failure.split_count = max(1, len(target_jids))
                 job.failed_count += 1
@@ -567,13 +593,15 @@ async def _run_firefly_sync_job(
                 if len(errs) < MAX_STORED_JOB_ERRORS:
                     errs.append(failure.model_dump())
                     job.failed_transactions_json = json.dumps(errs)
-            else:
+            elif matched_jids:
                 job.updated_transactions += 1
                 job.updated_splits += len(matched_jids)
                 job.linked_splits += len(matched_jids)
+                # Re-checked: a return confirmed during the PUT must not be linked or priced.
                 split_rows = db_session.exec(
                     select(FireflySyncedSplit).where(
-                        FireflySyncedSplit.transaction_journal_id.in_(matched_jids)
+                        FireflySyncedSplit.transaction_journal_id.in_(matched_jids),
+                        ~is_excluded_purchase_split(),
                     )
                 ).all()
                 tags_serialized = json.dumps(expanded_tag_names)
