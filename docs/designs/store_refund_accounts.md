@@ -86,6 +86,11 @@ line link that still require review, and legacy prices whose owner cannot be
 distinguished. This count is separate from the ordinary purchase queue. Removing the mapping restores
 every row to its previous tab and state.
 
+**Known V1 limit (accepted 2026-12-02):** reimbursements fetched by the history
+read stay cached after their mapping is removed and appear under Unassociated,
+although the withdrawal-only sync never listed them before. Spending and prices
+are unchanged unless the user links one manually; **Ignore** clears it.
+
 **3. Reconcile at purchase level, never at whole-receipt level.**
 
 - For a historical linked split, identify the occurrence by its journal ID. For
@@ -191,7 +196,8 @@ Frontend from `frontend`: `bun test` and `bun run build`.
 - **Deferred:** a general liabilities dashboard or other liability roles,
   several refund accounts per store or one shared by several stores, refund
   aging or settlement matching, partial-amount refunds within an item, and
-  tracking shelf prices for returned goods. None is needed to measure kept
+  tracking shelf prices for returned goods, and hiding cached reimbursements
+  after their mapping is removed. None is needed to measure kept
   purchases.
 
 **Sync decision (Firefly III 6.7.9):** Read all pages of a newly confirmed
