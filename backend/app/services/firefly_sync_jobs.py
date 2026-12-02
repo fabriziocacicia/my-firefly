@@ -21,6 +21,7 @@ from app.services.pricing import (
     recompute_normalized_prices,
 )
 from app.services.refund_eligibility import is_excluded_purchase_split
+from app.services.receipt_refunds import receipt_refunds
 from app.services.taxonomy import expand_tags_ordered, get_implication_map
 
 logger = logging.getLogger(__name__)
@@ -601,7 +602,7 @@ async def _run_firefly_sync_job(
                 split_rows = db_session.exec(
                     select(FireflySyncedSplit).where(
                         FireflySyncedSplit.transaction_journal_id.in_(matched_jids),
-                        ~is_excluded_purchase_split(),
+                        ~is_excluded_purchase_split(receipt_refunds(db_session)),
                     )
                 ).all()
                 tags_serialized = json.dumps(expanded_tag_names)

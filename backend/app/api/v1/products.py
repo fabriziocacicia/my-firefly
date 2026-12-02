@@ -15,6 +15,7 @@ from app.models.firefly_cache import FireflySyncJob, FireflySyncedSplit
 from app.models.price import PriceRecord, SplitMergeGroup
 from app.services.firefly_backlog import dissolve_merge_groups
 from app.services.refund_eligibility import is_excluded_purchase_split
+from app.services.receipt_refunds import receipt_refunds
 from app.models.product import (
     ItemFireflyAlias,
     Product,
@@ -55,7 +56,7 @@ def compute_affected_firefly_stats(
         select(
             FireflySyncedSplit.linked_product_id,
             FireflySyncedSplit.firefly_transaction_id,
-            is_excluded_purchase_split(),
+            is_excluded_purchase_split(receipt_refunds(session)),
         ).where(
             FireflySyncedSplit.linked_product_id.in_(product_ids),
             FireflySyncedSplit.is_ignored.is_(False),
@@ -312,7 +313,7 @@ def _collect_and_enqueue_propagation_job(
 ) -> FireflySyncJob:
     """Collects linked splits & receipt transactions for `product` and enqueues a rewrite job."""
     linked_rows = session.exec(
-        select(FireflySyncedSplit, is_excluded_purchase_split()).where(
+        select(FireflySyncedSplit, is_excluded_purchase_split(receipt_refunds(session))).where(
             FireflySyncedSplit.linked_product_id == product.id,
             FireflySyncedSplit.is_ignored.is_(False),
         )

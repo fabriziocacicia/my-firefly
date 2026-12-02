@@ -531,6 +531,8 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
             ))
             session.commit()
         self.assertEqual(self.client.get("/api/v1/firefly-sync/backlog").json()["refund_review_count"], 1)
+        review, = self.client.get("/api/v1/firefly-sync/backlog/refund-reviews").json()["items"]
+        self.assertEqual((review["kind"], review["journal_ids"], review["candidates"]), ("partial_receipt", [5011], []))
         self.assertEqual(self.client.get(f"/api/v1/prices/history/{self.pasta_id}").json()["records"], [])
 
     def test_push_to_firefly_guards_rollback_and_partial_recovery(self):

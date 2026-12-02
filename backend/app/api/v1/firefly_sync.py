@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import List, Literal, Optional
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import case, func
@@ -14,12 +14,14 @@ from sqlmodel import Session, select
 
 from app.core.database import get_session
 from app.models.account_metadata import RefundAccountMapping
+from app.models.firefly_backlog_schemas import RefundReviewPage, RefundReviewSelection
 from app.models.firefly_cache import FireflySyncJob, FireflySyncState, FireflySyncedSplit
 from app.models.product import Product, format_firefly_description
-from app.models.receipt import Receipt, ReceiptItem
+from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal
 from app.services.firefly import firefly_client
 from app.services.refund_accounts import cache_journals, firefly_account_sync_lock, read_sync_journals
-from app.services.refund_eligibility import is_excluded_purchase_split
+from app.services.receipt_refunds import receipt_refunds
+from app.services.refund_eligibility import is_excluded_purchase_split, refund_review_cases
 from app.services.firefly_backlog import (
     AttentionQueueResponse,
     BacklogIgnoreRequest,
@@ -88,7 +90,8 @@ class DismissAllSyncJobsResponse(BaseModel):
 @router.get("/status", response_model=SyncStatusResponse)
 def get_sync_status(session: Session = Depends(get_session)):
     state = session.get(FireflySyncState, 1)
-    purchase = ~is_excluded_purchase_split()
+    refunds = receipt_refunds(session)
+    purchase = ~is_excluded_purchase_split(refunds)
     counts = session.exec(
         select(
             func.count(FireflySyncedSplit.id),
@@ -142,7 +145,7 @@ def get_sync_status(session: Session = Depends(get_session)):
         unassociated_count=unassociated,
         linked_count=linked,
         ignored_count=ignored,
-        needs_attention_count=count_needs_attention(session),
+        needs_attention_count=count_needs_attention(session, refunds),
     )
 
 
@@ -273,6 +276,34 @@ def get_firefly_backlog(
         company_id=company_id,
         account_id=account_id,
     )
+
+
+@router.get("/backlog/refund-reviews", response_model=RefundReviewPage)
+def get_refund_reviews(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                       session: Session = Depends(get_session)):
+    cases = refund_review_cases(session, receipt_refunds(session))
+    return RefundReviewPage(total=len(cases), items=cases[offset:offset + limit])
+
+
+@router.put("/backlog/refund-reviews/{journal_id}", status_code=204)
+async def select_refund_receipt_line(journal_id: int, selection: RefundReviewSelection,
+                                     session: Session = Depends(get_session)):
+    async with firefly_account_sync_lock:
+        # Serialize the live candidate check and the choice, even across SQLite connections.
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        split = session.exec(select(FireflySyncedSplit).where(FireflySyncedSplit.transaction_journal_id == journal_id)).first()
+        if split is None:
+            raise HTTPException(404, "Refund journal not found")
+        refunds = receipt_refunds(session)
+        line_id = selection.receipt_item_id
+        if refunds.saved_choices.get(journal_id) != line_id:
+            choices = refunds.choices.get(journal_id, {})
+            if line_id not in choices:
+                raise HTTPException(409, "This journal is not awaiting a choice of that receipt line")
+            session.add(ReceiptItemJournal(transaction_journal_id=journal_id, receipt_item_id=line_id,
+                                           firefly_transaction_id=split.firefly_transaction_id, expected_line_journals=choices[line_id]))
+        session.commit()
+        return Response(status_code=204)
 
 
 @router.get("/backlog/attention", response_model=AttentionQueueResponse)

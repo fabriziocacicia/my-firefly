@@ -82,7 +82,8 @@ local cache and price history are updated, so a return confirmed mid-job is
 never linked or priced. Other targets in the job continue normally.
 `BacklogResponse.refund_review_count` counts merged purchases in `needs_review`,
 partly redirected receipt lines and redirected receipt journals without a proven
-line link, separately from the ordinary purchase queue. Removing the mapping restores
+line link that still require review, and legacy prices whose owner cannot be
+distinguished. This count is separate from the ordinary purchase queue. Removing the mapping restores
 every row to its previous tab and state.
 
 **3. Reconcile at purchase level, never at whole-receipt level.**
@@ -122,6 +123,33 @@ every row to its previous tab and state.
   counts and prices. After selection, exclude the chosen line and restore all
   other eligible candidates. Retain the choice across refreshes and syncs;
   never select the first matching description on the user's behalf.
+
+### Refund review API
+
+`GET /api/v1/firefly-sync/backlog/refund-reviews?limit=50&offset=0` returns
+`{total, items}`. Only `ambiguous_receipt` offers `candidates`. Each such case
+identifies the journal, Firefly group, receipt and store; each candidate gives
+the local line ID, product, quantity, line total and discount information.
+`partial_receipt` and `partial_merge` await more evidence; `unmatched_receipt`
+means the cached split cannot be attributed. None offers a line selector.
+
+`PUT /api/v1/firefly-sync/backlog/refund-reviews/{journal_id}` with
+`{"receipt_item_id": 42}` records a choice locally. The server checks the
+current mapping, group and available lines in the same SQLite transaction as
+the write. Repeating the same active choice returns `204`; a foreign line,
+stale case or competing choice returns `409` without changing the first
+choice. An unknown journal returns `404`. Sync never writes this choice back
+to Firefly. No migration beyond `0017_retired_receipt_push` is needed.
+
+For legacy matches, compare the payment splits that receipt entry would emit
+with the observed group, purchase date, product evidence and amount in cents.
+A settlement, a coincidentally similar purchase on another receipt, or the
+order of identical splits is not evidence. When an old receipt price has no
+line ID, use the number of economically identical observations only if their
+store, day, notes, product and pricing data identify a single receipt and the
+counts agree. This changes reporting, not the price records. If identical
+unlinked prices could belong to different receipts, retain the prices and
+report `unmatched_price` rather than hiding someone else's observation.
 
 ## Acceptance criteria
 

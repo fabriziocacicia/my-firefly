@@ -1,0 +1,240 @@
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+
+from fastapi import HTTPException
+from sqlalchemy import tuple_
+from sqlalchemy.orm import selectinload
+from sqlmodel import Session, col, select
+
+from app.models.account_metadata import RefundAccountMapping
+from app.models.firefly_backlog_schemas import RefundCandidate, RefundReviewCase
+from app.models.firefly_cache import FireflySyncedSplit
+from app.models.price import PriceRecord
+from app.models.product import Product, format_firefly_description
+from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal
+from app.services.receipt_splits import receipt_payment_parts
+
+
+@dataclass
+class ReceiptRefunds:
+    affected_lines: set[int] = field(default_factory=set)
+    suspended_journals: set[int] = field(default_factory=set)
+    duplicate_price_journals: set[int] = field(default_factory=set)
+    legacy_price_ids: set[int] = field(default_factory=set)
+    cases: list[RefundReviewCase] = field(default_factory=list)
+    # journal -> {selectable line: expected number of payment splits}
+    choices: dict[int, dict[int, int | None]] = field(default_factory=dict)
+    saved_choices: dict[int, int] = field(default_factory=dict)
+
+
+def _price_key(item: ReceiptItem | PriceRecord):
+    return (item.product_id, item.paid_price, item.regular_price, item.is_discount,
+            item.quantity, item.unit, item.package_size)
+
+
+def _legacy_prices(session: Session, state: ReceiptRefunds, candidates: set[int]) -> set[int]:
+    """Account for indistinguishable observations by quantity, never by inventing a line FK."""
+    scoped = select(ReceiptItem.product_id, Receipt.purchase_date, Receipt.firefly_account_id).join(
+        Receipt, col(Receipt.id) == col(ReceiptItem.receipt_id)
+    ).where(col(ReceiptItem.id).in_(candidates))
+    lines = session.exec(select(ReceiptItem, Receipt).join(Receipt).where(
+        tuple_(ReceiptItem.product_id, Receipt.purchase_date, Receipt.firefly_account_id).in_(scoped)
+    ))
+    by_key = defaultdict(list)
+    for item, receipt in lines:
+        by_key[receipt.firefly_account_id, receipt.purchase_date, receipt.notes, _price_key(item)].append(item)
+
+    prices = session.exec(select(PriceRecord).where(
+        PriceRecord.source_type == "receipt",
+        tuple_(PriceRecord.product_id, PriceRecord.recorded_date, PriceRecord.firefly_account_id).in_(scoped)
+    ).order_by(col(PriceRecord.id)))
+    priced = set()
+    unlinked = defaultdict(list)
+    for price in prices:
+        if price.receipt_item_id is not None:
+            priced.add(price.receipt_item_id)
+        else:
+            unlinked[price.firefly_account_id, price.recorded_date, price.notes, _price_key(price)].append(price)
+
+    for key, records in unlinked.items():
+        items = [i for i in by_key[key] if i.id not in priced]
+        affected = [i for i in items if i.id in state.affected_lines]
+        # A receipt scoped cohort can contain two identical EUR 5 prices. For reporting
+        # they are interchangeable only when *all* price measurements are identical.
+        identical = {(p.normalized_unit_price, p.normalized_regular_price, p.verification_status,
+                      p.discount_type, p.discount_note, p.firefly_transaction_id, p.transaction_journal_id,
+                      p.merge_group_id, p.merged_into_group_id) for p in records}
+        if len(items) == len(records) and len({i.receipt_id for i in items}) == 1 and len(identical) == 1:
+            state.legacy_price_ids.update(p.id for p in records[:len(affected)] if p.id is not None)
+            priced.update(i.id for i in items if i.id is not None)
+        else:
+            for item in affected:
+                state.cases.append(RefundReviewCase(
+                    kind="unmatched_price", receipt_id=item.receipt_id, receipt_item_id=item.id,
+                    purchase_date=key[1], store_account_id=key[0], amount=item.paid_price, journal_ids=[],
+                    description="Legacy price ownership cannot be distinguished; original observations retained.",
+                ))
+    return priced
+
+
+type SlotCounts = Counter[tuple[int | None, int, int]]
+
+
+def _payment_slots(receipt: Receipt) -> tuple[SlotCounts, Counter[int]]:
+    first_group = (receipt.firefly_voucher_transaction_id if receipt.payment_mode == "split_vouchers"
+                   else receipt.firefly_transaction_id)
+    expected: Counter[int] = Counter()
+    slots: SlotCounts = Counter()
+    try:
+        first, rest = receipt_payment_parts(receipt)
+    except HTTPException as exc:
+        if exc.status_code != 422:
+            raise
+        # An old receipt may have no reconstructible payment layout. Keep the
+        # journal visible as unmatched rather than inferring a line from its name.
+        first, rest = [], []
+    for group, part in ((first_group, first), (receipt.firefly_transaction_id, rest)):
+        for item, cents, _ in part:
+            if item.id is not None:
+                slots[group, cents, item.id] += 1
+                expected[item.id] += 1
+    return slots, expected
+
+
+def _candidate_matches(receipt: Receipt, items: dict[int, ReceiptItem], splits: list[FireflySyncedSplit],
+                       links: dict[int, ReceiptItemJournal], stores: dict[int, int],
+                       slots: SlotCounts, expected: Counter[int]) -> dict[int, set[int]]:
+    # Firefly receives the paid amount, not the regular price or discount flag.
+    # Identical emitted units can exchange places across the voucher boundary.
+    shapes = {i: (item.product_id, item.line_total, item.quantity) for i, item in items.items()}
+    capacity = Counter()
+    for (group, cents, iid), count in slots.items():
+        capacity[group, cents, shapes[iid]] += count
+    used = Counter(p.receipt_item_id for p in links.values() if p.receipt_item_id in items
+                   and p.firefly_transaction_id in (receipt.firefly_transaction_id, receipt.firefly_voucher_transaction_id))
+    for split in splits:
+        link = links.get(split.transaction_journal_id)
+        if link and link.receipt_item_id in items and link.firefly_transaction_id == split.firefly_transaction_id:
+            capacity[split.firefly_transaction_id, split.amount_cents, shapes[link.receipt_item_id]] -= 1
+
+    names = {}
+    for iid, item in items.items():
+        if item.product:
+            names[iid] = {item.product.name.strip().casefold(), format_firefly_description(item.product).casefold()}
+    matches: dict[int, set[int]] = {}
+    for split in splits:
+        jid, group = split.transaction_journal_id, split.firefly_transaction_id
+        target = split.firefly_expense_account_id
+        matches[jid] = set()
+        if jid in links:
+            link = links[jid]
+            if link.receipt_item_id in items and link.firefly_transaction_id == group:
+                matches[jid].add(link.receipt_item_id)
+            continue
+        if (split.tx_date != receipt.purchase_date or split.firefly_source_account_id in stores
+                or (target != receipt.firefly_account_id and stores.get(target) != receipt.firefly_account_id)):
+            continue
+        description = split.description.strip().casefold()
+        for iid, item in items.items():
+            if (capacity[group, split.amount_cents, shapes[iid]] <= 0 or used[iid] >= expected[iid]
+                    or iid not in names):
+                continue
+            if split.linked_product_id == item.product_id or description in names[iid]:
+                matches[jid].add(iid)
+
+    # More indistinguishable observed journals than available slots means at least
+    # one may be a later Firefly addition. None is a proven original occurrence.
+    competitors = defaultdict(list)
+    for split in splits:
+        jid = split.transaction_journal_id
+        if jid not in links and matches[jid]:
+            competitors[split.firefly_transaction_id, split.amount_cents, frozenset(matches[jid])].append(jid)
+    for (group, cents, ids), jids in competitors.items():
+        if len(jids) > sum(capacity[group, cents, shape] for shape in {shapes[i] for i in ids}):
+            for jid in jids:
+                matches[jid] = set()
+    return matches
+
+
+def _match_receipt(
+    state: ReceiptRefunds, receipt: Receipt, splits: list[FireflySyncedSplit],
+    links: dict[int, ReceiptItemJournal], stores: dict[int, int],
+) -> dict[int, set[int]]:
+    items = {i.id: i for i in receipt.items if i.id is not None}
+    slots, expected = _payment_slots(receipt)
+    matches = _candidate_matches(receipt, items, splits, links, stores, slots, expected)
+    redirected = {s.transaction_journal_id: s for s in splits if s.firefly_expense_account_id in stores}
+    proven = {j: p for j, p in links.items() if p.receipt_item_id in items
+              and p.firefly_transaction_id in (receipt.firefly_transaction_id, receipt.firefly_voucher_transaction_id)}
+    for jid, split in redirected.items():
+        ids = matches[jid]
+        state.affected_lines.update(ids)
+        if len(ids) == 1:
+            if jid in proven and stores.get(split.firefly_expense_account_id) == receipt.firefly_account_id:
+                state.saved_choices[jid] = proven[jid].receipt_item_id
+            continue
+        candidates = []
+        for i in sorted(ids):
+            item = items[i]
+            if item.product is not None:
+                candidates.append(RefundCandidate(
+                    receipt_item_id=i, product_id=item.product_id, product_name=item.product.name,
+                    quantity=item.quantity, line_total=item.line_total, regular_price=item.regular_price,
+                    is_discount=item.is_discount,
+                ))
+        state.cases.append(RefundReviewCase(
+            kind="ambiguous_receipt" if ids else "unmatched_receipt", journal_ids=[jid],
+            store_account_id=receipt.firefly_account_id, purchase_date=receipt.purchase_date,
+            receipt_id=receipt.id, firefly_transaction_id=split.firefly_transaction_id,
+            description=split.description, amount=split.amount_cents / 100, candidates=candidates,
+        ))
+        if ids:
+            counts = {expected[iid] for iid in ids}
+            state.choices[jid] = {iid: expected[iid] if len(counts) == 1 else None for iid in ids}
+    for iid in items.keys() & state.affected_lines:
+        members = {jid for jid in redirected if matches[jid] == {iid}}
+        if not members:
+            continue
+        known_counts = {p.expected_line_journals for p in proven.values() if p.receipt_item_id == iid}
+        if not known_counts:
+            known_counts.add(expected[iid])
+        target_count = next(iter(known_counts)) if len(known_counts) == 1 else None
+        if (len(members) != target_count or len({redirected[j].firefly_expense_account_id for j in members}) != 1
+                or any(j not in members for j, p in proven.items() if p.receipt_item_id == iid)):
+            state.cases.append(RefundReviewCase(
+                kind="partial_receipt", journal_ids=sorted(members), store_account_id=receipt.firefly_account_id,
+                purchase_date=receipt.purchase_date, receipt_id=receipt.id, receipt_item_id=iid,
+                description=redirected[min(members)].description, amount=items[iid].line_total,
+            ))
+    state.suspended_journals.update(j for j, ids in matches.items() if ids and ids <= state.affected_lines)
+    return matches
+
+
+def receipt_refunds(session: Session) -> ReceiptRefunds:
+    state = ReceiptRefunds()
+    stores = dict(session.exec(select(RefundAccountMapping.liability_account_id, RefundAccountMapping.store_account_id)).all())
+    if not stores:
+        return state
+    groups = select(FireflySyncedSplit.firefly_transaction_id).where(
+        col(FireflySyncedSplit.firefly_expense_account_id).in_(stores.keys()))
+    receipts = session.exec(select(Receipt).where(
+        col(Receipt.firefly_transaction_id).in_(groups) | col(Receipt.firefly_voucher_transaction_id).in_(groups)
+    ).options(selectinload(Receipt.items).selectinload(ReceiptItem.product).selectinload(Product.brand))).all()
+    if not receipts:
+        return state
+    gids = {gid for r in receipts for gid in (r.firefly_transaction_id, r.firefly_voucher_transaction_id) if gid is not None}
+    by_group = defaultdict(list)
+    for split in session.exec(select(FireflySyncedSplit).where(col(FireflySyncedSplit.firefly_transaction_id).in_(gids))):
+        by_group[split.firefly_transaction_id].append(split)
+    observed = {s.transaction_journal_id for rows in by_group.values() for s in rows}
+    links = {p.transaction_journal_id: p for p in session.exec(select(ReceiptItemJournal).where(
+        col(ReceiptItemJournal.firefly_transaction_id).in_(gids) | col(ReceiptItemJournal.transaction_journal_id).in_(observed)
+    ))}
+    matches = {}
+    for r in receipts:
+        splits = by_group[r.firefly_transaction_id] + by_group[r.firefly_voucher_transaction_id]
+        matches.update(_match_receipt(state, r, splits, links, stores))
+    if state.affected_lines:
+        priced = _legacy_prices(session, state, {i for ids in matches.values() for i in ids})
+        state.duplicate_price_journals.update(j for j, ids in matches.items() if ids and ids <= priced)
+    return state

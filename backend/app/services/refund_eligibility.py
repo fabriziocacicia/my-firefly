@@ -3,8 +3,10 @@ from sqlmodel import Session, col, select
 
 from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncedSplit
+from app.models.firefly_backlog_schemas import RefundReviewCase
 from app.models.price import PriceRecord, SplitMergeGroup
-from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal, RetiredReceiptPush
+from app.models.receipt import ReceiptItemJournal, RetiredReceiptPush
+from app.services.receipt_refunds import ReceiptRefunds
 
 
 def _mapped_endpoint() -> ColumnElement[bool]:
@@ -50,64 +52,37 @@ def refund_merge_groups(session: Session, product_id: int | None = None):
     ]
 
 
-def _current_receipt_group(group_id: SQLColumnExpression[int]) -> ColumnElement[bool]:
-    return (group_id == col(Receipt.firefly_transaction_id)) | (group_id == col(Receipt.firefly_voucher_transaction_id))
+def refund_review_cases(session: Session, receipts: ReceiptRefunds) -> list[RefundReviewCase]:
+    cases = list(receipts.cases)
+    partial = {g["merge_group_id"] for g in refund_merge_groups(session) if g["status"] == "needs_review"}
+    if partial:
+        rows = session.exec(select(PriceRecord).where(col(PriceRecord.merged_into_group_id).in_(partial))
+                            .order_by(col(PriceRecord.transaction_journal_id))).all()
+        for gid in sorted(partial):
+            members = [r for r in rows if r.merged_into_group_id == gid]
+            cases.append(RefundReviewCase(
+                kind="partial_merge", merge_group_id=gid, description="Incomplete voucher/card return",
+                journal_ids=[r.transaction_journal_id for r in members if r.transaction_journal_id is not None],
+                purchase_date=members[0].recorded_date if members else None,
+                store_account_id=members[0].firefly_account_id if members else None,
+                amount=round(sum(r.paid_price for r in members), 2) if members else None,
+            ))
+    return sorted(cases, key=lambda case: (case.kind, case.journal_ids, case.receipt_item_id or 0, case.merge_group_id or 0))
 
 
-def affected_receipt_item_ids(*, partial_only: bool = False):
-    """Suspend a line once any of its current journals is observed going to a mapped liability."""
-    group_id = col(ReceiptItemJournal.firefly_transaction_id)
-    liability = col(RefundAccountMapping.liability_account_id)
-    query = (
-        select(col(ReceiptItemJournal.receipt_item_id))
-        .join(ReceiptItem, col(ReceiptItem.id) == col(ReceiptItemJournal.receipt_item_id))
-        .join(Receipt, col(Receipt.id) == col(ReceiptItem.receipt_id))
-        .outerjoin(FireflySyncedSplit,
-                   (col(FireflySyncedSplit.transaction_journal_id) == col(ReceiptItemJournal.transaction_journal_id))
-                   & (col(FireflySyncedSplit.firefly_transaction_id) == group_id))
-        .outerjoin(RefundAccountMapping, liability == col(FireflySyncedSplit.firefly_expense_account_id))
-        .where(_current_receipt_group(group_id))
-        .group_by(col(ReceiptItemJournal.receipt_item_id))
-        .having(func.count(liability) > 0)
-    )
-    if partial_only:
-        expected = func.max(col(ReceiptItemJournal.expected_line_journals))
-        query = query.having(expected.is_(None) | (func.count(liability) != expected)
-                             | (func.count(liability) < func.count()) | (func.count(liability.distinct()) > 1))
-    return query
-
-
-def receipt_refund_review_count(session: Session) -> int:
-    partial_lines = select(func.count()).select_from(affected_receipt_item_ids(partial_only=True).subquery())
-    group_id = col(FireflySyncedSplit.firefly_transaction_id)
-    journal_id = col(ReceiptItemJournal.transaction_journal_id)
-    unassigned = (
-        select(func.count()).select_from(FireflySyncedSplit)
-        .join(RefundAccountMapping,
-              col(RefundAccountMapping.liability_account_id) == col(FireflySyncedSplit.firefly_expense_account_id))
-        .outerjoin(ReceiptItemJournal, (journal_id == col(FireflySyncedSplit.transaction_journal_id))
-                   & (col(ReceiptItemJournal.firefly_transaction_id) == group_id))
-        .where(journal_id.is_(None), select(Receipt.id).where(_current_receipt_group(group_id)).exists())
-    )
-    return session.exec(partial_lines).one() + session.exec(unassigned).one()
-
-
-def is_excluded_purchase_split() -> ColumnElement[bool]:
-    suspended_journals = select(ReceiptItemJournal.transaction_journal_id).where(
-        col(ReceiptItemJournal.receipt_item_id).in_(affected_receipt_item_ids())
-    )
+def is_excluded_purchase_split(receipts: ReceiptRefunds) -> ColumnElement[bool]:
     return (
         _is_refund_movement()
         | _in_refund_merge(col(FireflySyncedSplit.merge_group_id))
-        | col(FireflySyncedSplit.transaction_journal_id).in_(suspended_journals)
+        | col(FireflySyncedSplit.transaction_journal_id).in_(receipts.suspended_journals)
         | col(FireflySyncedSplit.firefly_transaction_id).in_(select(RetiredReceiptPush.firefly_transaction_id))
     )
 
 
-def is_visible_purchase_price() -> ColumnElement[bool]:
+def is_visible_purchase_price(receipts: ReceiptRefunds) -> ColumnElement[bool]:
     excluded_journal = select(FireflySyncedSplit.id).where(
         col(FireflySyncedSplit.transaction_journal_id) == col(PriceRecord.transaction_journal_id),
-        is_excluded_purchase_split(),
+        is_excluded_purchase_split(receipts),
     ).exists()
     line_id = col(PriceRecord.receipt_item_id)
     journal_id = col(PriceRecord.transaction_journal_id)
@@ -124,6 +99,8 @@ def is_visible_purchase_price() -> ColumnElement[bool]:
         & ((col(PriceRecord.source_type) != "firefly_sync")
            | (~excluded_journal
               & (group_id.is_(None) | group_id.not_in(select(RetiredReceiptPush.firefly_transaction_id)))
-              & (journal_id.is_(None) | journal_id.not_in(receipt_priced_journals))))
-        & ((col(PriceRecord.source_type) != "receipt") | line_id.is_(None) | line_id.not_in(affected_receipt_item_ids()))
+              & (journal_id.is_(None) | (journal_id.not_in(receipt_priced_journals)
+                                        & journal_id.not_in(receipts.duplicate_price_journals)))))
+        & ((col(PriceRecord.source_type) != "receipt") | ((line_id.is_(None) | line_id.not_in(receipts.affected_lines))
+                                                        & col(PriceRecord.id).not_in(receipts.legacy_price_ids)))
     )

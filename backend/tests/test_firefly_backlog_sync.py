@@ -241,6 +241,123 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         with Session(self.engine) as session:
             self.assertEqual(session.exec(select(FireflySyncedSplit.transaction_journal_id)).one(), 551)
 
+    def test_legacy_refund_choice_is_scoped_persistent_and_idempotent(self):
+        day = date(2026, 1, 21)
+        with Session(self.engine) as session:
+            receipt = Receipt(firefly_account_id=20, purchase_date=day, total_amount=18, firefly_transaction_id=55)
+            other = Receipt(firefly_account_id=20, purchase_date=date(2026, 1, 22), total_amount=5)
+            session.add_all([receipt, other])
+            session.flush()
+            ids = []
+            for parent, paid in [(receipt, 5), (receipt, 5), (receipt, 8), (other, 5)]:
+                item = ReceiptItem(receipt_id=parent.id, product_id=self.product_id, paid_price=paid,
+                                   regular_price=paid, line_total=paid)
+                session.add(item)
+                session.flush()
+                ids.append(item.id)
+                session.add(PriceRecord(product_id=self.product_id, firefly_account_id=20, recorded_date=parent.purchase_date,
+                                        paid_price=paid, regular_price=paid, quantity=1, package_size=1,
+                                        normalized_unit_price=paid, source_type="receipt"))
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            session.commit()
+
+        destination = 90
+        def remote_group():
+            group = self.group(55, (551, "transfer", 1, destination), (552, "withdrawal", 1, 20),
+                               (553, "withdrawal", 1, 20))
+            for split, amount in zip(group["attributes"]["transactions"], ("5", "5", "8"), strict=True):
+                split.update(description="Mele Rosse Bio", date=day.isoformat(), amount=amount)
+            return group
+
+        def handler(req):
+            self.assertEqual(req.method, "GET")
+            if req.url.path == "/api/v1/transactions/55":
+                return httpx.Response(200, json={"data": remote_group()})
+            self.assertIn(req.url.path, ["/api/v1/transactions", "/api/v1/accounts/90/transactions"])
+            return httpx.Response(200, json={"data": [remote_group()], "meta": {"pagination": {"total_pages": 1}}})
+
+        self.use_firefly_transport(handler)
+        self.enterContext(patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", return_value={20: "Store"}))
+        sync = "/api/v1/firefly-sync/transactions?mode=full"
+        queue = "/api/v1/firefly-sync/backlog/refund-reviews"
+        def assert_kept(spend, count, prices):
+            stats = self.client.get(f"/api/v1/analytics/tags?start_date={day}&end_date={day}").json()
+            self.assertEqual((stats["total_spend"], stats["total_purchases"]), (spend, count))
+            history = self.client.get(f"/api/v1/prices/history/{self.product_id}").json()["records"]
+            self.assertEqual(sorted(r["paid_price"] for r in history if r["recorded_date"] == str(day)), prices)
+            self.assertEqual([r["paid_price"] for r in history if r["recorded_date"] != str(day)], [5])
+
+        res = self.client.post(sync)
+        self.assertEqual(res.status_code, 200, res.text)
+        assert_kept(8, 1, [8])
+        case, = self.client.get(queue).json()["items"]
+        self.assertEqual((case["kind"], case["journal_ids"], case["store_account_id"]), ("ambiguous_receipt", [551], 20))
+        self.assertEqual({c["receipt_item_id"] for c in case["candidates"]}, set(ids[:2]))
+        self.assertEqual(self.client.get(queue + "?offset=1&limit=1").json(), {"total": 1, "items": []})
+        for invalid in ids[2:]:
+            self.assertEqual(self.client.put(queue + "/551", json={"receipt_item_id": invalid}).status_code, 409)
+        assert_kept(8, 1, [8])
+        for _ in range(2):
+            res = self.client.put(queue + "/551", json={"receipt_item_id": ids[1]})
+            self.assertEqual(res.status_code, 204, res.text)
+        self.assertEqual(self.client.put(queue + "/551", json={"receipt_item_id": ids[0]}).status_code, 409)
+        self.assertEqual(self.client.get(queue).json()["total"], 0)
+        self.assertEqual(self.client.post(sync).status_code, 200)
+        assert_kept(13, 2, [5, 8])
+        destination = 20
+        self.assertEqual(self.client.post(sync).status_code, 200)
+        assert_kept(18, 3, [5, 5, 8])
+        self.assertEqual(self.client.put(queue + "/551", json={"receipt_item_id": ids[1]}).status_code, 409)
+        destination = 90
+        self.assertEqual(self.client.post(sync).status_code, 200)
+        assert_kept(13, 2, [5, 8])
+
+    def test_description_derived_product_link_does_not_choose_between_homonyms(self):
+        day = date(2026, 1, 21)
+        with Session(self.engine) as session:
+            homonym = Product(name="Mele Rosse Bio")
+            receipt = Receipt(firefly_account_id=20, purchase_date=day, total_amount=10, firefly_transaction_id=55)
+            session.add_all([homonym, receipt, RefundAccountMapping(liability_account_id=90, store_account_id=20)])
+            session.flush()
+            pids = {self.product_id, homonym.id}
+            for pid in pids:
+                session.add(ReceiptItem(receipt_id=receipt.id, product_id=pid, paid_price=5, line_total=5))
+            session.add(FireflySyncedSplit(transaction_journal_id=551, firefly_transaction_id=55, tx_date=day,
+                        amount_cents=500, description="Mele Rosse Bio", normalized_description="mele rosse bio",
+                        firefly_expense_account_id=90, linked_product_id=homonym.id))
+            session.commit()
+        case, = self.client.get("/api/v1/firefly-sync/backlog/refund-reviews").json()["items"]
+        self.assertEqual({c["product_id"] for c in case["candidates"]}, pids)
+
+    def test_identical_legacy_lines_on_different_payment_legs_are_not_assigned_by_position(self):
+        day = date(2026, 1, 21)
+        with Session(self.engine) as session:
+            receipt = Receipt(firefly_account_id=20, purchase_date=day, total_amount=10,
+                              payment_mode="split_vouchers", voucher_count=1, voucher_unit_value=5,
+                              firefly_voucher_transaction_id=55, firefly_transaction_id=56)
+            session.add_all([receipt, RefundAccountMapping(liability_account_id=90, store_account_id=20)])
+            session.flush()
+            lines = [ReceiptItem(receipt_id=receipt.id, product_id=self.product_id, paid_price=5,
+                                 regular_price=regular, line_total=5) for regular in (5, 6)]
+            session.add_all(lines)
+            session.flush()
+            first, second = [line.id for line in lines]
+            for gid in (55, 56):
+                session.add(FireflySyncedSplit(transaction_journal_id=gid * 10, firefly_transaction_id=gid,
+                            tx_date=day, amount_cents=500, description="Mele Rosse Bio", normalized_description="mele rosse bio",
+                            firefly_expense_account_id=90, linked_product_id=self.product_id))
+            session.commit()
+        queue = "/api/v1/firefly-sync/backlog/refund-reviews"
+        cases = self.client.get(queue).json()["items"]
+        self.assertEqual([c["journal_ids"] for c in cases], [[550], [560]])
+        for case in cases:
+            self.assertEqual({c["receipt_item_id"] for c in case["candidates"]}, {first, second})
+        res = self.client.put(queue + "/550", json={"receipt_item_id": second})
+        self.assertEqual(res.status_code, 204, res.text)
+        self.assertEqual(self.client.get(queue).json()["items"], [])
+        stats = self.client.get("/api/v1/analytics/tags").json()
+        self.assertEqual((stats["total_spend"], stats["total_purchases"]), (0, 0))
+
     @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
     def test_returned_journals_are_reversibly_excluded_from_history_and_spend(self, resolve_names):
         resolve_names.return_value = {20: "Store"}
