@@ -13,7 +13,7 @@ from alembic import command
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import create_engine, inspect, pool, text
-from sqlmodel import Session, SQLModel
+from sqlmodel import Session, SQLModel, select
 
 from app.api.v1.receipts import (
     _allocate_weighted_cents,
@@ -24,6 +24,7 @@ from app.core.config import settings
 from app.core.database import get_session
 from app.main import app, run_db_migrations
 from app.models.company import Company, CompanyAccountLink
+from app.models.price import PriceRecord
 from app.models.product import Brand, Product
 from app.models.receipt import Receipt, ReceiptItem
 from app.services.pricing import compute_deal_analysis, normalize_unit_price
@@ -273,6 +274,41 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
         self.assertEqual(hist_body["records"][0]["store_name"], "Conad Via Roma")
         self.assertEqual(hist_body["analysis"]["normalized_current_price"], 3.7)
         self.assertEqual(hist_body["analysis"]["normalized_baseline_regular_price"], 4.2)
+
+    def test_identical_receipt_lines_keep_distinct_price_identities(self):
+        line = {"product_id": self.pasta_id, "quantity": 1, "unit": "g", "package_size": 500, "paid_price": 1.85}
+        res = self.client.post("/api/v1/receipts/", json={
+            "firefly_account_id": self.active_account_id,
+            "purchase_date": "2026-11-10",
+            "source_account_id": 1,
+            "payment_mode": "single",
+            "items": [line, dict(line), {**line, "product_id": self.bags_id, "unit": "pcs", "package_size": 1, "paid_price": 0.10}],
+        })
+        self.assertEqual(res.status_code, 200, res.text)
+        item_ids = [item["id"] for item in res.json()["items"]]
+        self.assertEqual(len(set(item_ids)), 3)
+
+        manual = self.client.post("/api/v1/prices/", json={
+            "product_id": self.pasta_id,
+            "firefly_account_id": self.active_account_id,
+            "recorded_date": "2026-11-10",
+            "regular_price": 1.85,
+            "paid_price": 1.85,
+            "unit": "g",
+            "package_size": 500,
+            "receipt_item_id": item_ids[0],
+        })
+        self.assertEqual(manual.status_code, 201, manual.text)
+
+        with Session(self.engine) as session:
+            lines = {item.id: item for item in session.exec(select(ReceiptItem)).all()}
+            prices = session.exec(select(PriceRecord).order_by(PriceRecord.id)).all()
+        receipt_prices = [p for p in prices if p.source_type == "receipt"]
+        self.assertEqual(sorted(p.receipt_item_id for p in receipt_prices), sorted(item_ids))
+        for price in receipt_prices:
+            own_line = lines[price.receipt_item_id]
+            self.assertEqual((price.product_id, price.paid_price), (own_line.product_id, own_line.paid_price))
+        self.assertEqual([p.receipt_item_id for p in prices if p.source_type == "manual"], [None])
 
     def test_create_receipt_computes_total_and_rejects_invalid_totals(self):
         # Reject receipts whose computed total (items - basket_discount) is <= 0

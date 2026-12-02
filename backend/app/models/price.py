@@ -70,6 +70,16 @@ class PriceRecord(PriceRecordBase, table=True):
             index=True,
         ),
     )
+    receipt_item_id: Optional[int] = Field(
+        default=None,
+        sa_column=sa.Column(
+            sa.Integer(),
+            sa.ForeignKey("receiptitem.id"),
+            nullable=True,
+            unique=True,
+            index=True,
+        ),
+    )
 
     product: Optional[Product] = Relationship()
 

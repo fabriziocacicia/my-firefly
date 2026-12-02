@@ -471,8 +471,10 @@ async def create_receipt(
             line_total=line_total,
         )
         session.add(receipt_item)
+        session.flush()
 
         price_record = PriceRecord(
+            receipt_item_id=receipt_item.id,
             product_id=item.product_id,
             firefly_account_id=receipt.firefly_account_id,
             recorded_date=receipt.purchase_date,

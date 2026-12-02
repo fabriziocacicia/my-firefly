@@ -65,6 +65,7 @@ from app.models.receipt import (
     ReceiptItemBase,
     ReceiptItemCreate,
     ReceiptItemRead,
+    ReceiptItemJournal,
     ReceiptAttachment,
     ReceiptAttachmentBase,
     ReceiptPushRequest,
@@ -87,6 +88,6 @@ __all__ = [
     "SplitMergeGroup", "PriceRecord", "PriceRecordBase", "PriceRecordCreate", "PriceRecordUpdate", "PriceRecordMergeRequest", "PriceRecordRead",
     "FireflySyncedSplit", "FireflySyncState", "FireflySyncJob",
     "Receipt", "ReceiptBase", "ReceiptCreate", "ReceiptRead",
-    "ReceiptItem", "ReceiptItemBase", "ReceiptItemCreate", "ReceiptItemRead",
+    "ReceiptItem", "ReceiptItemBase", "ReceiptItemCreate", "ReceiptItemRead", "ReceiptItemJournal",
     "ReceiptAttachment", "ReceiptAttachmentBase", "ReceiptPushRequest",
 ]

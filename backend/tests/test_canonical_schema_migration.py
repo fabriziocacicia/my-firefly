@@ -19,6 +19,11 @@ PRICE_SNAPSHOT_SQL = (
     "SELECT id, product_id, firefly_account_id, paid_price, source_type, transaction_journal_id, "
     "merged_into_group_id, merge_group_id, verification_status FROM pricerecord ORDER BY id"
 )
+RECEIPT_SNAPSHOT_SQL = (
+    "SELECT r.id, r.firefly_account_id, r.purchase_date, r.total_amount, r.firefly_transaction_id, "
+    "i.id, i.product_id, i.quantity, i.paid_price, i.line_total "
+    "FROM receipt r JOIN receiptitem i ON i.receipt_id = r.id ORDER BY i.id"
+)
 
 
 def _alembic_config(db_url: str) -> Config:
@@ -37,6 +42,30 @@ def _insert_refund_mapping(conn, liability_id: int, store_id: int) -> None:
             "VALUES (:liability_id, :store_id, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
         ),
         {"liability_id": liability_id, "store_id": store_id},
+    )
+
+
+def _insert_legacy_receipt_with_identical_lines(conn) -> None:
+    conn.execute(
+        text(
+            "INSERT INTO product (id, name, sale_mode, pack_count, unit_size, default_unit, package_size, created_at) "
+            "VALUES (1, 'Yogurt', 'packaged', 1, 1.0, 'pcs', 1.0, CURRENT_TIMESTAMP)"
+        )
+    )
+    conn.execute(
+        text(
+            "INSERT INTO receipt (id, firefly_account_id, purchase_date, total_amount, basket_discount, payment_mode, "
+            "voucher_count, voucher_unit_value, firefly_transaction_id, created_at) "
+            "VALUES (1, 77, '2026-10-01', 10.0, 0.0, 'single', 0, 5.16, 10, CURRENT_TIMESTAMP)"
+        )
+    )
+    conn.execute(
+        text(
+            "INSERT INTO receiptitem (id, receipt_id, product_id, quantity, unit, package_size, paid_price, "
+            "regular_price, is_discount, line_total) VALUES "
+            "(1, 1, 1, 1.0, 'pcs', 1.0, 5.0, 5.0, 0, 5.0), "
+            "(2, 1, 1, 1.0, 'pcs', 1.0, 5.0, 5.0, 0, 5.0)"
+        )
     )
 
 
@@ -410,6 +439,164 @@ class CanonicalSchemaMigrationTests(unittest.TestCase):
                             [tuple(r) for r in rows],
                             [(501, 77, "pending", None), (502, 88, "pending", None)],
                         )
+            finally:
+                fresh_engine.dispose()
+                upgraded_engine.dispose()
+
+    def test_upgrade_0015_to_0016_adds_line_identity_without_linking_legacy_prices(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_url = f"sqlite:///{Path(tmpdir) / 'test_mig_0016.db'}"
+            cfg = _alembic_config(db_url)
+            command.upgrade(cfg, "0015_store_refund_accounts")
+
+            engine = create_engine(db_url)
+            try:
+                with engine.begin() as conn:
+                    _insert_legacy_receipt_with_identical_lines(conn)
+                    conn.execute(
+                        text(
+                            "INSERT INTO pricerecord (id, product_id, firefly_account_id, recorded_date, regular_price, paid_price, "
+                            "is_discount, quantity, unit, source_type, verification_status, created_at) VALUES "
+                            "(1, 1, 77, '2026-10-01', 5.0, 5.0, 0, 1.0, 'pcs', 'receipt', 'verified', CURRENT_TIMESTAMP), "
+                            "(2, 1, 77, '2026-10-01', 5.0, 5.0, 0, 1.0, 'pcs', 'receipt', 'verified', CURRENT_TIMESTAMP), "
+                            "(3, 1, 99, '2026-09-15', 4.0, 4.0, 0, 1.0, 'pcs', 'manual', 'verified', CURRENT_TIMESTAMP)"
+                        )
+                    )
+                with engine.connect() as conn:
+                    receipts_before = conn.execute(text(RECEIPT_SNAPSHOT_SQL)).fetchall()
+                    prices_before = conn.execute(text(PRICE_SNAPSHOT_SQL)).fetchall()
+
+                command.upgrade(cfg, "0016_receipt_line_identity")
+
+                with engine.connect() as conn:
+                    self.assertEqual(conn.execute(text(RECEIPT_SNAPSHOT_SQL)).fetchall(), receipts_before)
+                    self.assertEqual(conn.execute(text(PRICE_SNAPSHOT_SQL)).fetchall(), prices_before)
+                    self.assertEqual(
+                        conn.execute(
+                            text("SELECT COUNT(*) FROM pricerecord WHERE receipt_item_id IS NOT NULL")
+                        ).scalar_one(),
+                        0,
+                    )
+                    self.assertEqual(
+                        conn.execute(text("SELECT COUNT(*) FROM receipt_item_journal")).scalar_one(),
+                        0,
+                    )
+
+                command.downgrade(cfg, "0015_store_refund_accounts")
+                inspector_down = inspect(engine)
+                self.assertNotIn("receipt_item_journal", set(inspector_down.get_table_names()))
+                self.assertNotIn(
+                    "receipt_item_id",
+                    {c["name"] for c in inspector_down.get_columns("pricerecord")},
+                )
+                with engine.connect() as conn:
+                    self.assertEqual(conn.execute(text(RECEIPT_SNAPSHOT_SQL)).fetchall(), receipts_before)
+                    self.assertEqual(conn.execute(text(PRICE_SNAPSHOT_SQL)).fetchall(), prices_before)
+
+                command.upgrade(cfg, "head")
+                self.assertIn("receipt_item_journal", set(inspect(engine).get_table_names()))
+            finally:
+                engine.dispose()
+
+    def test_fresh_and_upgraded_databases_share_receipt_line_identity_schema(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fresh_engine = create_engine(f"sqlite:///{Path(tmpdir) / 'fresh.db'}")
+            upgraded_url = f"sqlite:///{Path(tmpdir) / 'upgraded.db'}"
+            cfg = _alembic_config(upgraded_url)
+            command.upgrade(cfg, "0015_store_refund_accounts")
+            command.upgrade(cfg, "head")
+            upgraded_engine = create_engine(upgraded_url)
+            try:
+                create_db_and_tables(fresh_engine)
+
+                def line_identity_schema(engine):
+                    inspector = inspect(engine)
+                    price_cols = {c["name"]: c for c in inspector.get_columns("pricerecord")}
+                    return {
+                        "journal_columns": {
+                            c["name"]: c["nullable"] for c in inspector.get_columns("receipt_item_journal")
+                        },
+                        "journal_pk": inspector.get_pk_constraint("receipt_item_journal")["constrained_columns"],
+                        "journal_indexes": {
+                            (tuple(idx["column_names"]), bool(idx["unique"]))
+                            for idx in inspector.get_indexes("receipt_item_journal")
+                        },
+                        "journal_fks": {
+                            (tuple(fk["constrained_columns"]), fk["referred_table"], (fk.get("options") or {}).get("ondelete"))
+                            for fk in inspector.get_foreign_keys("receipt_item_journal")
+                        },
+                        "price_line_nullable": price_cols["receipt_item_id"]["nullable"],
+                        "price_line_indexes": {
+                            bool(idx["unique"])
+                            for idx in inspector.get_indexes("pricerecord")
+                            if idx["column_names"] == ["receipt_item_id"]
+                        },
+                        "price_line_fks": {
+                            (fk["referred_table"], tuple(fk["referred_columns"]))
+                            for fk in inspector.get_foreign_keys("pricerecord")
+                            if fk["constrained_columns"] == ["receipt_item_id"]
+                        },
+                    }
+
+                fresh = line_identity_schema(fresh_engine)
+                self.assertEqual(fresh, line_identity_schema(upgraded_engine))
+                self.assertEqual(fresh["journal_pk"], ["transaction_journal_id"])
+                self.assertFalse(fresh["journal_columns"]["receipt_item_id"])
+                self.assertFalse(fresh["journal_columns"]["firefly_transaction_id"])
+                self.assertIn((("receipt_item_id",), False), fresh["journal_indexes"])
+                self.assertIn((("receipt_item_id",), "receiptitem", "CASCADE"), fresh["journal_fks"])
+                self.assertTrue(fresh["price_line_nullable"])
+                self.assertEqual(fresh["price_line_indexes"], {True})
+                self.assertEqual(fresh["price_line_fks"], {("receiptitem", ("id",))})
+
+                for engine in (fresh_engine, upgraded_engine):
+                    with self.subTest(engine=str(engine.url)):
+                        with engine.begin() as conn:
+                            _insert_legacy_receipt_with_identical_lines(conn)
+                            conn.execute(
+                                text(
+                                    "INSERT INTO receipt_item_journal "
+                                    "(transaction_journal_id, receipt_item_id, firefly_transaction_id, created_at) VALUES "
+                                    "(9001, 1, 90, CURRENT_TIMESTAMP), (9002, 1, 91, CURRENT_TIMESTAMP), "
+                                    "(9003, 2, 91, CURRENT_TIMESTAMP)"
+                                )
+                            )
+                            conn.execute(
+                                text(
+                                    "INSERT INTO pricerecord (product_id, firefly_account_id, recorded_date, regular_price, "
+                                    "paid_price, is_discount, unit, source_type, verification_status, receipt_item_id, created_at) VALUES "
+                                    "(1, 77, '2026-10-01', 5.0, 5.0, 0, 'pcs', 'receipt', 'verified', 1, CURRENT_TIMESTAMP), "
+                                    "(1, 77, '2026-10-01', 5.0, 5.0, 0, 'pcs', 'receipt', 'verified', 2, CURRENT_TIMESTAMP), "
+                                    "(1, 99, '2026-09-15', 4.0, 4.0, 0, 'pcs', 'manual', 'verified', NULL, CURRENT_TIMESTAMP), "
+                                    "(1, 99, '2026-09-16', 4.0, 4.0, 0, 'pcs', 'manual', 'verified', NULL, CURRENT_TIMESTAMP)"
+                                )
+                            )
+                        with self.assertRaises(IntegrityError, msg="one line per journal"):
+                            with engine.begin() as conn:
+                                conn.execute(
+                                    text(
+                                        "INSERT INTO receipt_item_journal "
+                                        "(transaction_journal_id, receipt_item_id, firefly_transaction_id, created_at) "
+                                        "VALUES (9001, 2, 90, CURRENT_TIMESTAMP)"
+                                    )
+                                )
+                        with self.assertRaises(IntegrityError, msg="one price observation per line"):
+                            with engine.begin() as conn:
+                                conn.execute(
+                                    text(
+                                        "INSERT INTO pricerecord (product_id, firefly_account_id, recorded_date, regular_price, "
+                                        "paid_price, is_discount, unit, source_type, verification_status, receipt_item_id, created_at) "
+                                        "VALUES (1, 77, '2026-10-01', 5.0, 5.0, 0, 'pcs', 'receipt', 'verified', 1, CURRENT_TIMESTAMP)"
+                                    )
+                                )
+                        with engine.connect() as conn:
+                            journals = conn.execute(
+                                text(
+                                    "SELECT receipt_item_id, COUNT(*) FROM receipt_item_journal "
+                                    "GROUP BY receipt_item_id ORDER BY receipt_item_id"
+                                )
+                            ).fetchall()
+                        self.assertEqual([tuple(r) for r in journals], [(1, 2), (2, 1)])
             finally:
                 fresh_engine.dispose()
                 upgraded_engine.dispose()
