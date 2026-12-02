@@ -35,6 +35,7 @@ from app.models.tag import Tag
 from app.services.firefly import firefly_client
 from app.services.firefly_transaction_utils import parse_id
 from app.services.pricing import normalize_unit_price
+from app.services.receipt_splits import receipt_payment_parts
 from app.services.taxonomy import expand_tags_ordered, get_implication_map
 from app.services.vouchers import compute_voucher_balance_status, to_cents
 
@@ -106,98 +107,6 @@ async def _get_receipt_read_or_404(
     receipt = _get_receipt_or_404(session, receipt_id)
     hydrated = await _hydrate_receipt_store_names([receipt])
     return hydrated[0]
-
-
-def _allocate_weighted_cents(weights: List[int], target_cents: int) -> List[int]:
-    """
-    Allocates `target_cents` across entries with a 1-cent floor per entry
-    using exact integer-quotient Largest Remainder Method so the sum equals `target_cents`.
-    """
-    count = len(weights)
-    if count == 0:
-        raise HTTPException(
-            status_code=422, detail="Receipt has no positive billable items to push"
-        )
-    if target_cents < count:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"Receipt total ({target_cents / 100:.2f}) is too small to allocate "
-                f"at least €0.01 to each of {count} billable items"
-            ),
-        )
-
-    distributable = target_cents - count
-    safe_weights = [max(1, w) for w in weights]
-    total_weight = sum(safe_weights)
-
-    quotients = [(distributable * w) // total_weight for w in safe_weights]
-    remainders = [(distributable * w) % total_weight for w in safe_weights]
-    shortfall = distributable - sum(quotients)
-
-    order = sorted(range(count), key=lambda i: (-remainders[i], -safe_weights[i], i))
-    for idx in order[:shortfall]:
-        quotients[idx] += 1
-
-    return [1 + q for q in quotients]
-
-
-def _expand_billable_split_units(
-    billable_items: List[ReceiptItem],
-) -> list[tuple[ReceiptItem, int, str]]:
-    """
-    Expands each packaged ReceiptItem with quantity N into N individual split units
-    (so 5 packs produce 5 identical Firefly splits), and keeps loose_weight items as 1 split.
-    """
-    units: list[tuple[ReceiptItem, int, str]] = []
-    for item in billable_items:
-        total_cents = max(1, round(item.line_total * 100))
-        sale_mode = item.product.sale_mode if item.product else "packaged"
-        if sale_mode == "loose_weight":
-            units.append((item, total_cents, f"{item.quantity:g} {item.unit}"))
-            continue
-
-        pack_qty = max(1, int(round(item.quantity)))
-        base_cents, remainder = divmod(total_cents, pack_qty)
-        for idx in range(pack_qty):
-            unit_weight = base_cents + (1 if idx < remainder else 0)
-            units.append((item, max(1, unit_weight), ""))
-    return units
-
-
-def _partition_split_units_for_vouchers(
-    split_units: list[tuple[ReceiptItem, int, str]],
-    allocated_cents: List[int],
-    voucher_cents: int,
-) -> tuple[list[tuple[ReceiptItem, int, str]], list[tuple[ReceiptItem, int, str]]]:
-    """Partitions expanded split units between voucher and card remainder transactions."""
-    voucher_splits: list[tuple[ReceiptItem, int, str]] = []
-    card_splits: list[tuple[ReceiptItem, int, str]] = []
-    cumulative = 0
-    crossed = False
-
-    for (item, _, note_ctx), unit_cents in zip(split_units, allocated_cents):
-        base_suffix = f" ({note_ctx})" if note_ctx else ""
-        if crossed:
-            card_splits.append((item, unit_cents, base_suffix))
-            continue
-
-        if cumulative + unit_cents < voucher_cents:
-            voucher_splits.append((item, unit_cents, base_suffix))
-            cumulative += unit_cents
-        elif cumulative + unit_cents == voucher_cents:
-            voucher_splits.append((item, unit_cents, base_suffix))
-            cumulative += unit_cents
-            crossed = True
-        else:
-            split_a = voucher_cents - cumulative
-            split_b = unit_cents - split_a
-            voucher_splits.append((item, split_a, f"{base_suffix} [Voucher]"))
-            card_splits.append((item, split_b, f"{base_suffix} [Card Remainder]"))
-            cumulative = voucher_cents
-            crossed = True
-
-    return voucher_splits, card_splits
 
 
 def _prepare_firefly_push(
@@ -774,7 +683,7 @@ async def push_receipt_to_firefly(
 ):
     receipt = _get_receipt_or_404(session, receipt_id)
 
-    _, voucher_cents, card_remainder_cents, voucher_meta = (
+    _, _, card_remainder_cents, voucher_meta = (
         _resolve_and_validate_voucher_terms(
             session=session,
             payment_mode=receipt.payment_mode,
@@ -816,24 +725,8 @@ async def push_receipt_to_firefly(
         except httpx.HTTPError as exc:
             raise HTTPException(502, f"Could not remove previous Firefly transaction: {exc}") from exc
 
-    # Keep voucher boundaries stable when the card leg is retried in a new session.
-    billable_items = sorted((item for item in receipt.items if item.line_total > 0), key=lambda item: item.id or 0)
-    split_units = _expand_billable_split_units(billable_items)
-    target_cents = round(receipt.total_amount * 100)
-    allocated_cents = _allocate_weighted_cents(
-        [weight for _, weight, _ in split_units], target_cents
-    )
+    first_splits, remainder_splits = receipt_payment_parts(receipt)
     mixed = receipt.payment_mode == "split_vouchers" and card_remainder_cents > 0
-    if mixed:
-        first_splits, remainder_splits = _partition_split_units_for_vouchers(
-            split_units, allocated_cents, voucher_cents
-        )
-    else:
-        first_splits = [
-            (item, cents, f" ({note_ctx})" if note_ctx else "")
-            for (item, _, note_ctx), cents in zip(split_units, allocated_cents)
-        ]
-        remainder_splits = []
     expected_per_line = Counter(
         item.id for part in (first_splits, remainder_splits) for item, _, _ in part if item.id is not None
     )

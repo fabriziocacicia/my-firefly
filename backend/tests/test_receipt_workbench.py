@@ -15,7 +15,7 @@ from PIL import Image
 from sqlalchemy import create_engine, inspect, pool, text
 from sqlmodel import Session, SQLModel, select
 
-from app.api.v1.receipts import (
+from app.services.receipt_splits import (
     _allocate_weighted_cents,
     _expand_billable_split_units,
     _partition_split_units_for_vouchers,
