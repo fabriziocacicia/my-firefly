@@ -1,8 +1,11 @@
 import hashlib
+import logging
 import os
+from collections import Counter
 from io import BytesIO
 from pathlib import Path
 from typing import List, Optional
+from uuid import uuid4
 
 import filetype
 import httpx
@@ -23,11 +26,13 @@ from app.models.receipt import (
     ReceiptAttachment,
     ReceiptCreate,
     ReceiptItem,
+    ReceiptItemJournal,
     ReceiptPushRequest,
     ReceiptRead,
 )
 from app.models.tag import Tag
 from app.services.firefly import firefly_client
+from app.services.firefly_transaction_utils import parse_id
 from app.services.pricing import normalize_unit_price
 from app.services.taxonomy import expand_tags_ordered, get_implication_map
 from app.services.vouchers import compute_voucher_balance_status, to_cents
@@ -35,6 +40,7 @@ from app.services.vouchers import compute_voucher_balance_status, to_cents
 pillow_heif.register_heif_opener()
 
 router = APIRouter(prefix="/receipts", tags=["Receipts Workbench & Vault"])
+logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
 ALLOWED_MIME_TO_EXT = {
@@ -702,6 +708,52 @@ async def _validate_firefly_accounts(
     return account_name
 
 
+def _record_pushed_journals(
+    session: Session, group_id: int, attributes: object, items_by_ref: dict[str, int],
+) -> None:
+    returned = attributes.get("transactions") if isinstance(attributes, dict) else None
+    rows = returned if isinstance(returned, list) else []
+    pairs = []
+    for row in rows:
+        if isinstance(row, dict):
+            ref = row.get("external_id")
+            pairs.append((ref if isinstance(ref, str) else None, parse_id(row.get("transaction_journal_id"))))
+    refs = Counter(ref for ref, _ in pairs)
+    journals = Counter(jid for _, jid in pairs if jid is not None)
+    known = set(session.exec(select(ReceiptItemJournal.transaction_journal_id).where(
+        ReceiptItemJournal.transaction_journal_id.in_(list(journals))
+    )).all())
+    matched = 0
+    for ref, jid in pairs:
+        if ref not in items_by_ref or jid is None or refs[ref] != 1 or journals[jid] != 1 or jid in known:
+            continue
+        session.add(ReceiptItemJournal(
+            transaction_journal_id=jid, receipt_item_id=items_by_ref[ref], firefly_transaction_id=group_id,
+        ))
+        matched += 1
+    if matched != len(items_by_ref) or matched != len(rows):
+        logger.warning("Firefly group %s: linked %s/%s sent splits (%s returned); "
+                       "unmatched journals require review", group_id, matched, len(items_by_ref), len(rows))
+
+
+async def _discard_pushed_part(session: Session, receipt: Receipt, *, voucher: bool) -> None:
+    tx_id = receipt.firefly_voucher_transaction_id if voucher else receipt.firefly_transaction_id
+    if tx_id is None:
+        return
+    try:
+        await firefly_client.delete_transaction(tx_id)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 404:
+            raise
+    # Keep retired journal identities: cached copies must never become standalone purchases.
+    if voucher:
+        receipt.firefly_voucher_transaction_id = None
+    else:
+        receipt.firefly_transaction_id = None
+    session.add(receipt)
+    session.commit()
+
+
 @router.post("/{receipt_id}/push-to-firefly", response_model=ReceiptRead)
 async def push_receipt_to_firefly(
     receipt_id: int,
@@ -746,19 +798,11 @@ async def push_receipt_to_firefly(
     )
 
     if req.force and not partial_voucher_only:
-        for old_tx_id in (
-            receipt.firefly_transaction_id,
-            receipt.firefly_voucher_transaction_id,
-        ):
-            if old_tx_id is not None:
-                try:
-                    await firefly_client.delete_transaction(old_tx_id)
-                except httpx.HTTPError:
-                    pass
-        receipt.firefly_transaction_id = None
-        receipt.firefly_voucher_transaction_id = None
-        session.add(receipt)
-        session.commit()
+        try:
+            await _discard_pushed_part(session, receipt, voucher=False)
+            await _discard_pushed_part(session, receipt, voucher=True)
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Could not remove previous Firefly transaction: {exc}") from exc
 
     billable_items = [item for item in receipt.items if item.line_total > 0]
     split_units = _expand_billable_split_units(billable_items)
@@ -771,115 +815,74 @@ async def push_receipt_to_firefly(
     all_tags_by_id = {t.id: t for t in all_tags if t.id is not None}
     implications = get_implication_map(session)
 
-    if receipt.payment_mode == "single":
-        assert receipt.source_account_id is not None
+    async def push_part(splits: list[tuple[ReceiptItem, int, str]], source_id: int, *, voucher: bool) -> None:
+        payload = _build_firefly_tx_payload(
+            receipt, splits, source_id, account_name,
+            all_tags_by_id=all_tags_by_id,
+            implications=implications,
+        )
+        items_by_ref = {}
+        for outgoing, (item, _, _) in zip(payload["transactions"], splits, strict=True):
+            assert item.id is not None
+            ref = f"companion:{uuid4().hex}"
+            outgoing["external_id"] = ref
+            items_by_ref[ref] = item.id
+        response = await firefly_client.create_transaction(payload)
+        data = response.get("data")
+        group_id = parse_id(data.get("id")) if isinstance(data, dict) else None
+        if group_id is None:
+            raise HTTPException(502, "Firefly returned no valid transaction ID; check Firefly before retrying")
+        _record_pushed_journals(session, group_id, data.get("attributes"), items_by_ref)
+        if voucher:
+            receipt.firefly_voucher_transaction_id = group_id
+        else:
+            receipt.firefly_transaction_id = group_id
+        session.add(receipt)
+        session.commit()
+
+    if receipt.payment_mode == "single" or card_remainder_cents <= 0:
+        voucher = receipt.payment_mode == "split_vouchers"
+        source_id = receipt.voucher_account_id if voucher else receipt.source_account_id
+        assert source_id is not None
         splits = [
             (item, cents, f" ({note_ctx})" if note_ctx else "")
             for (item, _, note_ctx), cents in zip(split_units, allocated_cents)
         ]
-        payload = _build_firefly_tx_payload(
-            receipt,
-            splits,
-            receipt.source_account_id,
-            account_name,
-            all_tags_by_id=all_tags_by_id,
-            implications=implications,
-        )
         try:
-            resp = await firefly_client.create_transaction(payload)
+            await push_part(splits, source_id, voucher=voucher)
         except httpx.HTTPError as exc:
             raise HTTPException(
                 status_code=502,
                 detail=f"Failed to push transaction to Firefly III: {exc}",
             ) from exc
-        receipt.firefly_transaction_id = int(resp["data"]["id"])
-        session.add(receipt)
-        session.commit()
         return await _get_receipt_read_or_404(session, receipt.id)
 
-    # split_vouchers mode
     assert receipt.voucher_account_id is not None
-    if card_remainder_cents <= 0:
-        splits = [
-            (item, cents, f" ({note_ctx})" if note_ctx else "")
-            for (item, _, note_ctx), cents in zip(split_units, allocated_cents)
-        ]
-        payload = _build_firefly_tx_payload(
-            receipt,
-            splits,
-            receipt.voucher_account_id,
-            account_name,
-            all_tags_by_id=all_tags_by_id,
-            implications=implications,
-        )
-        try:
-            resp = await firefly_client.create_transaction(payload)
-        except httpx.HTTPError as exc:
-            raise HTTPException(
-                status_code=502,
-                detail=f"Failed to push voucher transaction to Firefly III: {exc}",
-            ) from exc
-        receipt.firefly_voucher_transaction_id = int(resp["data"]["id"])
-        session.add(receipt)
-        session.commit()
-        return await _get_receipt_read_or_404(session, receipt.id)
-
     assert receipt.source_account_id is not None
     voucher_splits, card_splits = _partition_split_units_for_vouchers(
         split_units, allocated_cents, voucher_cents
     )
 
-    created_voucher_in_this_call = False
     if not partial_voucher_only:
-        voucher_payload = _build_firefly_tx_payload(
-            receipt,
-            voucher_splits,
-            receipt.voucher_account_id,
-            account_name,
-            all_tags_by_id=all_tags_by_id,
-            implications=implications,
-        )
         try:
-            tx1 = await firefly_client.create_transaction(voucher_payload)
+            await push_part(voucher_splits, receipt.voucher_account_id, voucher=True)
         except httpx.HTTPError as exc:
             raise HTTPException(
                 status_code=502,
                 detail=f"Failed to push voucher transaction to Firefly III: {exc}",
             ) from exc
-        voucher_tx_id = int(tx1["data"]["id"])
-        receipt.firefly_voucher_transaction_id = voucher_tx_id
-        session.add(receipt)
-        session.commit()
-        created_voucher_in_this_call = True
-    else:
-        assert receipt.firefly_voucher_transaction_id is not None
-        voucher_tx_id = receipt.firefly_voucher_transaction_id
 
-    card_payload = _build_firefly_tx_payload(
-        receipt,
-        card_splits,
-        receipt.source_account_id,
-        account_name,
-        all_tags_by_id=all_tags_by_id,
-        implications=implications,
-    )
     try:
-        tx2 = await firefly_client.create_transaction(card_payload)
+        await push_part(card_splits, receipt.source_account_id, voucher=False)
     except httpx.HTTPError as exc:
-        if created_voucher_in_this_call:
+        if not partial_voucher_only:
             try:
-                await firefly_client.delete_transaction(voucher_tx_id)
-                receipt.firefly_voucher_transaction_id = None
-                session.add(receipt)
-                session.commit()
-            except httpx.HTTPError:
-                pass
+                await _discard_pushed_part(session, receipt, voucher=True)
+            except httpx.HTTPError as rollback_error:
+                raise HTTPException(502, f"Card push failed ({exc}); could not roll back voucher: {rollback_error}") from rollback_error
         raise HTTPException(
             status_code=502,
             detail=f"Failed to push card remainder transaction to Firefly III: {exc}",
         ) from exc
 
-    receipt.firefly_transaction_id = int(tx2["data"]["id"])
-    session.add(receipt)
-    session.commit()
     return await _get_receipt_read_or_404(session, receipt.id)

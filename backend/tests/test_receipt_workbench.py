@@ -26,10 +26,18 @@ from app.main import app, run_db_migrations
 from app.models.company import Company, CompanyAccountLink
 from app.models.price import PriceRecord
 from app.models.product import Brand, Product
-from app.models.receipt import Receipt, ReceiptItem
+from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal
 from app.services.pricing import compute_deal_analysis, normalize_unit_price
 
 pillow_heif.register_heif_opener()
+
+
+def echoed_group(group_id, payload):
+    rows = [
+        {"transaction_journal_id": str(group_id * 10 + i), "external_id": split.get("external_id")}
+        for i, split in enumerate(payload["transactions"], start=1)
+    ]
+    return {"data": {"id": str(group_id), "attributes": {"transactions": rows[::-1]}}}
 
 
 class PricingAndSplitMathTests(unittest.TestCase):
@@ -435,6 +443,57 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
         self.assertEqual(stream_res.status_code, 200)
         self.assertEqual(stream_res.headers["content-type"], "image/jpeg")
 
+    def journal_links(self, group_id):
+        with Session(self.engine) as session:
+            return dict(session.exec(
+                select(ReceiptItemJournal.transaction_journal_id, ReceiptItemJournal.receipt_item_id)
+                .where(ReceiptItemJournal.firefly_transaction_id == group_id)
+            ).all())
+
+    def test_push_matches_reordered_identical_splits_and_leaves_unproven_journals_for_review(self):
+        line = {"product_id": self.pasta_id, "paid_price": 5}
+        receipt = self.client.post("/api/v1/receipts/", json={
+            "firefly_account_id": self.active_account_id, "source_account_id": 1,
+            "items": [{**line, "quantity": 2}, line],
+        }).json()
+        multi, single = [item["id"] for item in receipt["items"]]
+        push_url = f"/api/v1/receipts/{receipt['id']}/push-to-firefly"
+
+        def malformed_echo(payload):
+            result = echoed_group(802, payload)
+            third, second, first = result["data"]["attributes"]["transactions"]
+            third.pop("external_id")
+            second["transaction_journal_id"] = first["transaction_journal_id"]
+            return result
+
+        with (
+            patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", return_value=[{"id": "1"}]),
+            patch("app.api.v1.receipts.firefly_client.create_transaction", side_effect=lambda p: echoed_group(801, p)),
+        ):
+            res = self.client.post(push_url)
+            self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(self.journal_links(801), {8011: multi, 8012: multi, 8013: single})
+
+        with (
+            patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", return_value=[{"id": "1"}]),
+            patch("app.api.v1.receipts.firefly_client.delete_transaction", side_effect=httpx.ConnectError("timeout")),
+            patch("app.api.v1.receipts.firefly_client.create_transaction") as create_again,
+        ):
+            res = self.client.post(push_url, json={"force": True})
+        self.assertEqual(res.status_code, 502)
+        create_again.assert_not_awaited()
+        self.assertEqual(self.client.get(f"/api/v1/receipts/{receipt['id']}").json()["firefly_transaction_id"], 801)
+
+        with (
+            patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", return_value=[{"id": "1"}]),
+            patch("app.api.v1.receipts.firefly_client.delete_transaction", return_value=None),
+            patch("app.api.v1.receipts.firefly_client.create_transaction", side_effect=malformed_echo),
+        ):
+            res = self.client.post(push_url, json={"force": True})
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["firefly_transaction_id"], 802)
+        self.assertEqual(self.journal_links(802), {})
+
     def test_push_to_firefly_guards_rollback_and_partial_recovery(self):
         # 1. Inactive account blocked on creation
         inactive_res = self.client.post(
@@ -467,20 +526,21 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
             },
         )
         receipt_id = split_res.json()["id"]
+        pasta, bags, _ = [item["id"] for item in split_res.json()["items"]]
 
         asset_accounts_mock = AsyncMock(return_value=[{"id": "1"}, {"id": "2"}])
+
+        def voucher_only(group_id, payload):
+            if payload["transactions"][0]["source_id"] == "2":
+                return echoed_group(group_id, payload)
+            raise httpx.ConnectError("Firefly timeout on Tx2")
 
         # Scenario A: Tx1 succeeds, Tx2 fails, rollback succeeds
         with (
             patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", asset_accounts_mock),
             patch(
                 "app.api.v1.receipts.firefly_client.create_transaction",
-                AsyncMock(
-                    side_effect=[
-                        {"data": {"id": "901"}},
-                        httpx.ConnectError("Firefly timeout on Tx2"),
-                    ]
-                ),
+                side_effect=lambda p: voucher_only(901, p),
             ),
             patch(
                 "app.api.v1.receipts.firefly_client.delete_transaction",
@@ -500,12 +560,7 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
             patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", asset_accounts_mock),
             patch(
                 "app.api.v1.receipts.firefly_client.create_transaction",
-                AsyncMock(
-                    side_effect=[
-                        {"data": {"id": "902"}},
-                        httpx.ConnectError("Firefly timeout on Tx2"),
-                    ]
-                ),
+                side_effect=lambda p: voucher_only(902, p),
             ),
             patch(
                 "app.api.v1.receipts.firefly_client.delete_transaction",
@@ -514,13 +569,14 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
         ):
             partial_fail = self.client.post(f"/api/v1/receipts/{receipt_id}/push-to-firefly")
             self.assertEqual(partial_fail.status_code, 502)
+        self.assertEqual(self.journal_links(902), {9021: pasta, 9022: bags})
 
         # Without force -> 409 Conflict
         conflict = self.client.post(f"/api/v1/receipts/{receipt_id}/push-to-firefly")
         self.assertEqual(conflict.status_code, 409)
 
         # Resume with force=True -> only Tx2 (1 split) created, group_title omitted
-        create_mock = AsyncMock(return_value={"data": {"id": "903"}})
+        create_mock = AsyncMock(side_effect=lambda p: echoed_group(903, p))
         with (
             patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", asset_accounts_mock),
             patch("app.api.v1.receipts.firefly_client.create_transaction", create_mock),
@@ -540,6 +596,8 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
         rec_final = recovered.json()
         self.assertEqual(rec_final["firefly_voucher_transaction_id"], 902)
         self.assertEqual(rec_final["firefly_transaction_id"], 903)
+        self.assertEqual(self.journal_links(902), {9021: pasta, 9022: bags})
+        self.assertEqual(self.journal_links(903), {9031: bags})
 
     def test_receipt_purchase_time_custom_and_fallback(self):
         # 1. Explicit purchase_time is saved and sent to Firefly
@@ -617,7 +675,7 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
         asset_mock = AsyncMock(
             return_value=[{"id": "2", "attributes": {"name": "Edenred", "current_balance": "15.48"}}]
         )
-        create_mock = AsyncMock(return_value={"data": {"id": "2001"}})
+        create_mock = AsyncMock(side_effect=lambda p: echoed_group(2001, p))
         with (
             patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", asset_mock),
             patch("app.api.v1.receipts.firefly_client.create_transaction", create_mock),
@@ -631,6 +689,7 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
             tx = create_mock.await_args.args[0]["transactions"][0]
             self.assertEqual(tx["amount"], "10.32")
             self.assertEqual(tx["source_id"], "2")
+            self.assertEqual(self.journal_links(2001), {20011: body["items"][0]["id"]})
 
     def test_meal_voucher_over_total_and_insufficient_balance_rejected(self):
         self.client.put(
