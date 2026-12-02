@@ -68,7 +68,15 @@ class ReceiptItemJournal(SQLModel, table=True):
         )
     )
     firefly_transaction_id: int = Field(index=True)
+    expected_line_journals: int | None = Field(default=None)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class RetiredReceiptPush(SQLModel, table=True):
+    __tablename__ = "retired_receipt_push"
+
+    firefly_transaction_id: int = Field(sa_column=sa.Column(sa.Integer(), primary_key=True, autoincrement=False))
+    receipt_id: int = Field(foreign_key="receipt.id")
 
 
 class ReceiptAttachmentBase(SQLModel):

@@ -70,6 +70,32 @@ def _insert_legacy_receipt_with_identical_lines(conn) -> None:
 
 
 class CanonicalSchemaMigrationTests(unittest.TestCase):
+    def test_retired_push_migration_leaves_existing_receipts_alone(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            url = f"sqlite:///{Path(tmpdir) / 'retired.db'}"
+            cfg = _alembic_config(url)
+            command.upgrade(cfg, "0016_receipt_line_identity")
+            engine = create_engine(url)
+            try:
+                with engine.begin() as conn:
+                    _insert_legacy_receipt_with_identical_lines(conn)
+                    conn.execute(text("INSERT INTO receipt_item_journal "
+                                      "(transaction_journal_id, receipt_item_id, firefly_transaction_id, created_at) "
+                                      "VALUES (101, 1, 10, CURRENT_TIMESTAMP)"))
+                    before = conn.execute(text(RECEIPT_SNAPSHOT_SQL)).all()
+                command.upgrade(cfg, "head")
+                with engine.begin() as conn:
+                    self.assertEqual(conn.execute(text("SELECT COUNT(*) FROM retired_receipt_push")).scalar_one(), 0)
+                    self.assertIsNone(conn.execute(text("SELECT expected_line_journals FROM receipt_item_journal")).scalar_one())
+                    conn.execute(text("INSERT INTO retired_receipt_push (firefly_transaction_id, receipt_id) VALUES (9, 1)"))
+                command.downgrade(cfg, "0016_receipt_line_identity")
+                self.assertNotIn("retired_receipt_push", inspect(engine).get_table_names())
+                with engine.connect() as conn:
+                    self.assertEqual(conn.execute(text(RECEIPT_SNAPSHOT_SQL)).all(), before)
+                    self.assertEqual(conn.execute(text("SELECT transaction_journal_id FROM receipt_item_journal")).scalar_one(), 101)
+            finally:
+                engine.dispose()
+
     def test_upgrade_0008_to_0009_backfills_product_packaging_and_creates_sync_tables(self):
         backend_dir = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmpdir:

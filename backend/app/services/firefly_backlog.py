@@ -35,6 +35,7 @@ from app.services.firefly import firefly_client
 from app.services.refund_eligibility import (
     is_excluded_purchase_split,
     is_visible_purchase_price,
+    receipt_refund_review_count,
     refund_merge_groups,
 )
 
@@ -595,7 +596,7 @@ def query_backlog(
         linked_count=len(linked_splits),
         ignored_count=len(ignored_splits),
         needs_attention_count=count_needs_attention(session),
-        refund_review_count=sum(
+        refund_review_count=receipt_refund_review_count(session) + sum(
             1 for g in refund_merge_groups(session) if g["status"] == "needs_review"
         ),
         category_counts=category_counts,

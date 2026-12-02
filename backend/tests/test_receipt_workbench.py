@@ -23,7 +23,9 @@ from app.api.v1.receipts import (
 from app.core.config import settings
 from app.core.database import get_session
 from app.main import app, run_db_migrations
+from app.models.account_metadata import RefundAccountMapping
 from app.models.company import Company, CompanyAccountLink
+from app.models.firefly_cache import FireflySyncedSplit
 from app.models.price import PriceRecord
 from app.models.product import Brand, Product
 from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal
@@ -493,6 +495,43 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200, res.text)
         self.assertEqual(res.json()["firefly_transaction_id"], 802)
         self.assertEqual(self.journal_links(802), {})
+        with Session(self.engine) as session:
+            session.add(RefundAccountMapping(liability_account_id=510, store_account_id=self.active_account_id))
+            session.add(FireflySyncedSplit(
+                firefly_transaction_id=802, transaction_journal_id=8021, tx_date=date(2026, 12, 1),
+                amount_cents=500, description="Pasta", normalized_description="pasta", firefly_expense_account_id=510,
+            ))
+            session.commit()
+        backlog = self.client.get("/api/v1/firefly-sync/backlog").json()
+        self.assertEqual(backlog["refund_review_count"], 1)
+
+    def test_missing_card_echo_cannot_confirm_a_voucher_card_line_return(self):
+        receipt = self.client.post("/api/v1/receipts/", json={
+            "firefly_account_id": self.active_account_id, "source_account_id": 1,
+            "payment_mode": "split_vouchers", "voucher_account_id": 2, "voucher_count": 1,
+            "voucher_unit_value": 5, "items": [{"product_id": self.pasta_id, "paid_price": 10}],
+        }).json()
+
+        def partial_echo(payload):
+            if payload["transactions"][0]["source_id"] == "2":
+                return echoed_group(501, payload)
+            return {"data": {"id": "502"}}
+
+        with (
+            patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", return_value=[{"id": "1"}, {"id": "2"}]),
+            patch("app.api.v1.receipts.firefly_client.create_transaction", side_effect=partial_echo),
+        ):
+            res = self.client.post(f"/api/v1/receipts/{receipt['id']}/push-to-firefly")
+        self.assertEqual(res.status_code, 200, res.text)
+        with Session(self.engine) as session:
+            session.add(RefundAccountMapping(liability_account_id=510, store_account_id=self.active_account_id))
+            session.add(FireflySyncedSplit(
+                firefly_transaction_id=501, transaction_journal_id=5011, tx_date=date(2026, 12, 1),
+                amount_cents=500, description="Pasta", normalized_description="pasta", firefly_expense_account_id=510,
+            ))
+            session.commit()
+        self.assertEqual(self.client.get("/api/v1/firefly-sync/backlog").json()["refund_review_count"], 1)
+        self.assertEqual(self.client.get(f"/api/v1/prices/history/{self.pasta_id}").json()["records"], [])
 
     def test_push_to_firefly_guards_rollback_and_partial_recovery(self):
         # 1. Inactive account blocked on creation

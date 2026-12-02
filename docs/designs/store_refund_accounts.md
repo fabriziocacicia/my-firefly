@@ -81,7 +81,8 @@ and dropped from the job's split total, and it is re-checked again before the
 local cache and price history are updated, so a return confirmed mid-job is
 never linked or priced. Other targets in the job continue normally.
 `BacklogResponse.refund_review_count` counts merged purchases in `needs_review`,
-separately from the ordinary purchase queue. Removing the mapping restores
+partly redirected receipt lines and redirected receipt journals without a proven
+line link, separately from the ordinary purchase queue. Removing the mapping restores
 every row to its previous tab and state.
 
 **3. Reconcile at purchase level, never at whole-receipt level.**
@@ -90,6 +91,22 @@ every row to its previous tab and state.
   a companion receipt, apply the decision to the corresponding receipt line
   **and** its price observation; do not subtract a second time via the cache.
   Leave standalone manual prices and unrelated receipt lines untouched.
+- During the existing user-initiated receipt push, send a different opaque
+  `external_id` on each split. Firefly III 6.7.9 [accepts that field](https://github.com/firefly-iii/firefly-iii/blob/v6.7.9/app/Api/V1/Requests/Models/Transaction/StoreRequest.php)
+  and [returns it alongside the journal ID](https://github.com/firefly-iii/firefly-iii/blob/v6.7.9/app/Transformers/TransactionGroupTransformer.php).
+  Save unambiguous echoes with the payment leg that succeeded, even when the
+  response order differs or two lines are identical. A partial push can retry
+  the card without replacing the voucher's journals. Missing or conflicting
+  echoes keep the group ID for review; they never justify matching by position.
+  A redirected journal suspends its line and its price, not its siblings.
+  Save the expected split count across both payment legs with the journal
+  evidence: if a split was not echoed, has not been synced, or still has a
+  different destination, the line remains one review case, not a confirmed return.
+- A forced replacement or successful voucher rollback retires the old group.
+  Migration `0017_retired_receipt_push` adds the local record of those IDs
+  and the nullable expected split count, with no historical backfill. Even an
+  old group without line links cannot reappear as an independent purchase or
+  block full sync and account-history retries. A failed deletion does not retire it.
 - A merged voucher/card purchase is one item. The user redirects **both**
   members on return. Once both moves are observed, neither the combined price
   nor either member counts. If only one member has arrived, mark the group
@@ -152,7 +169,8 @@ the entire read succeeds. This also discovers moves *away* from a mapped account
 
 The full sync seeds the cursor with its **start** time. It combines withdrawals
 and complete mapped account histories and re-reads known journals missing from
-those lists by group ID. A missing group or journal fails the read; it is not
+those lists by group ID, except for receipt groups the companion has already
+confirmed deleted. Otherwise a missing group or journal fails the read; it is not
 interpreted as a deletion. With a mapping and an older, pre-cursor cache, a full
 sync is required once. Ordinary incrementals keep their purchase-date window
 and cooldown. The additional search uses the earliest possible Firefly calendar

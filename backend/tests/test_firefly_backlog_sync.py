@@ -17,7 +17,7 @@ from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncJob, FireflySyncState, FireflySyncedSplit
 from app.models.price import PriceRecord, SplitMergeGroup
 from app.models.product import ItemFireflyAlias, Product
-from app.models.receipt import Receipt, ReceiptItem
+from app.models.receipt import Receipt, ReceiptItem, RetiredReceiptPush
 from app.models.tag import ProductTagLink, Tag, TagImplication
 from app.services.firefly import FireflyClient
 
@@ -87,6 +87,7 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         )
         self.enterContext(patch("app.api.v1.firefly_sync.firefly_client", remote))
         self.addCleanup(self.client.portal.call, remote.aclose)
+        return remote
 
     @staticmethod
     def group(group_id, *rows):
@@ -212,6 +213,33 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             rows = {r.transaction_journal_id: r for r in session.exec(select(FireflySyncedSplit))}
             self.assertEqual(set(rows), {551, 561, 562})
             self.assertEqual(rows[551].firefly_expense_account_id, 3)
+
+    def test_history_and_full_sync_do_not_refetch_a_confirmed_deleted_receipt_group(self):
+        with Session(self.engine) as session:
+            receipt = Receipt(firefly_account_id=20, firefly_transaction_id=56)
+            session.add(receipt)
+            session.flush()
+            session.add(RetiredReceiptPush(receipt_id=receipt.id, firefly_transaction_id=55))
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            session.add(FireflySyncedSplit(transaction_journal_id=551, firefly_transaction_id=55,
+                        tx_date=date(2026, 1, 21), amount_cents=500, description="Old", normalized_description="old",
+                        firefly_expense_account_id=90))
+            session.commit()
+
+        def handler(req):
+            if req.url.path == "/api/v1/transactions/55":
+                return httpx.Response(404)
+            self.assertIn(req.url.path, ["/api/v1/transactions", "/api/v1/accounts/90/transactions"])
+            return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
+
+        remote = self.use_firefly_transport(handler)
+        with patch("app.services.refund_accounts.firefly_client", remote):
+            for url in ("/api/v1/accounts/refund-mappings/90/history", "/api/v1/firefly-sync/transactions?mode=full"):
+                with self.subTest(url=url):
+                    result = self.client.post(url)
+                    self.assertEqual(result.status_code, 200, result.text)
+        with Session(self.engine) as session:
+            self.assertEqual(session.exec(select(FireflySyncedSplit.transaction_journal_id)).one(), 551)
 
     @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
     def test_returned_journals_are_reversibly_excluded_from_history_and_spend(self, resolve_names):

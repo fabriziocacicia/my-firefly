@@ -5,10 +5,11 @@ from datetime import date, datetime, timedelta, timezone
 
 import httpx
 from sqlalchemy.exc import SQLAlchemyError
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncedSplit
+from app.models.receipt import RetiredReceiptPush
 from app.services.firefly import FireflyClient, firefly_client
 from app.services.firefly_backlog import fetch_splits_by_journal_ids
 from app.services.firefly_transaction_utils import (
@@ -21,6 +22,13 @@ from app.services.firefly_transaction_utils import (
 )
 
 firefly_account_sync_lock = asyncio.Lock()
+
+
+def _cached_journals_to_refresh():
+    group_id = col(FireflySyncedSplit.firefly_transaction_id)
+    return select(FireflySyncedSplit.transaction_journal_id, group_id).where(
+        group_id.not_in(select(RetiredReceiptPush.firefly_transaction_id))
+    )
 
 
 async def _refresh_missing_groups(
@@ -53,8 +61,7 @@ async def read_sync_journals(
             groups = await client.get_all_complete_transactions_for_account(account_id)
             incoming.update(index_journals(groups, require_direction=True))
 
-        cached_ids = select(FireflySyncedSplit.transaction_journal_id, FireflySyncedSplit.firefly_transaction_id)
-        await _refresh_missing_groups(client, incoming, session.exec(cached_ids), liability_ids)
+        await _refresh_missing_groups(client, incoming, session.exec(_cached_journals_to_refresh()), liability_ids)
     elif liability_ids and cursor is not None:
         # Firefly's calendar need not match the host. UTC-12 gives the earliest
         # possible local date; overlap one more day even across midnight or DST.
@@ -86,9 +93,7 @@ async def backfill_refund_account_history(
     )
     incoming = index_journals(transactions, require_direction=True)
     account_id = mapping.liability_account_id
-    cached_ids = select(
-        FireflySyncedSplit.transaction_journal_id, FireflySyncedSplit.firefly_transaction_id
-    ).where(
+    cached_ids = _cached_journals_to_refresh().where(
         (FireflySyncedSplit.firefly_source_account_id == account_id)
         | (FireflySyncedSplit.firefly_expense_account_id == account_id)
     )
