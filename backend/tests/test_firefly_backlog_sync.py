@@ -9,7 +9,7 @@ import httpx
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
-from sqlmodel import SQLModel, Session, select
+from sqlmodel import SQLModel, Session, col, select
 
 from app.core.database import configure_sqlite_pragmas, get_session
 from app.main import app
@@ -409,6 +409,85 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         assert_purchases([], None, None, None)
         self.assertEqual(self.client.delete("/api/v1/accounts/refund-mappings/90").status_code, 204)
         assert_purchases([8, 5], 5, 6.5, 5)
+
+    @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
+    def test_imported_line_returned_in_january_and_reimbursed_in_february(self, resolve_names):
+        resolve_names.return_value = {20: "Store"}
+        with Session(self.engine) as session:
+            for jid, euros, kind, source, destination, day in [
+                (551, 30, "withdrawal", 1, 20, date(2026, 1, 21)),
+                (552, 10, "withdrawal", 1, 90, date(2026, 1, 21)),
+                (561, 10, "deposit", 90, 1, date(2026, 2, 10)),
+            ]:
+                session.add(FireflySyncedSplit(
+                    transaction_journal_id=jid, firefly_transaction_id=jid // 10, tx_type=kind, tx_date=day,
+                    amount_cents=euros * 100, description="Item", normalized_description="item",
+                    firefly_source_account_id=source, firefly_expense_account_id=destination,
+                    linked_product_id=self.product_id if kind == "withdrawal" else None,
+                ))
+                if kind == "withdrawal":
+                    session.add(PriceRecord(
+                        product_id=self.product_id, firefly_account_id=20, recorded_date=day,
+                        transaction_journal_id=jid, firefly_transaction_id=55, source_type="firefly_sync",
+                        paid_price=euros, regular_price=euros, normalized_unit_price=euros,
+                    ))
+            session.commit()
+
+        def month(number):
+            stats = self.client.get("/api/v1/analytics/tags", params={
+                "start_date": f"2026-{number}-01", "end_date": f"2026-{number}-28"}).json()
+            return stats["total_spend"], stats["total_purchases"]
+
+        def prices():
+            history = self.client.get(f"/api/v1/prices/history/{self.product_id}").json()["records"]
+            return sorted(r["paid_price"] for r in history)
+
+        self.assertEqual((month("01"), month("02"), prices()), ((40, 2), (0, 0), [10, 30]))
+        with Session(self.engine) as session:
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            session.commit()
+        self.assertEqual((month("01"), month("02"), prices()), ((30, 1), (0, 0), [30]))
+        self.assertEqual(self.client.delete("/api/v1/accounts/refund-mappings/90").status_code, 204)
+        self.assertEqual((month("01"), month("02"), prices()), ((40, 2), (0, 0), [10, 30]))
+
+    @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
+    def test_only_the_confirmed_liability_id_excludes_purchases_whatever_its_name(self, resolve_names):
+        resolve_names.return_value = {20: "Store"}
+        day = date(2026, 1, 21)
+        with Session(self.engine) as session:
+            for jid, euros, destination, name in [
+                (551, 8, 20, "Store"), (552, 5, 90, "Refunds Store"), (553, 6, 91, "Refunds Store"),
+            ]:
+                session.add(FireflySyncedSplit(
+                    transaction_journal_id=jid, firefly_transaction_id=55, tx_date=day, amount_cents=euros * 100,
+                    description="Item", normalized_description="item", firefly_source_account_id=1,
+                    firefly_expense_account_id=destination, firefly_expense_account_name=name,
+                    linked_product_id=self.product_id,
+                ))
+                session.add(PriceRecord(
+                    product_id=self.product_id, firefly_account_id=20, recorded_date=day,
+                    transaction_journal_id=jid, firefly_transaction_id=55, source_type="firefly_sync",
+                    paid_price=euros, regular_price=euros, normalized_unit_price=euros,
+                ))
+            session.commit()
+
+        def kept():
+            stats = self.client.get("/api/v1/analytics/tags").json()
+            history = self.client.get(f"/api/v1/prices/history/{self.product_id}").json()["records"]
+            return stats["total_spend"], stats["total_purchases"], sorted(r["paid_price"] for r in history)
+
+        self.assertEqual(kept(), (19, 3, [5, 6, 8]))
+        with Session(self.engine) as session:
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            session.commit()
+        self.assertEqual(kept(), (14, 2, [6, 8]))
+        with Session(self.engine) as session:
+            for row in session.exec(select(FireflySyncedSplit).where(col(FireflySyncedSplit.transaction_journal_id).in_([552, 553]))):
+                row.firefly_expense_account_name = "Renamed"
+            session.commit()
+        self.assertEqual(kept(), (14, 2, [6, 8]))
+        self.assertEqual(self.client.delete("/api/v1/accounts/refund-mappings/90").status_code, 204)
+        self.assertEqual(kept(), (19, 3, [5, 6, 8]))
 
     def test_full_and_incremental_sync_with_cooldown_and_backlog_counts(self):
         mock_txs = [

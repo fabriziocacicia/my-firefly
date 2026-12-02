@@ -301,6 +301,16 @@ class AccountClassificationApiTests(unittest.TestCase):
         with Session(self.engine) as session:
             self.assertIsNone(session.get(RefundAccountMapping, 501))
 
+        with patch("app.api.v1.accounts.firefly_client.get_account_by_id", new=AsyncMock(side_effect=get_account)), patch(
+            "app.services.refund_accounts.firefly_client.get_all_complete_transactions_for_account",
+            new=AsyncMock(return_value=[]),
+        ):
+            freed_store = self.client.post(
+                "/api/v1/accounts/refund-mappings",
+                json={"liability_account_id": 503, "store_account_id": 99},
+            )
+        self.assertEqual(freed_store.status_code, 201, freed_store.text)
+
     def test_refund_mapping_remains_confirmed_and_retryable_after_history_failure(self):
         async def get_account(account_id, expected_type=None):
             return {
