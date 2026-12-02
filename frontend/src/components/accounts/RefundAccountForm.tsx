@@ -26,7 +26,7 @@ export function RefundAccountForm({ liabilities, stores, editingId, onCancel, on
       <div className="grid gap-4 sm:grid-cols-2">
         {editingId === undefined && (
           <AccountCombobox label="Liability account" accounts={liabilities} value={liabilityId} onChange={setLiabilityId}
-            icon={RotateCcw} emptyMessage="No unassociated liability accounts"
+            icon={RotateCcw} emptyMessage='No unassociated liability accounts named "Refund…"'
             noMatchMessage="No available liability accounts match this search." />
         )}
         <AccountCombobox label="Store expense account" accounts={stores} value={storeId} onChange={setStoreId}

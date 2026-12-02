@@ -41,7 +41,12 @@ is already associated cannot enter a second association: the attempt, including
 a change towards a store that has another refund account, is rejected and leaves
 the existing pairs intact. Selectors therefore offer only liabilities and stores
 that are not yet associated; an existing pair is changed or removed from its own
-entry, and once removed, both accounts become selectable again. Changes apply
+entry, and once removed, both accounts become selectable again. As a listing
+convenience chosen by the user on 2026-12-02, the liability selector offers only
+liabilities whose name starts with `Refund` (case-insensitive, leading spaces
+ignored), so personal debts such as `IOU …` stay out of the list. The name only
+narrows the list: the association still requires explicit confirmation, and an
+existing pair keeps its label whatever the liability is called. Changes apply
 to the available history, not just future purchases. Removing an association
 restores ordinary treatment under existing rules; it does not un-ignore a
 manually ignored split or undo a voucher merge.

@@ -9,8 +9,8 @@ const stores = [
   { id: 13, name: 'Corner shop', active: true },
 ];
 const liabilities = [
-  { id: 51, name: 'Returns', active: true },
-  { id: 52, name: 'Returns', active: true },
+  { id: 51, name: 'Refunds Market', active: true },
+  { id: 52, name: 'Refunds Market', active: true },
 ];
 const pair = (liability: number, store: number): RefundAccountMapping => ({
   liability_account_id: liability, store_account_id: store, history_status: 'completed', history_error: null,
@@ -55,25 +55,25 @@ describe('refund account associations', () => {
     render(<RefundAccountsTab stores={stores} />);
     await screen.findByRole('combobox', { name: 'Liability account' });
     open('Liability account');
-    expect(option('Returns (#51)')).toBeTruthy();
-    expect(option('Returns (#52)')).toBeTruthy();
+    expect(option('Refunds Market (#51)')).toBeTruthy();
+    expect(option('Refunds Market (#52)')).toBeTruthy();
     open('Store expense account');
     expect(option('Market (#11)')).toBeTruthy();
     expect(option('Market (#12)')).toBeTruthy();
     expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.queryByRole('switch')).toBeNull();
     expect(screen.queryByRole('searchbox')).toBeNull();
-    choose('Liability account', 'Returns (#52)');
+    choose('Liability account', 'Refunds Market (#52)');
     choose('Store expense account', 'Market (#12)');
-    expect(field('Liability account').value).toBe('Returns (#52)');
+    expect(field('Liability account').value).toBe('Refunds Market (#52)');
     expect(field('Store expense account').value).toBe('Market (#12)');
     expect(writes).toEqual([]);
     click('Confirm association');
     await screen.findByText('History complete');
     expect(writes).toEqual([['POST', mappingsPath, { liability_account_id: 52, store_account_id: 12 }]]);
     open('Liability account');
-    expect(option('Returns (#51)')).toBeTruthy();
-    expect(option('Returns (#52)')).toBeNull();
+    expect(option('Refunds Market (#51)')).toBeTruthy();
+    expect(option('Refunds Market (#52)')).toBeNull();
     open('Store expense account');
     expect(option('Market (#11)')).toBeTruthy();
     expect(option('Market (#12)')).toBeNull();
@@ -81,26 +81,26 @@ describe('refund account associations', () => {
 
   it('searches each account field by name or Firefly ID without changing the choice until one is picked', async () => {
     const writes = serve([], (path, method, body) => {
-      if (path.endsWith('liability-accounts')) return json([...liabilities, { id: 61, name: 'Esselunga resi', active: true }]);
+      if (path.endsWith('liability-accounts')) return json([...liabilities, { id: 61, name: 'Refund Esselunga', active: true }]);
       if (method === 'POST') return json(pair(body.liability_account_id, body.store_account_id), 201);
     });
     render(<RefundAccountsTab stores={stores} />);
     await screen.findByRole('combobox', { name: 'Liability account' });
     type('Liability account', 'ESSE');
-    expect(option('Esselunga resi (#61)')).toBeTruthy();
-    expect(option('Returns (#51)')).toBeNull();
+    expect(option('Refund Esselunga (#61)')).toBeTruthy();
+    expect(option('Refunds Market (#51)')).toBeNull();
     type('Liability account', '52');
-    expect(option('Returns (#52)')).toBeTruthy();
-    expect(option('Returns (#51)')).toBeNull();
-    expect(option('Esselunga resi (#61)')).toBeNull();
+    expect(option('Refunds Market (#52)')).toBeTruthy();
+    expect(option('Refunds Market (#51)')).toBeNull();
+    expect(option('Refund Esselunga (#61)')).toBeNull();
     type('Liability account', 'missing');
     expect(screen.getByText('No available liability accounts match this search.')).toBeTruthy();
-    type('Liability account', 'resi');
-    fireEvent.mouseDown(screen.getByRole('option', { name: 'Esselunga resi (#61)' }));
-    type('Liability account', 'Ret');
+    type('Liability account', 'lunga');
+    fireEvent.mouseDown(screen.getByRole('option', { name: 'Refund Esselunga (#61)' }));
+    type('Liability account', 'Mar');
     fireEvent.keyDown(field('Liability account'), { key: 'Escape' });
-    expect(field('Liability account').value).toBe('Esselunga resi (#61)');
-    expect(option('Returns (#51)')).toBeNull();
+    expect(field('Liability account').value).toBe('Refund Esselunga (#61)');
+    expect(option('Refunds Market (#51)')).toBeNull();
     type('Store expense account', 'corner');
     fireEvent.keyDown(field('Store expense account'), { key: 'ArrowDown' });
     fireEvent.keyDown(field('Store expense account'), { key: 'Enter' });
@@ -109,6 +109,25 @@ describe('refund account associations', () => {
     click('Confirm association');
     await screen.findByText('History complete');
     expect(writes).toEqual([['POST', mappingsPath, { liability_account_id: 61, store_account_id: 13 }]]);
+  });
+
+  it('offers only liabilities whose name starts with "Refund", in any case, but still names an existing pair', async () => {
+    serve([pair(70, 13)], path => path.endsWith('liability-accounts') ? json([
+      ...liabilities,
+      { id: 60, name: '  refund Corner', active: true },
+      { id: 61, name: 'IOU Mamma', active: true },
+      { id: 62, name: 'Car loan refund', active: true },
+      { id: 70, name: 'Old returns', active: true },
+    ]) : undefined);
+    render(<RefundAccountsTab stores={stores} />);
+    await screen.findByRole('combobox', { name: 'Liability account' });
+    open('Liability account');
+    expect(screen.getAllByRole('option').map(o => o.getAttribute('aria-label')))
+      .toEqual(['Refunds Market (#51)', 'Refunds Market (#52)', '  refund Corner (#60)']);
+    type('Liability account', 'IOU');
+    expect(screen.getByText('No available liability accounts match this search.')).toBeTruthy();
+    expect(screen.getByText(/Only liabilities whose name starts with "Refund"/)).toBeTruthy();
+    expect(screen.getByRole('article', { name: 'Old returns (#70)' })).toBeTruthy();
   });
 
   it('offers only free stores for correction; confirms or cancels removal from its own entry', async () => {
@@ -122,7 +141,7 @@ describe('refund account associations', () => {
     type('Store expense account', 'market');
     expect(screen.getByText('No available stores match this search.')).toBeTruthy();
     expect(screen.queryByText(/create the expense account/i)).toBeNull();
-    const row = () => within(screen.getByRole('article', { name: 'Returns (#51)' }));
+    const row = () => within(screen.getByRole('article', { name: 'Refunds Market (#51)' }));
     fireEvent.click(row().getByRole('button', { name: 'Change store' }));
     open('Store expense account');
     expect(option('Market (#11)')).toBeNull();
@@ -141,8 +160,8 @@ describe('refund account associations', () => {
     click('Confirm removal');
     await screen.findByText('Association removed.');
     open('Liability account');
-    expect(option('Returns (#51)')).toBeTruthy();
-    expect(option('Returns (#52)')).toBeNull();
+    expect(option('Refunds Market (#51)')).toBeTruthy();
+    expect(option('Refunds Market (#52)')).toBeNull();
     open('Store expense account');
     expect(option('Corner shop (#13)')).toBeTruthy();
     expect(option('Market (#12)')).toBeNull();
@@ -174,10 +193,10 @@ describe('refund account associations', () => {
     });
     render(<RefundAccountsTab stores={stores} />);
     await screen.findByRole('combobox', { name: 'Liability account' });
-    choose('Liability account', 'Returns (#51)');
+    choose('Liability account', 'Refunds Market (#51)');
     choose('Store expense account', 'Market (#11)');
     click('Confirm association');
-    const row = within(await screen.findByRole('article', { name: 'Returns (#51)' }));
+    const row = within(await screen.findByRole('article', { name: 'Refunds Market (#51)' }));
     expect(row.getByText('History incomplete')).toBeTruthy();
     expect(row.getByText('Missing page')).toBeTruthy();
     open('Store expense account');
@@ -198,7 +217,7 @@ describe('refund account associations', () => {
     choose('Store expense account', 'Corner shop (#13)');
     click('Confirm change');
     expect((await screen.findByRole('alert')).textContent).toContain('Store already has a refund account');
-    const row = within(screen.getByRole('article', { name: 'Returns (#51)' }));
+    const row = within(screen.getByRole('article', { name: 'Refunds Market (#51)' }));
     expect(row.getByText('Market (#11)')).toBeTruthy();
     open('Store expense account');
     expect(option('Market (#11)')).toBeNull();

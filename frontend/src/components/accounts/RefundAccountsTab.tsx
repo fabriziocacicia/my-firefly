@@ -73,7 +73,8 @@ export function RefundAccountsTab({ stores }: { stores: FireflyExpenseAccount[] 
   );
   const occupiedLiabilities = new Set(data.mappings.map(m => m.liability_account_id));
   const occupiedStores = new Set(data.mappings.map(m => m.store_account_id));
-  const freeLiabilities = data.liabilities.filter(a => a.active && !occupiedLiabilities.has(a.id));
+  const freeLiabilities = data.liabilities.filter(a =>
+    a.active && !occupiedLiabilities.has(a.id) && a.name.trim().toLowerCase().startsWith('refund'));
   const freeStores = stores.filter(a => a.active && !occupiedStores.has(a.id));
   const liabilityNames = new Map(data.liabilities.map(a => [a.id, accountLabel(a)]));
   const storeNames = new Map(stores.map(a => [a.id, accountLabel(a)]));
@@ -83,7 +84,7 @@ export function RefundAccountsTab({ stores }: { stores: FireflyExpenseAccount[] 
       <legend className="sr-only">Refund accounts</legend>
       <div>
         <h2 className="text-xl font-semibold text-slate-900">Store refund accounts</h2>
-        <p className="mt-1 text-sm text-slate-600">Link one Firefly liability to one store expense account. Changes apply to existing purchases, not just future returns.</p>
+        <p className="mt-1 text-sm text-slate-600">Link one Firefly liability to one store expense account. Changes apply to existing purchases, not just future returns. Only liabilities whose name starts with "Refund" are offered.</p>
       </div>
       {writeError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{writeError}</p>}
       <p role="status" className="empty:hidden text-sm font-medium text-slate-700">{busy ? 'Updating association…' : notice}</p>
