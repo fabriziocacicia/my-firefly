@@ -463,10 +463,40 @@ export interface BacklogResponse {
   linked_count: number;
   ignored_count: number;
   needs_attention_count?: number;
+  refund_review_count: number;
   category_counts: CategoryBacklogCount[];
   available_chains?: ChainFilterOption[];
   available_stores?: StoreFilterOption[];
   groups: BacklogGroup[];
+}
+
+export interface RefundCandidate {
+  receipt_item_id: number;
+  product_id: number;
+  product_name: string;
+  quantity: number;
+  line_total: number;
+  regular_price: number | null;
+  is_discount: boolean;
+}
+
+export interface RefundReviewCase {
+  kind: 'ambiguous_receipt' | 'partial_receipt' | 'partial_merge' | 'unmatched_receipt' | 'unmatched_price';
+  journal_ids: number[];
+  store_account_id: number | null;
+  purchase_date: string | null;
+  description: string;
+  amount: number | null;
+  firefly_transaction_id: number | null;
+  receipt_id: number | null;
+  receipt_item_id: number | null;
+  merge_group_id: number | null;
+  candidates: RefundCandidate[];
+}
+
+export interface RefundReviewPage {
+  total: number;
+  items: RefundReviewCase[];
 }
 
 export interface AttentionSplitItem {

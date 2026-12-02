@@ -131,7 +131,16 @@ every row to its previous tab and state.
 identifies the journal, Firefly group, receipt and store; each candidate gives
 the local line ID, product, quantity, line total and discount information.
 `partial_receipt` and `partial_merge` await more evidence; `unmatched_receipt`
-means the cached split cannot be attributed. None offers a line selector.
+means the cached split cannot be attributed. `unmatched_price` means the old
+price observations cannot be distinguished and are retained. None offers a
+line selector.
+
+In the catalog, **Firefly Backlog → Refund reviews** opens the paginated queue
+for all stores, independently of the ordinary backlog filters. No candidate is
+preselected. Compare the receipt line IDs even when names and prices are
+identical. Confirming a line refreshes the queue, backlog counts and catalog.
+If the server rejects the choice, retry or refresh the reviews to see which
+lines are still available.
 
 `PUT /api/v1/firefly-sync/backlog/refund-reviews/{journal_id}` with
 `{"receipt_item_id": 42}` records a choice locally. The server checks the

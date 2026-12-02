@@ -5,7 +5,7 @@ import {
   AliasScope, AttentionQueueResponse, BacklogResponse, BacklogSplitsResponse,
   BacklogStatusFilter, FireflySyncJob, TagAnalyticsResponse,
   FireflyExpenseAccount, FireflyExpenseAccountBrief, FireflyAssetAccount, FireflyRevenueAccount,
-  FireflyLiabilityAccount, RefundAccountMapping,
+  FireflyLiabilityAccount, RefundAccountMapping, RefundReviewPage,
   AccountMetadata, AccountMetadataUpdate, AssetAccountMetadataUpdate,
   VoucherRechargeRequest, VoucherRechargeResponse,
   ProductPriceHistoryResponse, ReceiptCreatePayload, ReceiptRecord, ReceiptAttachment
@@ -286,6 +286,13 @@ export const api = {
         { signal: options?.signal }
       );
     },
+    getRefundReviews: (limit: number, offset: number, signal?: AbortSignal) =>
+      request<RefundReviewPage>(`/firefly-sync/backlog/refund-reviews?limit=${limit}&offset=${offset}`, { signal }),
+    selectRefundLine: (journalId: number, receiptItemId: number) =>
+      request<void>(`/firefly-sync/backlog/refund-reviews/${journalId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ receipt_item_id: receiptItemId }),
+      }),
     getAttentionQueue: (
       params?: {
         company_id?: number | null;
