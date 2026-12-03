@@ -219,8 +219,9 @@ confirmed deleted. The account-history backfill re-reads them the same way. A
 404 for the group, or a well-formed group without the journal, means the journal
 was deleted in Firefly. In the same commit, the companion drops its copies: the
 cached split (with its product link and ignore state), the price derived from it
-and the receipt-line journal link. Members of a voucher/card merge stay unchanged
-until a half-deleted merge can be flagged. Any other error or a malformed group
+and the receipt-line journal link. Receipts, their lines and prices, and members
+of a voucher/card merge stay for now; removing them too is tracked in
+[#64](https://github.com/fabriziocacicia/my-firefly/issues/64). Any other error or a malformed group
 fails the read without changes. Incremental syncs do not detect deletions.
 With a mapping and an older, pre-cursor cache, a full
 sync is required once. Ordinary incrementals keep their purchase-date window

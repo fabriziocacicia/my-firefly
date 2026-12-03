@@ -199,9 +199,8 @@ def cache_journals(
 def forget_deleted_journals(session: Session, journal_ids: set[int]) -> None:
     """Stage removal of the companion's copies of journals deleted in Firefly.
 
-    Only Firefly-derived prices carry a journal ID, so receipts, their lines and prices
-    and manual prices stay. Merged voucher/card members are left unchanged until a
-    half-deleted merge can be flagged.
+    Only Firefly-derived prices carry a journal ID. Receipts, their lines and prices,
+    and merged voucher/card members stay for now; removing them too is issue #64.
     """
     gone: list[int] = []
     for batch in chunked(sorted(journal_ids)):
