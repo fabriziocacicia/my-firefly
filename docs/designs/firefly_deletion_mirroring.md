@@ -1,6 +1,6 @@
 # Spec Delta: Mirror Firefly deletions in receipts, prices and merges — V1
 
-**Status:** Proposed  
+**Status:** Approved  
 **Issue:** [#64](https://github.com/fabriziocacicia/my-firefly/issues/64)  
 **Extends:** [store refund accounts](./store_refund_accounts.md) (its sync decision and
 its "Never" boundary), [merged voucher purchases](./voucher_split_price_merge.md) and
@@ -97,6 +97,12 @@ Two special cases:
 
   Otherwise none is deleted and a warning lists their IDs. In #53 this case opens an
   `unmatched_price` review, but here the line it would point to no longer exists.
+
+  One exception: when **every** unpriced line of the cohort is removed and the cohort
+  has as many unlinked prices as unpriced lines, all those prices are deleted, whatever
+  their other fields. No surviving line can own them, so it does not matter which
+  price belonged to which line. This is the usual case when a whole legacy receipt is
+  deleted.
 - **Attachment files.** Several attachments may share one `stored_path`.
   - A file is deleted after the commit, and only when no remaining attachment references
     that path.
@@ -235,6 +241,7 @@ Firefly amounts below come from the current push layout.
 | After (b), the Olio journal is redirected to the store's refund account. | A complete return of the Olio line, not a `partial_receipt` case. |
 | A €2.00 voucher split and a €3.00 card split are merged into €5.00, and the €3.00 journal is deleted. The same holds for a 3-member merge. | The merge is dissolved. €2.00 becomes an ordinary purchase with its own price. The €3.00 split, its price and the €5.00 canonical price are gone. The next full sync does not re-read the deleted group. |
 | A pre-0016 receipt has Latte, Pane and Uova, no links, and prices without line IDs. The Latte split is deleted. | The survivors are attributed by product. Latte and its price are removed, and the total follows Firefly. The Pane and Uova journals are now linked. A second sync changes nothing. |
+| Two pre-0016 receipts from the same store, day and notes each have one identical Latte line. Their unlinked prices differ only in status. **(a)** Both receipts' groups return `404`. **(b)** Only one does. | **(a)** Both receipts and both prices are gone. **(b)** That receipt is gone, both prices stay, and a `WARNING` lists their IDs. |
 | A pre-0016 receipt has Mela €1.00 and Mela €0.80 (on offer). One split is deleted and the other's amount is edited in Firefly. | Nothing changes, and one `deleted_split` case appears. After the user assigns the surviving split, the other Mela line is removed at once and the case disappears. |
 | A post-0016 receipt whose deleted journal link was already removed by the #62 sync. | The first full sync reduces or removes the line automatically. |
 | A network error, a `5xx` or a malformed group occurs on any new read. Or an incremental sync runs. | No receipt, line, price, attachment, link or merge changes. |
@@ -267,7 +274,7 @@ Firefly amounts below come from the current push layout.
 - Backend, from `backend`:
   - Targeted:
     `uv run pytest tests/test_refund_accounts.py tests/test_firefly_backlog_sync.py tests/test_receipt_workbench.py tests/test_tag_analytics.py`
-  - Full (as in CI, on Linux): `uv run pytest`
+  - Full (as in CI, on Linux): `uv run pytest`. Baseline on 2026-12-03: 163 passed.
   - On Windows, 19 tests already fail before this change: Alembic's configparser rejects
     the `%` in the URL-encoded temp DB path. Baseline on 2026-12-03: 19 failed / 144
     passed. Compare against it.
@@ -316,10 +323,13 @@ After shipping:
 
 ## Open questions
 
-1. A legacy cohort that fails the conditions in §2: keep all its prices and log a warning
-   (proposed), or delete the closest match?
+None.
 
 Resolved in review:
+- A legacy cohort that fails the conditions in §2 keeps all its prices and logs a
+  warning, unless every one of its unpriced lines is removed and the counts match; then
+  all its unlinked prices are deleted. Deleting the closest match was rejected: it breaks
+  the unique-evidence rule and could delete a surviving line's price.
 - A multi-pack line straddling the voucher boundary, when the amounts cannot tell a half
   from a whole pack: a whole pack is assumed lost and the price is flagged `needs_review`.
 - The ±€0.01 basket-discount residue is kept as computed, so
