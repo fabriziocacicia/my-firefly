@@ -186,6 +186,24 @@ class RefundAccountHistoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(rows[551].is_ignored)
             detail.assert_awaited_once_with(55)
 
+    async def test_backfill_removes_cached_journals_deleted_in_firefly(self):
+        with Session(self.engine) as session:
+            mapping = RefundAccountMapping(liability_account_id=90, store_account_id=77)
+            session.add(mapping)
+            session.add(FireflySyncedSplit(
+                transaction_journal_id=571, firefly_transaction_id=57, tx_date=date(2021, 1, 3),
+                amount_cents=500, description="Item", normalized_description="item",
+                firefly_expense_account_id=90,
+            ))
+            session.commit()
+            remote = "app.services.refund_accounts.firefly_client"
+            with patch(f"{remote}.get_all_complete_transactions_for_account", return_value=[]), patch(
+                f"{remote}.get_transaction_by_id", return_value=None
+            ):
+                await backfill_refund_account_history(session, mapping)
+            self.assertEqual(session.exec(select(FireflySyncedSplit)).all(), [])
+            self.assertEqual(mapping.history_status, "completed")
+
 
 if __name__ == "__main__":
     unittest.main()

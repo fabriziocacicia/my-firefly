@@ -17,7 +17,7 @@ from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncJob, FireflySyncState, FireflySyncedSplit
 from app.models.price import PriceRecord, SplitMergeGroup
 from app.models.product import ItemFireflyAlias, Product
-from app.models.receipt import Receipt, ReceiptItem, RetiredReceiptPush
+from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal, RetiredReceiptPush
 from app.models.tag import ProductTagLink, Tag, TagImplication
 from app.services.firefly import FireflyClient
 
@@ -186,8 +186,9 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         def handler(req):
             path = req.url.path
             if path == "/api/v1/transactions/55":
-                return httpx.Response(200, json={"data": self.group(55, (
-                    559 if missing else 551, "transfer", 1, 3))})
+                if missing:
+                    return httpx.Response(503)
+                return httpx.Response(200, json={"data": self.group(55, (551, "transfer", 1, 3))})
             if path == "/api/v1/transactions/56":
                 return httpx.Response(200, json={"data": self.group(56, (561, "transfer", 90, 1),
                                                                      (562, "withdrawal", 1, 20))})
@@ -488,6 +489,77 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         self.assertEqual(kept(), (14, 2, [6, 8]))
         self.assertEqual(self.client.delete("/api/v1/accounts/refund-mappings/90").status_code, 204)
         self.assertEqual(kept(), (19, 3, [5, 6, 8]))
+
+    def test_full_sync_removes_copies_of_journals_deleted_in_firefly_but_fails_on_server_errors(self):
+        before = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        with Session(self.engine) as session:
+            session.add(FireflySyncState(last_full_sync_at=before))
+            merge = SplitMergeGroup(product_id=self.product_id)
+            receipt = Receipt(firefly_account_id=20, purchase_date=before.date(), total_amount=5,
+                              firefly_transaction_id=901)
+            session.add_all([merge, receipt])
+            session.flush()
+            line = ReceiptItem(receipt_id=receipt.id, product_id=self.product_id, paid_price=5,
+                               regular_price=5, line_total=5)
+            session.add(line)
+            session.flush()
+            session.add(ReceiptItemJournal(transaction_journal_id=1235, receipt_item_id=line.id,
+                                           firefly_transaction_id=901))
+            for jid, gid, merged in [(1234, 900, False), (1235, 901, False), (1237, 902, True)]:
+                session.add(FireflySyncedSplit(
+                    transaction_journal_id=jid, firefly_transaction_id=gid, tx_date=before.date(),
+                    amount_cents=500, description="Old", normalized_description="old",
+                    firefly_expense_account_id=20, linked_product_id=self.product_id,
+                    merge_group_id=merge.id if merged else None,
+                ))
+            for source, jid, price, extra in [
+                ("firefly_sync", 1234, 4, {}), ("firefly_sync", 1237, 3, {"merged_into_group_id": merge.id}),
+                ("firefly_sync", None, 10, {"merge_group_id": merge.id}),
+                ("receipt", None, 5, {"receipt_item_id": line.id}), ("manual", None, 9, {}),
+            ]:
+                session.add(PriceRecord(
+                    product_id=self.product_id, firefly_account_id=20, recorded_date=before.date(),
+                    transaction_journal_id=jid, source_type=source, paid_price=price, regular_price=price, **extra,
+                ))
+            session.commit()
+        status = 503
+
+        def handler(req):
+            path = req.url.path
+            if path == "/api/v1/transactions/900":
+                return httpx.Response(status)
+            if path == "/api/v1/transactions/901":  # the group survives, journal 1235 was deleted
+                return httpx.Response(200, json={"data": self.group(901, (1236, "transfer", 1, 3))})
+            if path == "/api/v1/transactions/902":
+                return httpx.Response(404)
+            self.assertEqual(path, "/api/v1/transactions")
+            return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
+
+        def stored():
+            with Session(self.engine) as session:
+                return (
+                    session.exec(select(FireflySyncedSplit.transaction_journal_id)
+                                 .order_by(FireflySyncedSplit.transaction_journal_id)).all(),
+                    sorted((p.source_type, p.transaction_journal_id or 0, p.paid_price)
+                           for p in session.exec(select(PriceRecord))),
+                    session.exec(select(ReceiptItemJournal.transaction_journal_id)).all(),
+                    len(session.exec(select(ReceiptItem)).all()),
+                    session.get(FireflySyncState, 1).modification_scan_started_at,
+                )
+
+        self.use_firefly_transport(handler)
+        sync = "/api/v1/firefly-sync/transactions?mode=full"
+        initial = stored()
+        self.assertEqual(self.client.post(sync).status_code, 502)
+        self.assertEqual(stored(), initial)
+        status = 404
+        result = self.client.post(sync)
+        self.assertEqual(result.status_code, 200, result.text)
+        splits, prices, links, lines, cursor = stored()
+        self.assertEqual(splits, [1237])
+        self.assertEqual(prices, [("firefly_sync", 0, 10), ("firefly_sync", 1237, 3), ("manual", 0, 9), ("receipt", 0, 5)])
+        self.assertEqual((links, lines), ([], 1))
+        self.assertIsNotNone(cursor)
 
     def test_full_and_incremental_sync_with_cooldown_and_backlog_counts(self):
         mock_txs = [

@@ -191,8 +191,10 @@ Frontend from `frontend`: `bun test` and `bun run build`.
   preserve journal/receipt identity, and make unresolved exclusions visible.
 - **Ask first:** before introducing Firefly write-back or treating a new
   direction of movement as a refund. Storage and API design belong to planning.
-- **Never:** classify by name alone, delete historical evidence, or remove
-  unaffected lines merely because they share a transaction or product.
+- **Never:** classify by name alone, delete companion evidence (receipts, their
+  lines, attachments and prices, manual prices), or remove unaffected lines
+  merely because they share a transaction or product. Cached copies of Firefly
+  journals follow Firefly, which is authoritative for them.
 - **Deferred:** a general liabilities dashboard or other liability roles,
   several refund accounts per store or one shared by several stores, refund
   aging or settlement matching, partial-amount refunds within an item, and
@@ -213,8 +215,14 @@ the entire read succeeds. This also discovers moves *away* from a mapped account
 The full sync seeds the cursor with its **start** time. It combines withdrawals
 and complete mapped account histories and re-reads known journals missing from
 those lists by group ID, except for receipt groups the companion has already
-confirmed deleted. Otherwise a missing group or journal fails the read; it is not
-interpreted as a deletion. With a mapping and an older, pre-cursor cache, a full
+confirmed deleted. The account-history backfill re-reads them the same way. A
+404 for the group, or a well-formed group without the journal, means the journal
+was deleted in Firefly. In the same commit, the companion drops its copies: the
+cached split (with its product link and ignore state), the price derived from it
+and the receipt-line journal link. Members of a voucher/card merge stay unchanged
+until a half-deleted merge can be flagged. Any other error or a malformed group
+fails the read without changes. Incremental syncs do not detect deletions.
+With a mapping and an older, pre-cursor cache, a full
 sync is required once. Ordinary incrementals keep their purchase-date window
 and cooldown. The additional search uses the earliest possible Firefly calendar
 date at the last cursor instant (UTC−12), minus one day. This guarantees at least
