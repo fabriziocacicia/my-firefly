@@ -1,4 +1,6 @@
 import unittest
+from datetime import date
+
 import httpx
 from app.services.firefly import FireflyClient
 
@@ -253,6 +255,440 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(rev)
             wrong_type = await client.get_account_by_id(40, expected_type="asset")
             self.assertIsNone(wrong_type)
+        finally:
+            await client.aclose()
+
+    async def test_get_all_liability_accounts_fetches_every_page(self):
+        requests = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(dict(request.url.params))
+            page = request.url.params["page"]
+            account_id = "90" if page == "1" else "91"
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": account_id,
+                            "attributes": {"name": f"Refund {account_id}", "type": "liabilities"},
+                        }
+                    ],
+                    "meta": {"pagination": {"total_pages": 2}},
+                },
+            )
+
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            accounts = await client.get_all_liability_accounts()
+
+            self.assertEqual([account["id"] for account in accounts], ["90", "91"])
+            self.assertEqual(
+                [(request["type"], request["page"], request["limit"]) for request in requests],
+                [("liabilities", "1", "100"), ("liabilities", "2", "100")],
+            )
+        finally:
+            await client.aclose()
+
+    async def test_get_all_transactions_for_account_includes_all_types_and_pages(self):
+        requests = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append((request.url.path, dict(request.url.params)))
+            page = request.url.params["page"]
+            journal_id = "901" if page == "1" else "902"
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": page,
+                            "attributes": {
+                                "transactions": [
+                                    {
+                                        "transaction_journal_id": journal_id,
+                                        "source_id": "10",
+                                        "destination_id": "90",
+                                        "type": "withdrawal",
+                                    }
+                                ]
+                            },
+                        }
+                    ],
+                    "meta": {"pagination": {"total_pages": 2}},
+                },
+            )
+
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            transactions = await client.get_all_transactions_for_account(90)
+
+            self.assertEqual(
+                [
+                    (
+                        transaction["id"],
+                        split["transaction_journal_id"],
+                        split["source_id"],
+                        split["destination_id"],
+                        split["type"],
+                    )
+                    for transaction in transactions
+                    for split in transaction["attributes"]["transactions"]
+                ],
+                [
+                    ("1", "901", "10", "90", "withdrawal"),
+                    ("2", "902", "10", "90", "withdrawal"),
+                ],
+            )
+            self.assertEqual(
+                requests,
+                [
+                    (
+                        "/api/v1/accounts/90/transactions",
+                        {"type": "all", "page": "1", "limit": "100"},
+                    ),
+                    (
+                        "/api/v1/accounts/90/transactions",
+                        {"type": "all", "page": "2", "limit": "100"},
+                    ),
+                ],
+            )
+        finally:
+            await client.aclose()
+
+    async def test_get_all_complete_transactions_for_account_fetches_full_groups_once(self):
+        requests = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request.url.path)
+            if request.url.path == "/api/v1/accounts/90/transactions":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {
+                                "id": "55",
+                                "attributes": {
+                                    "transactions": [
+                                        {"transaction_journal_id": "551", "destination_id": "90"}
+                                    ]
+                                },
+                            },
+                            {
+                                "id": "55",
+                                "attributes": {
+                                    "transactions": [
+                                        {"transaction_journal_id": "552", "destination_id": "90"}
+                                    ]
+                                },
+                            },
+                        ],
+                        "meta": {"pagination": {"total_pages": 1}},
+                    },
+                )
+            if request.url.path == "/api/v1/transactions/55":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "id": "55",
+                            "attributes": {
+                                "transactions": [
+                                    {"transaction_journal_id": "551", "destination_id": "90"},
+                                    {"transaction_journal_id": "552", "destination_id": "90"},
+                                    {"transaction_journal_id": "553", "destination_id": "20"},
+                                ]
+                            },
+                        }
+                    },
+                )
+            return httpx.Response(404)
+
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            transactions = await client.get_all_complete_transactions_for_account(90)
+
+            self.assertEqual(len(transactions), 1)
+            self.assertEqual(
+                [
+                    split["transaction_journal_id"]
+                    for split in transactions[0]["attributes"]["transactions"]
+                ],
+                ["551", "552", "553"],
+            )
+            self.assertEqual(
+                requests,
+                ["/api/v1/accounts/90/transactions", "/api/v1/transactions/55"],
+            )
+        finally:
+            await client.aclose()
+
+    async def test_get_all_complete_transactions_for_account_fails_if_group_is_missing(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/v1/accounts/90/transactions":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [{"id": "55", "attributes": {"transactions": []}}],
+                        "meta": {"pagination": {"total_pages": 1}},
+                    },
+                )
+            return httpx.Response(404, json={"message": "Not found"})
+
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            with self.assertRaisesRegex(RuntimeError, "transaction group 55 was not found"):
+                await client.get_all_complete_transactions_for_account(90)
+        finally:
+            await client.aclose()
+
+    async def test_get_all_complete_transactions_for_account_rejects_incomplete_group(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/v1/accounts/90/transactions":
+                transactions = [
+                    {"transaction_journal_id": "551"},
+                    {"transaction_journal_id": "552"},
+                ]
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [{"id": "55", "attributes": {"transactions": transactions}}],
+                        "meta": {"pagination": {"total_pages": 1}},
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "id": "55",
+                        "attributes": {"transactions": [{"transaction_journal_id": "551"}]},
+                    }
+                },
+            )
+
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            with self.assertRaisesRegex(
+                RuntimeError, "transaction group 55 is missing account history rows"
+            ):
+                await client.get_all_complete_transactions_for_account(90)
+        finally:
+            await client.aclose()
+
+    async def test_get_all_transactions_updated_after_uses_search_and_keeps_split_ids(self):
+        requests = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append((request.url.path, dict(request.url.params)))
+            page = request.url.params["page"]
+            journal_id = "901" if page == "1" else "902"
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": str(int(page) + 100),
+                            "attributes": {
+                                "transactions": [
+                                    {
+                                        "transaction_journal_id": journal_id,
+                                        "source_id": "10",
+                                        "destination_id": "90",
+                                        "type": "withdrawal",
+                                    }
+                                ]
+                            },
+                        }
+                    ],
+                    "meta": {"pagination": {"total_pages": 2}},
+                },
+            )
+
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            transactions = await client.get_all_transactions_updated_after(
+                date(2026, 11, 30)
+            )
+
+            self.assertEqual(
+                [transaction["id"] for transaction in transactions], ["101", "102"]
+            )
+            self.assertEqual(
+                [
+                    transaction["attributes"]["transactions"][0]
+                    for transaction in transactions
+                ],
+                [
+                    {
+                        "transaction_journal_id": "901",
+                        "source_id": "10",
+                        "destination_id": "90",
+                        "type": "withdrawal",
+                    },
+                    {
+                        "transaction_journal_id": "902",
+                        "source_id": "10",
+                        "destination_id": "90",
+                        "type": "withdrawal",
+                    },
+                ],
+            )
+            self.assertEqual(
+                requests,
+                [
+                    (
+                        "/api/v1/search/transactions",
+                        {
+                            "query": "updated_at_after:2026-11-30",
+                            "page": "1",
+                            "limit": "100",
+                        },
+                    ),
+                    (
+                        "/api/v1/search/transactions",
+                        {
+                            "query": "updated_at_after:2026-11-30",
+                            "page": "2",
+                            "limit": "100",
+                        },
+                    ),
+                ],
+            )
+        finally:
+            await client.aclose()
+
+    async def test_new_paginated_reads_return_empty_collections(self):
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(
+                transport=httpx.MockTransport(
+                    lambda request: httpx.Response(
+                        200,
+                        json={
+                            "data": [],
+                            "meta": {"pagination": {"total_pages": 1}},
+                        },
+                    )
+                )
+            ),
+        )
+        try:
+            self.assertEqual(await client.get_all_liability_accounts(), [])
+            self.assertEqual(await client.get_all_transactions_for_account(90), [])
+            self.assertEqual(
+                await client.get_all_transactions_updated_after(date(2026, 11, 30)),
+                [],
+            )
+        finally:
+            await client.aclose()
+
+    async def test_new_paginated_reads_raise_instead_of_returning_partial_data(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={
+                    "data": [{"id": "first-page"}],
+                    "meta": {"pagination": {"total_pages": 2}},
+                },
+            )
+
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            with self.assertRaisesRegex(RuntimeError, "exceeds maximum"):
+                await client.get_all_liability_accounts(max_pages=1)
+            with self.assertRaisesRegex(RuntimeError, "exceeds maximum"):
+                await client.get_all_transactions_for_account(90, max_pages=1)
+            with self.assertRaisesRegex(RuntimeError, "exceeds maximum"):
+                await client.get_all_transactions_updated_after(
+                    date(2026, 11, 30), max_pages=1
+                )
+        finally:
+            await client.aclose()
+
+    async def test_paginated_reads_raise_on_empty_page_before_end(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            page = request.url.params["page"]
+            return httpx.Response(
+                200,
+                json={
+                    "data": [{"id": "first-page"}] if page == "1" else [],
+                    "meta": {"pagination": {"total_pages": 2}},
+                },
+            )
+
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            with self.assertRaisesRegex(RuntimeError, "empty page 2 of 2"):
+                await client.get_all_liability_accounts()
+        finally:
+            await client.aclose()
+
+    async def test_withdrawal_baseline_rejects_short_final_page_even_if_nonempty(self):
+        body = {"data": [{"id": "1", "attributes": {"transactions": [
+            {"transaction_journal_id": "11"}, {"transaction_journal_id": "12"},
+        ]}}], "meta": {"pagination": {"total_pages": 1, "total": 3}}}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, json=body)
+        )) as transport:
+            client = FireflyClient(base_url="http://firefly.test", token="test", client=transport)
+            with self.assertRaisesRegex(RuntimeError, "journal count"):
+                await client.get_all_transactions()
+            body["meta"]["pagination"]["total"] = 2
+            self.assertEqual(await client.get_all_transactions(), body["data"])
+
+    async def test_paginated_reads_propagate_http_errors(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.params["page"] == "1":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [{"id": "first-page"}],
+                        "meta": {"pagination": {"total_pages": 2}},
+                    },
+                )
+            return httpx.Response(503, json={"message": "Firefly unavailable"})
+
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            with self.assertRaises(httpx.HTTPStatusError):
+                await client.get_all_transactions_updated_after(date(2026, 11, 30))
         finally:
             await client.aclose()
 

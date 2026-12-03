@@ -45,6 +45,8 @@ class BacklogResponse(BaseModel):
     linked_count: int = 0
     ignored_count: int
     needs_attention_count: int = 0
+    # Number of open cases in the refund review queue.
+    refund_review_count: int = 0
     category_counts: List[CategoryBacklogCount]
     available_chains: List[ChainFilterOption] = []
     available_stores: List[StoreFilterOption] = []
@@ -162,3 +164,36 @@ class BacklogIgnoreRequest(BaseModel):
 
 class BacklogUnlinkRequest(BaseModel):
     transaction_journal_ids: List[int] = Field(min_length=1)
+
+
+class RefundCandidate(BaseModel):
+    receipt_item_id: int
+    product_id: int
+    product_name: str
+    quantity: float
+    line_total: float
+    regular_price: float | None
+    is_discount: bool
+
+
+class RefundReviewCase(BaseModel):
+    kind: Literal["ambiguous_receipt", "unmatched_receipt", "partial_receipt", "partial_merge", "unmatched_price"]
+    journal_ids: list[int]
+    store_account_id: int | None
+    purchase_date: date | None
+    description: str
+    amount: float | None = None
+    firefly_transaction_id: int | None = None
+    receipt_id: int | None = None
+    receipt_item_id: int | None = None
+    merge_group_id: int | None = None
+    candidates: list[RefundCandidate] = Field(default_factory=list)
+
+
+class RefundReviewPage(BaseModel):
+    total: int
+    items: list[RefundReviewCase]
+
+
+class RefundReviewSelection(BaseModel):
+    receipt_item_id: int = Field(gt=0)

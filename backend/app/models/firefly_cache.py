@@ -16,8 +16,9 @@ class FireflySyncedSplit(SQLModel, table=True):
     amount_cents: int
     description: str = Field(index=True)
     normalized_description: str = Field(index=True)
-    firefly_expense_account_id: Optional[int] = Field(default=None, index=True)
+    firefly_expense_account_id: Optional[int] = Field(default=None, index=True)  # raw Firefly destination
     firefly_expense_account_name: Optional[str] = Field(default=None)
+    firefly_source_account_id: Optional[int] = Field(default=None, index=True)
     firefly_category_name: Optional[str] = Field(default=None, index=True)
     tags_json: str = Field(default="[]")
     linked_product_id: Optional[int] = Field(default=None, foreign_key="product.id", index=True)
@@ -41,6 +42,8 @@ class FireflySyncState(SQLModel, table=True):
     last_full_sync_at: Optional[datetime] = Field(default=None)
     last_incremental_sync_at: Optional[datetime] = Field(default=None)
     high_watermark_date: Optional[date] = Field(default=None)
+    # Start of the last fully committed search by Firefly modification date; None until a complete baseline exists.
+    modification_scan_started_at: Optional[datetime] = Field(default=None)
 
 
 class FireflySyncJob(SQLModel, table=True):

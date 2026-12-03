@@ -5,9 +5,97 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
+
+from app.core.database import create_db_and_tables
+
+
+SPLIT_SNAPSHOT_SQL = (
+    "SELECT transaction_journal_id, firefly_transaction_id, tx_type, tx_date, amount_cents, "
+    "description, firefly_expense_account_id, linked_product_id, merge_group_id, is_ignored "
+    "FROM firefly_synced_split ORDER BY transaction_journal_id"
+)
+PRICE_SNAPSHOT_SQL = (
+    "SELECT id, product_id, firefly_account_id, paid_price, source_type, transaction_journal_id, "
+    "merged_into_group_id, merge_group_id, verification_status FROM pricerecord ORDER BY id"
+)
+RECEIPT_SNAPSHOT_SQL = (
+    "SELECT r.id, r.firefly_account_id, r.purchase_date, r.total_amount, r.firefly_transaction_id, "
+    "i.id, i.product_id, i.quantity, i.paid_price, i.line_total "
+    "FROM receipt r JOIN receiptitem i ON i.receipt_id = r.id ORDER BY i.id"
+)
+
+
+def _alembic_config(db_url: str) -> Config:
+    backend_dir = Path(__file__).resolve().parents[1]
+    cfg = Config(str(backend_dir / "alembic.ini"))
+    cfg.set_main_option("script_location", str(backend_dir / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", db_url)
+    return cfg
+
+
+def _insert_refund_mapping(conn, liability_id: int, store_id: int) -> None:
+    conn.execute(
+        text(
+            "INSERT INTO refund_account_mapping "
+            "(liability_account_id, store_account_id, created_at, updated_at) "
+            "VALUES (:liability_id, :store_id, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        ),
+        {"liability_id": liability_id, "store_id": store_id},
+    )
+
+
+def _insert_legacy_receipt_with_identical_lines(conn) -> None:
+    conn.execute(
+        text(
+            "INSERT INTO product (id, name, sale_mode, pack_count, unit_size, default_unit, package_size, created_at) "
+            "VALUES (1, 'Yogurt', 'packaged', 1, 1.0, 'pcs', 1.0, CURRENT_TIMESTAMP)"
+        )
+    )
+    conn.execute(
+        text(
+            "INSERT INTO receipt (id, firefly_account_id, purchase_date, total_amount, basket_discount, payment_mode, "
+            "voucher_count, voucher_unit_value, firefly_transaction_id, created_at) "
+            "VALUES (1, 77, '2026-10-01', 10.0, 0.0, 'single', 0, 5.16, 10, CURRENT_TIMESTAMP)"
+        )
+    )
+    conn.execute(
+        text(
+            "INSERT INTO receiptitem (id, receipt_id, product_id, quantity, unit, package_size, paid_price, "
+            "regular_price, is_discount, line_total) VALUES "
+            "(1, 1, 1, 1.0, 'pcs', 1.0, 5.0, 5.0, 0, 5.0), "
+            "(2, 1, 1, 1.0, 'pcs', 1.0, 5.0, 5.0, 0, 5.0)"
+        )
+    )
 
 
 class CanonicalSchemaMigrationTests(unittest.TestCase):
+    def test_retired_push_migration_leaves_existing_receipts_alone(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            url = f"sqlite:///{Path(tmpdir) / 'retired.db'}"
+            cfg = _alembic_config(url)
+            command.upgrade(cfg, "0016_receipt_line_identity")
+            engine = create_engine(url)
+            try:
+                with engine.begin() as conn:
+                    _insert_legacy_receipt_with_identical_lines(conn)
+                    conn.execute(text("INSERT INTO receipt_item_journal "
+                                      "(transaction_journal_id, receipt_item_id, firefly_transaction_id, created_at) "
+                                      "VALUES (101, 1, 10, CURRENT_TIMESTAMP)"))
+                    before = conn.execute(text(RECEIPT_SNAPSHOT_SQL)).all()
+                command.upgrade(cfg, "head")
+                with engine.begin() as conn:
+                    self.assertEqual(conn.execute(text("SELECT COUNT(*) FROM retired_receipt_push")).scalar_one(), 0)
+                    self.assertIsNone(conn.execute(text("SELECT expected_line_journals FROM receipt_item_journal")).scalar_one())
+                    conn.execute(text("INSERT INTO retired_receipt_push (firefly_transaction_id, receipt_id) VALUES (9, 1)"))
+                command.downgrade(cfg, "0016_receipt_line_identity")
+                self.assertNotIn("retired_receipt_push", inspect(engine).get_table_names())
+                with engine.connect() as conn:
+                    self.assertEqual(conn.execute(text(RECEIPT_SNAPSHOT_SQL)).all(), before)
+                    self.assertEqual(conn.execute(text("SELECT transaction_journal_id FROM receipt_item_journal")).scalar_one(), 101)
+            finally:
+                engine.dispose()
+
     def test_upgrade_0008_to_0009_backfills_product_packaging_and_creates_sync_tables(self):
         backend_dir = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -218,6 +306,326 @@ class CanonicalSchemaMigrationTests(unittest.TestCase):
                 self.assertIn("split_merge_group", set(inspector_up.get_table_names()))
             finally:
                 engine.dispose()
+
+    def test_upgrade_0014_to_0015_adds_refund_state_without_reclassifying_existing_rows(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_url = f"sqlite:///{Path(tmpdir) / 'test_mig_0015.db'}"
+            cfg = _alembic_config(db_url)
+            command.upgrade(cfg, "0014_split_merge_groups")
+
+            engine = create_engine(db_url)
+            try:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            "INSERT INTO product (id, name, sale_mode, pack_count, unit_size, default_unit, package_size, created_at) "
+                            "VALUES (1, 'Yogurt', 'packaged', 1, 1.0, 'pcs', 1.0, CURRENT_TIMESTAMP)"
+                        )
+                    )
+                    conn.execute(
+                        text(
+                            "INSERT INTO split_merge_group (id, product_id, created_at) "
+                            "VALUES (1, 1, CURRENT_TIMESTAMP)"
+                        )
+                    )
+                    conn.execute(
+                        text(
+                            "INSERT INTO firefly_synced_split (transaction_journal_id, firefly_transaction_id, tx_type, tx_date, "
+                            "amount_cents, description, normalized_description, firefly_expense_account_id, linked_product_id, "
+                            "merge_group_id, is_ignored) VALUES "
+                            "(101, 10, 'withdrawal', '2026-10-01', 200, 'Yogurt', 'yogurt', 77, 1, 1, 0), "
+                            "(102, 10, 'withdrawal', '2026-10-01', 300, 'Yogurt', 'yogurt', 77, 1, 1, 0), "
+                            "(103, 11, 'withdrawal', '2026-10-02', 500, 'Pane', 'pane', 88, NULL, NULL, 1)"
+                        )
+                    )
+                    conn.execute(
+                        text(
+                            "INSERT INTO pricerecord (id, product_id, firefly_account_id, recorded_date, regular_price, paid_price, "
+                            "is_discount, quantity, unit, source_type, transaction_journal_id, merged_into_group_id, merge_group_id, "
+                            "verification_status, created_at) VALUES "
+                            "(1, 1, 77, '2026-10-01', 2.0, 2.0, 0, 1.0, 'pcs', 'firefly_sync', 101, 1, NULL, 'verified', CURRENT_TIMESTAMP), "
+                            "(2, 1, 77, '2026-10-01', 3.0, 3.0, 0, 1.0, 'pcs', 'firefly_sync', 102, 1, NULL, 'verified', CURRENT_TIMESTAMP), "
+                            "(3, 1, 77, '2026-10-01', 5.0, 5.0, 0, 1.0, 'pcs', 'merged_firefly_sync', NULL, NULL, 1, 'verified', CURRENT_TIMESTAMP), "
+                            "(4, 1, 99, '2026-09-15', 4.0, 4.0, 0, 1.0, 'pcs', 'manual', NULL, NULL, NULL, 'verified', CURRENT_TIMESTAMP)"
+                        )
+                    )
+                    conn.execute(
+                        text("INSERT INTO firefly_sync_state (id, high_watermark_date) VALUES (1, '2026-10-02')")
+                    )
+                with engine.connect() as conn:
+                    splits_before = conn.execute(text(SPLIT_SNAPSHOT_SQL)).fetchall()
+                    prices_before = conn.execute(text(PRICE_SNAPSHOT_SQL)).fetchall()
+
+                command.upgrade(cfg, "0015_store_refund_accounts")
+
+                with engine.connect() as conn:
+                    self.assertEqual(conn.execute(text(SPLIT_SNAPSHOT_SQL)).fetchall(), splits_before)
+                    self.assertEqual(conn.execute(text(PRICE_SNAPSHOT_SQL)).fetchall(), prices_before)
+                    self.assertEqual(
+                        conn.execute(
+                            text("SELECT COUNT(*) FROM firefly_synced_split WHERE firefly_source_account_id IS NOT NULL")
+                        ).scalar_one(),
+                        0,
+                    )
+                    self.assertEqual(
+                        conn.execute(text("SELECT COUNT(*) FROM refund_account_mapping")).scalar_one(),
+                        0,
+                    )
+                    state = conn.execute(
+                        text("SELECT high_watermark_date, modification_scan_started_at FROM firefly_sync_state")
+                    ).one()
+                    self.assertEqual(tuple(state), ("2026-10-02", None))
+
+                command.downgrade(cfg, "0014_split_merge_groups")
+                inspector_down = inspect(engine)
+                self.assertNotIn("refund_account_mapping", set(inspector_down.get_table_names()))
+                self.assertNotIn(
+                    "firefly_source_account_id",
+                    {c["name"] for c in inspector_down.get_columns("firefly_synced_split")},
+                )
+                self.assertNotIn(
+                    "modification_scan_started_at",
+                    {c["name"] for c in inspector_down.get_columns("firefly_sync_state")},
+                )
+                with engine.connect() as conn:
+                    self.assertEqual(conn.execute(text(SPLIT_SNAPSHOT_SQL)).fetchall(), splits_before)
+                    self.assertEqual(conn.execute(text(PRICE_SNAPSHOT_SQL)).fetchall(), prices_before)
+
+                command.upgrade(cfg, "head")
+                self.assertIn("refund_account_mapping", set(inspect(engine).get_table_names()))
+            finally:
+                engine.dispose()
+
+    def test_fresh_and_upgraded_databases_share_refund_state_schema(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fresh_engine = create_engine(f"sqlite:///{Path(tmpdir) / 'fresh.db'}")
+            upgraded_url = f"sqlite:///{Path(tmpdir) / 'upgraded.db'}"
+            cfg = _alembic_config(upgraded_url)
+            command.upgrade(cfg, "0014_split_merge_groups")
+            command.upgrade(cfg, "head")
+            upgraded_engine = create_engine(upgraded_url)
+            try:
+                create_db_and_tables(fresh_engine)
+
+                def refund_schema(engine):
+                    inspector = inspect(engine)
+                    split_cols = {c["name"]: c for c in inspector.get_columns("firefly_synced_split")}
+                    state_cols = {c["name"]: c for c in inspector.get_columns("firefly_sync_state")}
+                    return {
+                        "mapping_columns": {
+                            c["name"]: c["nullable"]
+                            for c in inspector.get_columns("refund_account_mapping")
+                        },
+                        "mapping_pk": inspector.get_pk_constraint("refund_account_mapping")[
+                            "constrained_columns"
+                        ],
+                        "mapping_indexes": {
+                            (idx["name"], tuple(idx["column_names"]), bool(idx["unique"]))
+                            for idx in inspector.get_indexes("refund_account_mapping")
+                        },
+                        "source_nullable": split_cols["firefly_source_account_id"]["nullable"],
+                        "source_indexed": any(
+                            idx["column_names"] == ["firefly_source_account_id"]
+                            for idx in inspector.get_indexes("firefly_synced_split")
+                        ),
+                        "cursor_nullable": state_cols["modification_scan_started_at"]["nullable"],
+                    }
+
+                fresh = refund_schema(fresh_engine)
+                self.assertEqual(fresh, refund_schema(upgraded_engine))
+                self.assertEqual(fresh["mapping_pk"], ["liability_account_id"])
+                self.assertFalse(fresh["mapping_columns"]["store_account_id"])
+                self.assertIn(
+                    ("ix_refund_account_mapping_store_account_id", ("store_account_id",), True),
+                    fresh["mapping_indexes"],
+                )
+                self.assertTrue(fresh["source_nullable"])
+                self.assertTrue(fresh["source_indexed"])
+                self.assertTrue(fresh["cursor_nullable"])
+
+                for engine in (fresh_engine, upgraded_engine):
+                    with self.subTest(engine=str(engine.url)):
+                        with engine.begin() as conn:
+                            _insert_refund_mapping(conn, liability_id=501, store_id=77)
+                            _insert_refund_mapping(conn, liability_id=502, store_id=88)
+                        with self.assertRaises(IntegrityError, msg="one refund account per store"):
+                            with engine.begin() as conn:
+                                _insert_refund_mapping(conn, liability_id=503, store_id=77)
+                        with self.assertRaises(IntegrityError, msg="one store per refund account"):
+                            with engine.begin() as conn:
+                                _insert_refund_mapping(conn, liability_id=501, store_id=99)
+                        with engine.connect() as conn:
+                            rows = conn.execute(
+                                text(
+                                    "SELECT liability_account_id, store_account_id, history_status, history_error "
+                                    "FROM refund_account_mapping ORDER BY liability_account_id"
+                                )
+                            ).fetchall()
+                        self.assertEqual(
+                            [tuple(r) for r in rows],
+                            [(501, 77, "pending", None), (502, 88, "pending", None)],
+                        )
+            finally:
+                fresh_engine.dispose()
+                upgraded_engine.dispose()
+
+    def test_upgrade_0015_to_0016_adds_line_identity_without_linking_legacy_prices(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_url = f"sqlite:///{Path(tmpdir) / 'test_mig_0016.db'}"
+            cfg = _alembic_config(db_url)
+            command.upgrade(cfg, "0015_store_refund_accounts")
+
+            engine = create_engine(db_url)
+            try:
+                with engine.begin() as conn:
+                    _insert_legacy_receipt_with_identical_lines(conn)
+                    conn.execute(
+                        text(
+                            "INSERT INTO pricerecord (id, product_id, firefly_account_id, recorded_date, regular_price, paid_price, "
+                            "is_discount, quantity, unit, source_type, verification_status, created_at) VALUES "
+                            "(1, 1, 77, '2026-10-01', 5.0, 5.0, 0, 1.0, 'pcs', 'receipt', 'verified', CURRENT_TIMESTAMP), "
+                            "(2, 1, 77, '2026-10-01', 5.0, 5.0, 0, 1.0, 'pcs', 'receipt', 'verified', CURRENT_TIMESTAMP), "
+                            "(3, 1, 99, '2026-09-15', 4.0, 4.0, 0, 1.0, 'pcs', 'manual', 'verified', CURRENT_TIMESTAMP)"
+                        )
+                    )
+                with engine.connect() as conn:
+                    receipts_before = conn.execute(text(RECEIPT_SNAPSHOT_SQL)).fetchall()
+                    prices_before = conn.execute(text(PRICE_SNAPSHOT_SQL)).fetchall()
+
+                command.upgrade(cfg, "0016_receipt_line_identity")
+
+                with engine.connect() as conn:
+                    self.assertEqual(conn.execute(text(RECEIPT_SNAPSHOT_SQL)).fetchall(), receipts_before)
+                    self.assertEqual(conn.execute(text(PRICE_SNAPSHOT_SQL)).fetchall(), prices_before)
+                    self.assertEqual(
+                        conn.execute(
+                            text("SELECT COUNT(*) FROM pricerecord WHERE receipt_item_id IS NOT NULL")
+                        ).scalar_one(),
+                        0,
+                    )
+                    self.assertEqual(
+                        conn.execute(text("SELECT COUNT(*) FROM receipt_item_journal")).scalar_one(),
+                        0,
+                    )
+
+                command.downgrade(cfg, "0015_store_refund_accounts")
+                inspector_down = inspect(engine)
+                self.assertNotIn("receipt_item_journal", set(inspector_down.get_table_names()))
+                self.assertNotIn(
+                    "receipt_item_id",
+                    {c["name"] for c in inspector_down.get_columns("pricerecord")},
+                )
+                with engine.connect() as conn:
+                    self.assertEqual(conn.execute(text(RECEIPT_SNAPSHOT_SQL)).fetchall(), receipts_before)
+                    self.assertEqual(conn.execute(text(PRICE_SNAPSHOT_SQL)).fetchall(), prices_before)
+
+                command.upgrade(cfg, "head")
+                self.assertIn("receipt_item_journal", set(inspect(engine).get_table_names()))
+            finally:
+                engine.dispose()
+
+    def test_fresh_and_upgraded_databases_share_receipt_line_identity_schema(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fresh_engine = create_engine(f"sqlite:///{Path(tmpdir) / 'fresh.db'}")
+            upgraded_url = f"sqlite:///{Path(tmpdir) / 'upgraded.db'}"
+            cfg = _alembic_config(upgraded_url)
+            command.upgrade(cfg, "0015_store_refund_accounts")
+            command.upgrade(cfg, "head")
+            upgraded_engine = create_engine(upgraded_url)
+            try:
+                create_db_and_tables(fresh_engine)
+
+                def line_identity_schema(engine):
+                    inspector = inspect(engine)
+                    price_cols = {c["name"]: c for c in inspector.get_columns("pricerecord")}
+                    return {
+                        "journal_columns": {
+                            c["name"]: c["nullable"] for c in inspector.get_columns("receipt_item_journal")
+                        },
+                        "journal_pk": inspector.get_pk_constraint("receipt_item_journal")["constrained_columns"],
+                        "journal_indexes": {
+                            (tuple(idx["column_names"]), bool(idx["unique"]))
+                            for idx in inspector.get_indexes("receipt_item_journal")
+                        },
+                        "journal_fks": {
+                            (tuple(fk["constrained_columns"]), fk["referred_table"], (fk.get("options") or {}).get("ondelete"))
+                            for fk in inspector.get_foreign_keys("receipt_item_journal")
+                        },
+                        "price_line_nullable": price_cols["receipt_item_id"]["nullable"],
+                        "price_line_indexes": {
+                            bool(idx["unique"])
+                            for idx in inspector.get_indexes("pricerecord")
+                            if idx["column_names"] == ["receipt_item_id"]
+                        },
+                        "price_line_fks": {
+                            (fk["referred_table"], tuple(fk["referred_columns"]))
+                            for fk in inspector.get_foreign_keys("pricerecord")
+                            if fk["constrained_columns"] == ["receipt_item_id"]
+                        },
+                    }
+
+                fresh = line_identity_schema(fresh_engine)
+                self.assertEqual(fresh, line_identity_schema(upgraded_engine))
+                self.assertEqual(fresh["journal_pk"], ["transaction_journal_id"])
+                self.assertFalse(fresh["journal_columns"]["receipt_item_id"])
+                self.assertFalse(fresh["journal_columns"]["firefly_transaction_id"])
+                self.assertIn((("receipt_item_id",), False), fresh["journal_indexes"])
+                self.assertIn((("receipt_item_id",), "receiptitem", "CASCADE"), fresh["journal_fks"])
+                self.assertTrue(fresh["price_line_nullable"])
+                self.assertEqual(fresh["price_line_indexes"], {True})
+                self.assertEqual(fresh["price_line_fks"], {("receiptitem", ("id",))})
+
+                for engine in (fresh_engine, upgraded_engine):
+                    with self.subTest(engine=str(engine.url)):
+                        with engine.begin() as conn:
+                            _insert_legacy_receipt_with_identical_lines(conn)
+                            conn.execute(
+                                text(
+                                    "INSERT INTO receipt_item_journal "
+                                    "(transaction_journal_id, receipt_item_id, firefly_transaction_id, created_at) VALUES "
+                                    "(9001, 1, 90, CURRENT_TIMESTAMP), (9002, 1, 91, CURRENT_TIMESTAMP), "
+                                    "(9003, 2, 91, CURRENT_TIMESTAMP)"
+                                )
+                            )
+                            conn.execute(
+                                text(
+                                    "INSERT INTO pricerecord (product_id, firefly_account_id, recorded_date, regular_price, "
+                                    "paid_price, is_discount, unit, source_type, verification_status, receipt_item_id, created_at) VALUES "
+                                    "(1, 77, '2026-10-01', 5.0, 5.0, 0, 'pcs', 'receipt', 'verified', 1, CURRENT_TIMESTAMP), "
+                                    "(1, 77, '2026-10-01', 5.0, 5.0, 0, 'pcs', 'receipt', 'verified', 2, CURRENT_TIMESTAMP), "
+                                    "(1, 99, '2026-09-15', 4.0, 4.0, 0, 'pcs', 'manual', 'verified', NULL, CURRENT_TIMESTAMP), "
+                                    "(1, 99, '2026-09-16', 4.0, 4.0, 0, 'pcs', 'manual', 'verified', NULL, CURRENT_TIMESTAMP)"
+                                )
+                            )
+                        with self.assertRaises(IntegrityError, msg="one line per journal"):
+                            with engine.begin() as conn:
+                                conn.execute(
+                                    text(
+                                        "INSERT INTO receipt_item_journal "
+                                        "(transaction_journal_id, receipt_item_id, firefly_transaction_id, created_at) "
+                                        "VALUES (9001, 2, 90, CURRENT_TIMESTAMP)"
+                                    )
+                                )
+                        with self.assertRaises(IntegrityError, msg="one price observation per line"):
+                            with engine.begin() as conn:
+                                conn.execute(
+                                    text(
+                                        "INSERT INTO pricerecord (product_id, firefly_account_id, recorded_date, regular_price, "
+                                        "paid_price, is_discount, unit, source_type, verification_status, receipt_item_id, created_at) "
+                                        "VALUES (1, 77, '2026-10-01', 5.0, 5.0, 0, 'pcs', 'receipt', 'verified', 1, CURRENT_TIMESTAMP)"
+                                    )
+                                )
+                        with engine.connect() as conn:
+                            journals = conn.execute(
+                                text(
+                                    "SELECT receipt_item_id, COUNT(*) FROM receipt_item_journal "
+                                    "GROUP BY receipt_item_id ORDER BY receipt_item_id"
+                                )
+                            ).fetchall()
+                        self.assertEqual([tuple(r) for r in journals], [(1, 2), (2, 1)])
+            finally:
+                fresh_engine.dispose()
+                upgraded_engine.dispose()
 
 
 if __name__ == "__main__":

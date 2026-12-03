@@ -1,8 +1,11 @@
 import hashlib
+import logging
 import os
+from collections import Counter
 from io import BytesIO
 from pathlib import Path
 from typing import List, Optional
+from uuid import uuid4
 
 import filetype
 import httpx
@@ -11,7 +14,7 @@ from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Upload
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps
 from sqlalchemy.orm import selectinload
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.core.config import settings
 from app.core.database import get_session
@@ -23,18 +26,23 @@ from app.models.receipt import (
     ReceiptAttachment,
     ReceiptCreate,
     ReceiptItem,
+    ReceiptItemJournal,
     ReceiptPushRequest,
     ReceiptRead,
+    RetiredReceiptPush,
 )
 from app.models.tag import Tag
 from app.services.firefly import firefly_client
+from app.services.firefly_transaction_utils import parse_id
 from app.services.pricing import normalize_unit_price
+from app.services.receipt_splits import receipt_payment_parts
 from app.services.taxonomy import expand_tags_ordered, get_implication_map
 from app.services.vouchers import compute_voucher_balance_status, to_cents
 
 pillow_heif.register_heif_opener()
 
 router = APIRouter(prefix="/receipts", tags=["Receipts Workbench & Vault"])
+logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
 ALLOWED_MIME_TO_EXT = {
@@ -101,107 +109,16 @@ async def _get_receipt_read_or_404(
     return hydrated[0]
 
 
-def _allocate_weighted_cents(weights: List[int], target_cents: int) -> List[int]:
-    """
-    Allocates `target_cents` across entries with a 1-cent floor per entry
-    using exact integer-quotient Largest Remainder Method so the sum equals `target_cents`.
-    """
-    count = len(weights)
-    if count == 0:
-        raise HTTPException(
-            status_code=422, detail="Receipt has no positive billable items to push"
-        )
-    if target_cents < count:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"Receipt total ({target_cents / 100:.2f}) is too small to allocate "
-                f"at least €0.01 to each of {count} billable items"
-            ),
-        )
-
-    distributable = target_cents - count
-    safe_weights = [max(1, w) for w in weights]
-    total_weight = sum(safe_weights)
-
-    quotients = [(distributable * w) // total_weight for w in safe_weights]
-    remainders = [(distributable * w) % total_weight for w in safe_weights]
-    shortfall = distributable - sum(quotients)
-
-    order = sorted(range(count), key=lambda i: (-remainders[i], -safe_weights[i], i))
-    for idx in order[:shortfall]:
-        quotients[idx] += 1
-
-    return [1 + q for q in quotients]
-
-
-def _expand_billable_split_units(
-    billable_items: List[ReceiptItem],
-) -> list[tuple[ReceiptItem, int, str]]:
-    """
-    Expands each packaged ReceiptItem with quantity N into N individual split units
-    (so 5 packs produce 5 identical Firefly splits), and keeps loose_weight items as 1 split.
-    """
-    units: list[tuple[ReceiptItem, int, str]] = []
-    for item in billable_items:
-        total_cents = max(1, round(item.line_total * 100))
-        sale_mode = item.product.sale_mode if item.product else "packaged"
-        if sale_mode == "loose_weight":
-            units.append((item, total_cents, f"{item.quantity:g} {item.unit}"))
-            continue
-
-        pack_qty = max(1, int(round(item.quantity)))
-        base_cents, remainder = divmod(total_cents, pack_qty)
-        for idx in range(pack_qty):
-            unit_weight = base_cents + (1 if idx < remainder else 0)
-            units.append((item, max(1, unit_weight), ""))
-    return units
-
-
-def _partition_split_units_for_vouchers(
-    split_units: list[tuple[ReceiptItem, int, str]],
-    allocated_cents: List[int],
-    voucher_cents: int,
-) -> tuple[list[tuple[ReceiptItem, int, str]], list[tuple[ReceiptItem, int, str]]]:
-    """Partitions expanded split units between voucher and card remainder transactions."""
-    voucher_splits: list[tuple[ReceiptItem, int, str]] = []
-    card_splits: list[tuple[ReceiptItem, int, str]] = []
-    cumulative = 0
-    crossed = False
-
-    for (item, _, note_ctx), unit_cents in zip(split_units, allocated_cents):
-        base_suffix = f" ({note_ctx})" if note_ctx else ""
-        if crossed:
-            card_splits.append((item, unit_cents, base_suffix))
-            continue
-
-        if cumulative + unit_cents < voucher_cents:
-            voucher_splits.append((item, unit_cents, base_suffix))
-            cumulative += unit_cents
-        elif cumulative + unit_cents == voucher_cents:
-            voucher_splits.append((item, unit_cents, base_suffix))
-            cumulative += unit_cents
-            crossed = True
-        else:
-            split_a = voucher_cents - cumulative
-            split_b = unit_cents - split_a
-            voucher_splits.append((item, split_a, f"{base_suffix} [Voucher]"))
-            card_splits.append((item, split_b, f"{base_suffix} [Card Remainder]"))
-            cumulative = voucher_cents
-            crossed = True
-
-    return voucher_splits, card_splits
-
-
-def _build_firefly_tx_payload(
+def _prepare_firefly_push(
     receipt: Receipt,
     splits: list[tuple[ReceiptItem, int, str]],
     source_account_id: int,
     account_name: str,
     all_tags_by_id: dict[int, Tag] | None = None,
     implications: dict[int, set[int]] | None = None,
-) -> dict:
+) -> tuple[dict, dict[str, int]]:
     tx_splits = []
+    items_by_ref: dict[str, int] = {}
     formatted_time = (
         receipt.purchase_time.strftime("%H:%M:%S")
         if receipt.purchase_time
@@ -211,6 +128,9 @@ def _build_firefly_tx_payload(
     imp_map = implications or {}
 
     for item, amount_cents, suffix in splits:
+        assert item.id is not None
+        ref = f"companion:{uuid4().hex}"
+        items_by_ref[ref] = item.id
         product = item.product
         product_name = (
             format_firefly_description(product)
@@ -223,6 +143,7 @@ def _build_firefly_tx_payload(
         )
 
         split_payload: dict = {
+            "external_id": ref,
             "type": "withdrawal",
             "date": f"{receipt.purchase_date}T{formatted_time}",
             "amount": f"{amount_cents / 100:.2f}",
@@ -249,7 +170,7 @@ def _build_firefly_tx_payload(
         payload["group_title"] = (
             custom_title or f"{account_name} - {receipt.purchase_date}"
         )
-    return payload
+    return payload, items_by_ref
 
 
 def _convert_heif_to_jpeg(raw_bytes: bytes) -> bytes:
@@ -471,8 +392,10 @@ async def create_receipt(
             line_total=line_total,
         )
         session.add(receipt_item)
+        session.flush()
 
         price_record = PriceRecord(
+            receipt_item_id=receipt_item.id,
             product_id=item.product_id,
             firefly_account_id=receipt.firefly_account_id,
             recorded_date=receipt.purchase_date,
@@ -700,6 +623,58 @@ async def _validate_firefly_accounts(
     return account_name
 
 
+def _record_pushed_journals(
+    session: Session, group_id: int, attributes: object, items_by_ref: dict[str, int],
+    expected_per_line: Counter[int],
+) -> None:
+    returned = attributes.get("transactions") if isinstance(attributes, dict) else None
+    rows = returned if isinstance(returned, list) else []
+    pairs: list[tuple[str | None, int | None]] = []
+    for row in rows:
+        if isinstance(row, dict):
+            ref = row.get("external_id")
+            pairs.append((ref if isinstance(ref, str) else None, parse_id(row.get("transaction_journal_id"))))
+    refs = Counter(ref for ref, _ in pairs)
+    journals = Counter(jid for _, jid in pairs if jid is not None)
+    known = set(session.exec(
+        select(ReceiptItemJournal.transaction_journal_id)
+        .where(col(ReceiptItemJournal.transaction_journal_id).in_(journals.keys()))
+    ))
+    matched = 0
+    for ref, jid in pairs:
+        if ref is None or ref not in items_by_ref or jid is None or refs[ref] != 1 or journals[jid] != 1 or jid in known:
+            continue
+        item_id = items_by_ref[ref]
+        session.add(ReceiptItemJournal(
+            transaction_journal_id=jid, receipt_item_id=item_id, firefly_transaction_id=group_id,
+            expected_line_journals=expected_per_line[item_id],
+        ))
+        matched += 1
+    if matched != len(items_by_ref) or matched != len(rows):
+        logger.warning("Firefly group %s: linked %s/%s sent splits (%s returned); "
+                       "unmatched journals require review", group_id, matched, len(items_by_ref), len(rows))
+
+
+async def _discard_pushed_part(session: Session, receipt: Receipt, *, voucher: bool) -> None:
+    tx_id = receipt.firefly_voucher_transaction_id if voucher else receipt.firefly_transaction_id
+    if tx_id is None:
+        return
+    try:
+        await firefly_client.delete_transaction(tx_id)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 404:
+            raise
+    # Keep retired journal identities: cached copies must never become standalone purchases.
+    assert receipt.id is not None
+    session.add(RetiredReceiptPush(firefly_transaction_id=tx_id, receipt_id=receipt.id))
+    if voucher:
+        receipt.firefly_voucher_transaction_id = None
+    else:
+        receipt.firefly_transaction_id = None
+    session.add(receipt)
+    session.commit()
+
+
 @router.post("/{receipt_id}/push-to-firefly", response_model=ReceiptRead)
 async def push_receipt_to_firefly(
     receipt_id: int,
@@ -708,7 +683,7 @@ async def push_receipt_to_firefly(
 ):
     receipt = _get_receipt_or_404(session, receipt_id)
 
-    _, voucher_cents, card_remainder_cents, voucher_meta = (
+    _, _, card_remainder_cents, voucher_meta = (
         _resolve_and_validate_voucher_terms(
             session=session,
             payment_mode=receipt.payment_mode,
@@ -744,140 +719,76 @@ async def push_receipt_to_firefly(
     )
 
     if req.force and not partial_voucher_only:
-        for old_tx_id in (
-            receipt.firefly_transaction_id,
-            receipt.firefly_voucher_transaction_id,
-        ):
-            if old_tx_id is not None:
-                try:
-                    await firefly_client.delete_transaction(old_tx_id)
-                except httpx.HTTPError:
-                    pass
-        receipt.firefly_transaction_id = None
-        receipt.firefly_voucher_transaction_id = None
-        session.add(receipt)
-        session.commit()
+        try:
+            await _discard_pushed_part(session, receipt, voucher=False)
+            await _discard_pushed_part(session, receipt, voucher=True)
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Could not remove previous Firefly transaction: {exc}") from exc
 
-    billable_items = [item for item in receipt.items if item.line_total > 0]
-    split_units = _expand_billable_split_units(billable_items)
-    target_cents = round(receipt.total_amount * 100)
-    allocated_cents = _allocate_weighted_cents(
-        [weight for _, weight, _ in split_units], target_cents
+    first_splits, remainder_splits = receipt_payment_parts(receipt)
+    mixed = receipt.payment_mode == "split_vouchers" and card_remainder_cents > 0
+    expected_per_line = Counter(
+        item.id for part in (first_splits, remainder_splits) for item, _, _ in part if item.id is not None
     )
 
     all_tags = session.exec(select(Tag)).all()
     all_tags_by_id = {t.id: t for t in all_tags if t.id is not None}
     implications = get_implication_map(session)
 
-    if receipt.payment_mode == "single":
-        assert receipt.source_account_id is not None
-        splits = [
-            (item, cents, f" ({note_ctx})" if note_ctx else "")
-            for (item, _, note_ctx), cents in zip(split_units, allocated_cents)
-        ]
-        payload = _build_firefly_tx_payload(
-            receipt,
-            splits,
-            receipt.source_account_id,
-            account_name,
+    async def push_part(splits: list[tuple[ReceiptItem, int, str]], source_id: int, *, voucher: bool) -> None:
+        payload, items_by_ref = _prepare_firefly_push(
+            receipt, splits, source_id, account_name,
             all_tags_by_id=all_tags_by_id,
             implications=implications,
         )
+        response = await firefly_client.create_transaction(payload)
+        data = response.get("data")
+        group_id = parse_id(data.get("id")) if isinstance(data, dict) else None
+        if group_id is None:
+            raise HTTPException(502, "Firefly returned no valid transaction ID; check Firefly before retrying")
+        _record_pushed_journals(session, group_id, data.get("attributes"), items_by_ref, expected_per_line)
+        if voucher:
+            receipt.firefly_voucher_transaction_id = group_id
+        else:
+            receipt.firefly_transaction_id = group_id
+        session.add(receipt)
+        session.commit()
+
+    if not mixed:
+        voucher = receipt.payment_mode == "split_vouchers"
+        source_id = receipt.voucher_account_id if voucher else receipt.source_account_id
+        assert source_id is not None
         try:
-            resp = await firefly_client.create_transaction(payload)
+            await push_part(first_splits, source_id, voucher=voucher)
         except httpx.HTTPError as exc:
             raise HTTPException(
                 status_code=502,
                 detail=f"Failed to push transaction to Firefly III: {exc}",
             ) from exc
-        receipt.firefly_transaction_id = int(resp["data"]["id"])
-        session.add(receipt)
-        session.commit()
         return await _get_receipt_read_or_404(session, receipt.id)
 
-    # split_vouchers mode
     assert receipt.voucher_account_id is not None
-    if card_remainder_cents <= 0:
-        splits = [
-            (item, cents, f" ({note_ctx})" if note_ctx else "")
-            for (item, _, note_ctx), cents in zip(split_units, allocated_cents)
-        ]
-        payload = _build_firefly_tx_payload(
-            receipt,
-            splits,
-            receipt.voucher_account_id,
-            account_name,
-            all_tags_by_id=all_tags_by_id,
-            implications=implications,
-        )
-        try:
-            resp = await firefly_client.create_transaction(payload)
-        except httpx.HTTPError as exc:
-            raise HTTPException(
-                status_code=502,
-                detail=f"Failed to push voucher transaction to Firefly III: {exc}",
-            ) from exc
-        receipt.firefly_voucher_transaction_id = int(resp["data"]["id"])
-        session.add(receipt)
-        session.commit()
-        return await _get_receipt_read_or_404(session, receipt.id)
-
     assert receipt.source_account_id is not None
-    voucher_splits, card_splits = _partition_split_units_for_vouchers(
-        split_units, allocated_cents, voucher_cents
-    )
-
-    created_voucher_in_this_call = False
     if not partial_voucher_only:
-        voucher_payload = _build_firefly_tx_payload(
-            receipt,
-            voucher_splits,
-            receipt.voucher_account_id,
-            account_name,
-            all_tags_by_id=all_tags_by_id,
-            implications=implications,
-        )
         try:
-            tx1 = await firefly_client.create_transaction(voucher_payload)
+            await push_part(first_splits, receipt.voucher_account_id, voucher=True)
         except httpx.HTTPError as exc:
             raise HTTPException(
                 status_code=502,
                 detail=f"Failed to push voucher transaction to Firefly III: {exc}",
             ) from exc
-        voucher_tx_id = int(tx1["data"]["id"])
-        receipt.firefly_voucher_transaction_id = voucher_tx_id
-        session.add(receipt)
-        session.commit()
-        created_voucher_in_this_call = True
-    else:
-        assert receipt.firefly_voucher_transaction_id is not None
-        voucher_tx_id = receipt.firefly_voucher_transaction_id
 
-    card_payload = _build_firefly_tx_payload(
-        receipt,
-        card_splits,
-        receipt.source_account_id,
-        account_name,
-        all_tags_by_id=all_tags_by_id,
-        implications=implications,
-    )
     try:
-        tx2 = await firefly_client.create_transaction(card_payload)
+        await push_part(remainder_splits, receipt.source_account_id, voucher=False)
     except httpx.HTTPError as exc:
-        if created_voucher_in_this_call:
+        if not partial_voucher_only:
             try:
-                await firefly_client.delete_transaction(voucher_tx_id)
-                receipt.firefly_voucher_transaction_id = None
-                session.add(receipt)
-                session.commit()
-            except httpx.HTTPError:
-                pass
+                await _discard_pushed_part(session, receipt, voucher=True)
+            except httpx.HTTPError as rollback_error:
+                raise HTTPException(502, f"Card push failed ({exc}); could not roll back voucher: {rollback_error}") from rollback_error
         raise HTTPException(
             status_code=502,
             detail=f"Failed to push card remainder transaction to Firefly III: {exc}",
         ) from exc
 
-    receipt.firefly_transaction_id = int(tx2["data"]["id"])
-    session.add(receipt)
-    session.commit()
     return await _get_receipt_read_or_404(session, receipt.id)

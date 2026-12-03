@@ -1,11 +1,11 @@
 import asyncio
 import json
 import logging
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import List, Literal, Optional
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import case, func
@@ -13,10 +13,20 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from app.core.database import get_session
+from app.models.account_metadata import RefundAccountMapping
+from app.models.firefly_backlog_schemas import RefundReviewPage, RefundReviewSelection
 from app.models.firefly_cache import FireflySyncJob, FireflySyncState, FireflySyncedSplit
 from app.models.product import Product, format_firefly_description
-from app.models.receipt import Receipt, ReceiptItem
+from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal
 from app.services.firefly import firefly_client
+from app.services.refund_accounts import (
+    cache_journals,
+    firefly_account_sync_lock,
+    forget_deleted_journals,
+    read_sync_journals,
+)
+from app.services.receipt_refunds import receipt_refunds
+from app.services.refund_eligibility import is_excluded_purchase_split, refund_review_cases
 from app.services.firefly_backlog import (
     AttentionQueueResponse,
     BacklogIgnoreRequest,
@@ -26,6 +36,7 @@ from app.services.firefly_backlog import (
     BacklogUnlinkRequest,
     count_needs_attention,
     dissolve_merge_groups,
+    excluded_journal_ids,
     fetch_prices_by_journal_ids,
     fetch_splits_by_journal_ids,
     query_attention_queue,
@@ -54,7 +65,7 @@ router = APIRouter(prefix="/firefly-sync", tags=["Firefly Backlog & Sync"])
 INCREMENTAL_COOLDOWN_SECONDS = 60
 INCREMENTAL_LOOKBACK_DAYS = 7
 
-_sync_transactions_lock = asyncio.Lock()
+_sync_transactions_lock = firefly_account_sync_lock
 
 
 class SyncStatusResponse(BaseModel):
@@ -81,38 +92,11 @@ class DismissAllSyncJobsResponse(BaseModel):
     dismissed_count: int
 
 
-def _parse_tx_date(raw_date: object) -> date:
-    text = str(raw_date or "").strip()
-    if len(text) >= 10:
-        try:
-            return date.fromisoformat(text[:10])
-        except ValueError:
-            pass
-    return date.today()
-
-
-def _parse_tx_time(raw_date: object) -> Optional[str]:
-    text = str(raw_date or "").strip()
-    if len(text) >= 19 and text[10] in ("T", " "):
-        candidate = text[11:19]
-        try:
-            time.fromisoformat(candidate)
-            return candidate
-        except ValueError:
-            return None
-    return None
-
-
-def _parse_amount_cents(raw_amount: object) -> int:
-    try:
-        return round(float(str(raw_amount or "0")) * 100)
-    except (TypeError, ValueError):
-        return 0
-
-
 @router.get("/status", response_model=SyncStatusResponse)
 def get_sync_status(session: Session = Depends(get_session)):
     state = session.get(FireflySyncState, 1)
+    refunds = receipt_refunds(session)
+    purchase = ~is_excluded_purchase_split(refunds)
     counts = session.exec(
         select(
             func.count(FireflySyncedSplit.id),
@@ -120,7 +104,8 @@ def get_sync_status(session: Session = Depends(get_session)):
                 func.sum(
                     case(
                         (
-                            FireflySyncedSplit.linked_product_id.is_(None)
+                            purchase
+                            & FireflySyncedSplit.linked_product_id.is_(None)
                             & FireflySyncedSplit.is_ignored.is_(False),
                             1,
                         ),
@@ -133,7 +118,8 @@ def get_sync_status(session: Session = Depends(get_session)):
                 func.sum(
                     case(
                         (
-                            FireflySyncedSplit.linked_product_id.is_not(None)
+                            purchase
+                            & FireflySyncedSplit.linked_product_id.is_not(None)
                             & FireflySyncedSplit.is_ignored.is_(False),
                             1,
                         ),
@@ -143,7 +129,9 @@ def get_sync_status(session: Session = Depends(get_session)):
                 0,
             ),
             func.coalesce(
-                func.sum(case((FireflySyncedSplit.is_ignored.is_(True), 1), else_=0)),
+                func.sum(
+                    case((purchase & FireflySyncedSplit.is_ignored.is_(True), 1), else_=0)
+                ),
                 0,
             ),
         )
@@ -162,7 +150,7 @@ def get_sync_status(session: Session = Depends(get_session)):
         unassociated_count=unassociated,
         linked_count=linked,
         ignored_count=ignored,
-        needs_attention_count=count_needs_attention(session),
+        needs_attention_count=count_needs_attention(session, refunds),
     )
 
 
@@ -180,9 +168,11 @@ async def sync_firefly_transactions(
             session.refresh(state)
 
         now = datetime.now(timezone.utc)
+        mappings = session.exec(select(RefundAccountMapping)).all()
+        cursor = ensure_aware_utc(state.modification_scan_started_at)
 
         if mode == "incremental":
-            if state.last_full_sync_at is None:
+            if state.last_full_sync_at is None or (mappings and cursor is None):
                 return SyncTransactionsResponse(
                     status="requires_full_sync",
                     mode=mode,
@@ -209,14 +199,13 @@ async def sync_firefly_transactions(
             ).isoformat()
 
         try:
-            raw_txs = await firefly_client.get_all_transactions(
-                tx_type="withdrawal",
-                start=start_param,
+            incoming, deleted = await read_sync_journals(
+                firefly_client, session, full=mode == "full", start=start_param, cursor=cursor, mappings=mappings
             )
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, RuntimeError) as exc:
             raise HTTPException(
                 status_code=502,
-                detail=f"Unable to reach Firefly III to sync transactions: {exc}",
+                detail=f"Unable to complete Firefly III transaction sync: {exc}",
             ) from exc
 
         pushed_receipts = session.exec(
@@ -243,108 +232,22 @@ async def sync_firefly_transactions(
             if rec.firefly_voucher_transaction_id:
                 receipt_tx_product_map[rec.firefly_voucher_transaction_id] = name_map
 
-        incoming_jids: set[int] = set()
-        for tx in raw_txs:
-            for raw_split in tx.get("attributes", {}).get("transactions", []):
-                try:
-                    incoming_jids.add(int(raw_split.get("transaction_journal_id")))
-                except (TypeError, ValueError):
-                    continue
-
-        existing_by_jid = {
-            row.transaction_journal_id: row
-            for row in fetch_splits_by_journal_ids(session, list(incoming_jids))
-        }
-
-        upserted = 0
-        max_date = state.high_watermark_date
-
-        for tx in raw_txs:
-            try:
-                ff_tx_id = int(tx.get("id"))
-            except (TypeError, ValueError):
-                continue
-            splits = tx.get("attributes", {}).get("transactions", [])
-            for raw_split in splits:
-                try:
-                    jid = int(raw_split.get("transaction_journal_id"))
-                except (TypeError, ValueError):
-                    continue
-
-                desc = str(raw_split.get("description") or "").strip()
-                if not desc:
-                    continue
-                norm_desc = desc.lower()
-                tx_date = _parse_tx_date(raw_split.get("date"))
-                tx_time = _parse_tx_time(raw_split.get("date"))
-                if max_date is None or tx_date > max_date:
-                    max_date = tx_date
-
-                amount_cents = _parse_amount_cents(raw_split.get("amount"))
-                raw_cat = raw_split.get("category_name")
-                cat_name = str(raw_cat).strip() if raw_cat else None
-                if cat_name == "":
-                    cat_name = None
-
-                dest_id_raw = raw_split.get("destination_id")
-                try:
-                    dest_id = int(dest_id_raw) if dest_id_raw is not None else None
-                except (TypeError, ValueError):
-                    dest_id = None
-                dest_name = (
-                    str(raw_split.get("destination_name")).strip()
-                    if raw_split.get("destination_name")
-                    else None
-                )
-                tags_list = [
-                    str(t).strip() for t in (raw_split.get("tags") or []) if str(t).strip()
-                ]
-                auto_receipt_product_id = receipt_tx_product_map.get(ff_tx_id, {}).get(
-                    norm_desc
-                )
-
-                existing = existing_by_jid.get(jid)
-                if existing:
-                    existing.firefly_transaction_id = ff_tx_id
-                    existing.tx_type = str(raw_split.get("type") or "withdrawal")
-                    existing.tx_date = tx_date
-                    existing.tx_time = tx_time
-                    existing.amount_cents = amount_cents
-                    existing.description = desc
-                    existing.normalized_description = norm_desc
-                    existing.firefly_expense_account_id = dest_id
-                    existing.firefly_expense_account_name = dest_name
-                    existing.firefly_category_name = cat_name
-                    existing.tags_json = json.dumps(tags_list)
-                    if existing.linked_product_id is None and auto_receipt_product_id:
-                        existing.linked_product_id = auto_receipt_product_id
-                    existing.synced_at = now
-                    session.add(existing)
-                else:
-                    row = FireflySyncedSplit(
-                        transaction_journal_id=jid,
-                        firefly_transaction_id=ff_tx_id,
-                        tx_type=str(raw_split.get("type") or "withdrawal"),
-                        tx_date=tx_date,
-                        tx_time=tx_time,
-                        amount_cents=amount_cents,
-                        description=desc,
-                        normalized_description=norm_desc,
-                        firefly_expense_account_id=dest_id,
-                        firefly_expense_account_name=dest_name,
-                        firefly_category_name=cat_name,
-                        tags_json=json.dumps(tags_list),
-                        linked_product_id=auto_receipt_product_id,
-                        is_ignored=False,
-                        synced_at=now,
-                    )
-                    session.add(row)
-                    existing_by_jid[jid] = row
-                upserted += 1
-
-        state.high_watermark_date = max_date
+        try:
+            latest = cache_journals(session, incoming, now, receipt_tx_product_map)
+        except RuntimeError as exc:
+            session.rollback()
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        forget_deleted_journals(session, deleted)
+        if latest and (not state.high_watermark_date or latest > state.high_watermark_date):
+            state.high_watermark_date = latest
         if mode == "full":
             state.last_full_sync_at = now
+            for mapping in mappings:
+                mapping.history_status = "completed"
+                mapping.history_error = None
+                mapping.updated_at = now
+        if mode == "full" or mappings:
+            state.modification_scan_started_at = now
         state.last_incremental_sync_at = now
         session.add(state)
         session.commit()
@@ -352,7 +255,7 @@ async def sync_firefly_transactions(
         return SyncTransactionsResponse(
             status="synced",
             mode=mode,
-            splits_upserted=upserted,
+            splits_upserted=len(incoming),
             last_full_sync_at=state.last_full_sync_at,
             last_incremental_sync_at=state.last_incremental_sync_at,
             high_watermark_date=state.high_watermark_date,
@@ -379,6 +282,34 @@ def get_firefly_backlog(
         company_id=company_id,
         account_id=account_id,
     )
+
+
+@router.get("/backlog/refund-reviews", response_model=RefundReviewPage)
+def get_refund_reviews(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                       session: Session = Depends(get_session)):
+    cases = refund_review_cases(session, receipt_refunds(session))
+    return RefundReviewPage(total=len(cases), items=cases[offset:offset + limit])
+
+
+@router.put("/backlog/refund-reviews/{journal_id}", status_code=204)
+async def select_refund_receipt_line(journal_id: int, selection: RefundReviewSelection,
+                                     session: Session = Depends(get_session)):
+    async with firefly_account_sync_lock:
+        # Serialize the live candidate check and the choice, even across SQLite connections.
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        split = session.exec(select(FireflySyncedSplit).where(FireflySyncedSplit.transaction_journal_id == journal_id)).first()
+        if split is None:
+            raise HTTPException(404, "Refund journal not found")
+        refunds = receipt_refunds(session)
+        line_id = selection.receipt_item_id
+        if refunds.saved_choices.get(journal_id) != line_id:
+            choices = refunds.choices.get(journal_id, {})
+            if line_id not in choices:
+                raise HTTPException(409, "This journal is not awaiting a choice of that receipt line")
+            session.add(ReceiptItemJournal(transaction_journal_id=journal_id, receipt_item_id=line_id,
+                                           firefly_transaction_id=split.firefly_transaction_id, expected_line_journals=choices[line_id]))
+        session.commit()
+        return Response(status_code=204)
 
 
 @router.get("/backlog/attention", response_model=AttentionQueueResponse)
@@ -485,6 +416,13 @@ async def link_backlog_splits_to_product(
     if not splits:
         raise HTTPException(
             status_code=404, detail="No matching cached Firefly splits found"
+        )
+    excluded = excluded_journal_ids(session, req.transaction_journal_ids)
+    if excluded:
+        raise HTTPException(
+            status_code=409,
+            detail="Returned or refund settlement splits cannot be linked: journals "
+            + ", ".join(map(str, excluded)),
         )
 
     record_scoped_aliases_for_link(

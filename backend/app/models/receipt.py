@@ -1,6 +1,7 @@
 from datetime import datetime, date, time, timezone
 import math
 from typing import Optional, List, Literal
+import sqlalchemy as sa
 from pydantic import field_validator, model_validator
 from sqlmodel import SQLModel, Field, Relationship
 from app.models.product import Product, ProductRead
@@ -48,6 +49,34 @@ class ReceiptItem(ReceiptItemBase, table=True):
 
     receipt: Optional[Receipt] = Relationship(back_populates="items")
     product: Optional[Product] = Relationship()
+
+
+class ReceiptItemJournal(SQLModel, table=True):
+    """Firefly split journal created from one receipt line; a line may own several journals."""
+
+    __tablename__ = "receipt_item_journal"
+
+    transaction_journal_id: int = Field(
+        sa_column=sa.Column(sa.Integer(), primary_key=True, autoincrement=False)
+    )
+    receipt_item_id: int = Field(
+        sa_column=sa.Column(
+            sa.Integer(),
+            sa.ForeignKey("receiptitem.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    firefly_transaction_id: int = Field(index=True)
+    expected_line_journals: int | None = Field(default=None)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class RetiredReceiptPush(SQLModel, table=True):
+    __tablename__ = "retired_receipt_push"
+
+    firefly_transaction_id: int = Field(sa_column=sa.Column(sa.Integer(), primary_key=True, autoincrement=False))
+    receipt_id: int = Field(foreign_key="receipt.id")
 
 
 class ReceiptAttachmentBase(SQLModel):

@@ -1,9 +1,11 @@
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from datetime import date, time as dt_time
 from typing import Optional, Any
 import httpx
 from app.core.config import settings
+from app.services.firefly_transaction_utils import index_journals
 
 
 class FireflyClient:
@@ -56,23 +58,16 @@ class FireflyClient:
         resp.raise_for_status()
         return resp.json()
 
-    async def _get_all_accounts_by_type(self, account_type: str) -> list[dict[str, Any]]:
+    async def _get_all_accounts_by_type(
+        self, account_type: str, max_pages: int = 100
+    ) -> list[dict[str, Any]]:
         """Fetches all accounts of a given type across paginated Firefly III responses."""
-        accounts = []
-        page = 1
-        max_pages = 100
-        while page <= max_pages:
-            data = await self.get_accounts(account_type=account_type, page=page, limit=100)
-            items = data.get("data", [])
-            if not items:
-                break
-            accounts.extend(items)
-            pagination = data.get("meta", {}).get("pagination", {})
-            total_pages = pagination.get("total_pages", 1)
-            if page >= total_pages:
-                break
-            page += 1
-        return accounts
+        return await self._paginate_collection(
+            lambda page: self.get_accounts(
+                account_type=account_type, page=page, limit=100
+            ),
+            max_pages=max_pages,
+        )
 
     async def get_all_expense_accounts(self) -> list[dict[str, Any]]:
         """Fetches all expense accounts across pages."""
@@ -85,6 +80,14 @@ class FireflyClient:
     async def get_all_revenue_accounts(self) -> list[dict[str, Any]]:
         """Fetches all revenue accounts across pages (employers, income sources)."""
         return await self._get_all_accounts_by_type("revenue")
+
+    async def get_all_liability_accounts(
+        self, max_pages: int = 100
+    ) -> list[dict[str, Any]]:
+        """Fetches all liability accounts across pages."""
+        return await self._get_all_accounts_by_type(
+            "liabilities", max_pages=max_pages
+        )
 
     async def search_expense_accounts(
         self, query: str, limit: int = 20
@@ -236,6 +239,78 @@ class FireflyClient:
         resp.raise_for_status()
         return resp.json().get("data")
 
+    async def get_transactions_for_account(
+        self, account_id: int, page: int = 1, limit: int = 100
+    ) -> dict[str, Any]:
+        """Fetches one page of all transaction types associated with an account."""
+        client = self._get_client()
+        resp = await client.get(
+            f"{self.base_url}/api/v1/accounts/{account_id}/transactions",
+            headers=self.headers,
+            params={"type": "all", "page": page, "limit": limit},
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    async def get_all_transactions_for_account(
+        self, account_id: int, max_pages: int = 100
+    ) -> list[dict[str, Any]]:
+        """Fetches all pages of all transaction types associated with an account."""
+        return await self._paginate_collection(
+            lambda page: self.get_transactions_for_account(
+                account_id=account_id, page=page, limit=100
+            ),
+            max_pages=max_pages,
+            verify_journals=True,
+        )
+
+    async def get_all_complete_transactions_for_account(
+        self, account_id: int, max_pages: int = 100
+    ) -> list[dict[str, Any]]:
+        """Fetches each complete transaction group associated with an account."""
+        account_transactions = await self.get_all_transactions_for_account(
+            account_id=account_id, max_pages=max_pages
+        )
+        complete_transactions: list[dict[str, Any]] = []
+        journal_ids_by_transaction: dict[int, set[int]] = {}
+
+        for account_transaction in account_transactions:
+            try:
+                transaction_id = int(account_transaction.get("id"))
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError(
+                    "Firefly account history returned a transaction without a valid ID"
+                ) from exc
+            splits = (account_transaction.get("attributes") or {}).get("transactions")
+            if not isinstance(splits, list):
+                raise RuntimeError(
+                    f"Firefly account history transaction group {transaction_id} has no transaction rows"
+                )
+            required_journal_ids = journal_ids_by_transaction.setdefault(
+                transaction_id, set()
+            )
+            for split in splits:
+                try:
+                    required_journal_ids.add(int(split.get("transaction_journal_id")))
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeError(
+                        f"Firefly account history transaction group {transaction_id} "
+                        "has a row without a valid journal ID"
+                    ) from exc
+
+        for transaction_id, required_journal_ids in journal_ids_by_transaction.items():
+            complete_transactions.append(await self.get_complete_transaction(transaction_id, required_journal_ids))
+
+        return complete_transactions
+
+    async def get_complete_transaction(self, group_id: int, required_journals: set[int]) -> dict[str, Any]:
+        group = await self.get_transaction_by_id(group_id)
+        if group is None:
+            raise RuntimeError(f"Firefly transaction group {group_id} was not found")
+        if str(group.get("id")) != str(group_id) or not required_journals.issubset(index_journals([group])):
+            raise RuntimeError(f"Firefly transaction group {group_id} is missing account history rows")
+        return group
+
     async def update_transaction(
         self, transaction_id: int, transaction_data: dict[str, Any]
     ) -> dict[str, Any]:
@@ -272,25 +347,95 @@ class FireflyClient:
         resp.raise_for_status()
         return resp.json()
 
+    async def search_transactions(
+        self, query: str, page: int = 1, limit: int = 100
+    ) -> dict[str, Any]:
+        """Fetches one page from Firefly III's transaction search endpoint."""
+        client = self._get_client()
+        resp = await client.get(
+            f"{self.base_url}/api/v1/search/transactions",
+            headers=self.headers,
+            params={"query": query, "page": page, "limit": limit},
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    async def get_transactions_updated_after(
+        self, updated_after: date, page: int = 1, limit: int = 100
+    ) -> dict[str, Any]:
+        """Fetches one page of transactions last modified after the given date."""
+        return await self.search_transactions(
+            query=f"updated_at_after:{updated_after.isoformat()}",
+            page=page,
+            limit=limit,
+        )
+
+    async def get_all_transactions_updated_after(
+        self, updated_after: date, max_pages: int = 200
+    ) -> list[dict[str, Any]]:
+        """Fetches every page of transactions last modified after the given date."""
+        return await self._paginate_collection(
+            lambda page: self.get_transactions_updated_after(
+                updated_after=updated_after, page=page, limit=100
+            ),
+            max_pages=max_pages,
+            verify_journals=True,
+        )
+
     async def _paginate_collection(
         self,
-        fetch_page,
+        fetch_page: Callable[[int], Awaitable[dict[str, Any]]],
         max_pages: int = 200,
+        *,
+        verify_journals: bool = False,
     ) -> list[dict[str, Any]]:
         """Collects paginated JSON:API items across Firefly III endpoints."""
+        if max_pages < 1:
+            raise ValueError("max_pages must be at least 1")
+
         collected: list[dict[str, Any]] = []
         page = 1
+        expected_pages = expected_total = None
         while page <= max_pages:
             data = await fetch_page(page)
+            if not isinstance(data, dict):
+                raise RuntimeError(f"Invalid Firefly collection on page {page}")
             items = data.get("data", [])
+            meta = data.get("meta")
+            pagination = meta.get("pagination", {}) if isinstance(meta, dict) else {}
+            if verify_journals:
+                if not isinstance(data.get("data"), list) or not isinstance(pagination, dict):
+                    raise RuntimeError(f"Invalid Firefly transaction page {page}")
+                pages = pagination.get("total_pages")
+                if (
+                    not isinstance(pages, int) or pages < 1
+                    or pagination.get("current_page", page) != page
+                    or (expected_pages is not None and pages != expected_pages)
+                ):
+                    raise RuntimeError(f"Inconsistent Firefly pagination on page {page}")
+                expected_pages = pages
+                total = pagination.get("total")
+                if page > 1 and total != expected_total:
+                    raise RuntimeError("Firefly journal total changed during pagination")
+                expected_total = total
+            total_pages = int(pagination.get("total_pages") or 1)
+            if total_pages > max_pages:
+                raise RuntimeError(
+                    f"Firefly pagination reports {total_pages} pages, "
+                    f"which exceeds maximum of {max_pages}"
+                )
             if not items:
+                if page < total_pages or collected:
+                    raise RuntimeError(
+                        f"Firefly returned an empty page {page} of {total_pages}"
+                    )
                 break
             collected.extend(items)
-            pagination = data.get("meta", {}).get("pagination", {})
-            total_pages = pagination.get("total_pages", 1)
             if page >= total_pages:
                 break
             page += 1
+        if expected_total is not None and len(index_journals(collected)) != expected_total:
+            raise RuntimeError("Firefly journal count does not match the advertised total")
         return collected
 
     async def get_all_transactions(
@@ -306,6 +451,7 @@ class FireflyClient:
                 tx_type=tx_type, start=start, end=end, page=page, limit=100
             ),
             max_pages=max_pages,
+            verify_journals=True,
         )
 
     async def get_categories(self, page: int = 1, limit: int = 100) -> dict[str, Any]:
