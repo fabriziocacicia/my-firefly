@@ -1,3 +1,4 @@
+import logging
 import os
 import tempfile
 import unittest
@@ -233,6 +234,9 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
         settings.STORAGE_DIR = self.orig_storage_dir
         self.engine.dispose()
         self.tmpdir.cleanup()
+
+    def test_startup_migrations_keep_application_loggers_enabled(self):
+        self.assertFalse(logging.getLogger("app.services.refund_accounts").disabled)
 
     def test_create_receipt_price_history_and_freebie(self):
         empty_hist = self.client.get(f"/api/v1/prices/history/{self.pasta_id}")
