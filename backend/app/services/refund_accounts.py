@@ -219,7 +219,7 @@ def forget_deleted_journals(session: Session, journal_ids: set[int]) -> None:
         )):
             session.delete(link)
     if gone:
-        logger.info("Removing %d cached journals deleted in Firefly: %s", len(gone), gone)
+        logger.warning("Removing %d cached journals deleted in Firefly: %s", len(gone), gone)
 
 
 async def retry_refund_account_history(
