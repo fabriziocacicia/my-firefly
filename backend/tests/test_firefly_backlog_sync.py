@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.orm import selectinload
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, Session, col, select
 
@@ -19,7 +20,9 @@ from app.models.price import PriceRecord, SplitMergeGroup
 from app.models.product import ItemFireflyAlias, Product
 from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal, RetiredReceiptPush
 from app.models.tag import ProductTagLink, Tag, TagImplication
+from app.services import firefly_deletions
 from app.services.firefly import FireflyClient
+from app.services.refund_accounts import read_sync_journals
 
 
 class FireflyBacklogSyncTests(unittest.TestCase):
@@ -230,6 +233,8 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         def handler(req):
             if req.url.path == "/api/v1/transactions/55":
                 return httpx.Response(404)
+            if req.url.path == "/api/v1/transactions/56":
+                return httpx.Response(200, json={"data": self.group(56, (561, "transfer", 1, 3))})
             self.assertIn(req.url.path, ["/api/v1/transactions", "/api/v1/accounts/90/transactions"])
             return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
 
@@ -490,6 +495,187 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         self.assertEqual(self.client.delete("/api/v1/accounts/refund-mappings/90").status_code, 204)
         self.assertEqual(kept(), (19, 3, [5, 6, 8]))
 
+    def test_mirroring_stages_whole_receipt_deletion_and_can_roll_back(self):
+        day = date(2024, 1, 1)
+
+        def stored(session):
+            return (
+                {r.id: r.model_dump() for r in session.exec(select(Receipt))},
+                {i.id: i.model_dump() for i in session.exec(select(ReceiptItem))},
+                {p.id: p.model_dump() for p in session.exec(select(PriceRecord))},
+                {l.transaction_journal_id: l.model_dump() for l in session.exec(select(ReceiptItemJournal))},
+            )
+
+        with Session(self.engine) as session:
+            gone = Receipt(firefly_account_id=20, purchase_date=day, total_amount=10, firefly_transaction_id=900)
+            draft = Receipt(firefly_account_id=20, purchase_date=day, total_amount=5)
+            complete = Receipt(firefly_account_id=20, purchase_date=day, total_amount=5, firefly_transaction_id=901)
+            session.add_all([gone, draft, complete])
+            session.flush()
+            for receipt, count in [(gone, 2), (draft, 1), (complete, 1)]:
+                for index in range(count):
+                    line = ReceiptItem(receipt_id=receipt.id, product_id=self.product_id,
+                                       paid_price=5, regular_price=5, line_total=5)
+                    session.add(line)
+                    session.flush()
+                    session.add(PriceRecord(
+                        receipt_item_id=line.id, product_id=self.product_id, firefly_account_id=20,
+                        recorded_date=day, source_type="receipt", paid_price=5, regular_price=5,
+                    ))
+                    if receipt.firefly_transaction_id is not None:
+                        session.add(ReceiptItemJournal(
+                            transaction_journal_id=receipt.firefly_transaction_id * 10 + index,
+                            receipt_item_id=line.id, firefly_transaction_id=receipt.firefly_transaction_id,
+                        ))
+            session.add(PriceRecord(
+                product_id=self.product_id, firefly_account_id=20, recorded_date=day,
+                source_type="manual", firefly_transaction_id=900, paid_price=5, regular_price=5,
+            ))
+            session.commit()
+            loaded = session.exec(select(Receipt).options(selectinload(Receipt.items))).all()
+            self.assertEqual({r.id: len(r.items) for r in loaded}, {gone.id: 2, draft.id: 1, complete.id: 1})
+            initial = stored(session)
+            gone_lines = {iid for iid, row in initial[1].items() if row["receipt_id"] == gone.id}
+            expected = (
+                {rid: row for rid, row in initial[0].items() if rid != gone.id},
+                {iid: row for iid, row in initial[1].items() if iid not in gone_lines},
+                {pid: row for pid, row in initial[2].items() if row["receipt_item_id"] not in gone_lines},
+                {jid: row for jid, row in initial[3].items() if row["receipt_item_id"] not in gone_lines},
+            )
+            deleted = firefly_deletions.FireflyDeletions(groups={900})
+            with self.assertLogs("app.services.firefly_deletions", "INFO") as logs:
+                firefly_deletions.mirror_firefly_deletions(session, deleted)
+            self.assertEqual(stored(session), expected)
+            self.assertEqual(logs.output, [
+                f"INFO:app.services.firefly_deletions:Staging receipt deletion: receipt_id={gone.id} "
+                "store_account_id=20 purchase_date=2024-01-01 lines_removed=2 "
+                "total_before=10.00 total_after=0.00"
+            ])
+            session.rollback()
+            self.assertEqual(stored(session), initial)
+            firefly_deletions.mirror_firefly_deletions(session, deleted)
+            session.commit()
+
+        with Session(self.engine) as session:
+            self.assertEqual(stored(session), expected)
+            firefly_deletions.mirror_firefly_deletions(session, deleted)
+            session.commit()
+            self.assertEqual(stored(session), expected)
+
+    def test_mirroring_requires_all_non_null_receipt_groups_to_be_deleted(self):
+        with Session(self.engine) as session:
+            split = Receipt(firefly_account_id=20, total_amount=5, payment_mode="split_vouchers",
+                            firefly_transaction_id=902, firefly_voucher_transaction_id=903,
+                            source_account_id=1, voucher_account_id=2, voucher_count=1)
+            voucher_only = Receipt(firefly_account_id=20, total_amount=5, payment_mode="split_vouchers",
+                                   firefly_voucher_transaction_id=904, voucher_account_id=2, voucher_count=1)
+            session.add_all([split, voucher_only])
+            session.flush()
+            for receipt in (split, voucher_only):
+                line = ReceiptItem(receipt_id=receipt.id, product_id=self.product_id, paid_price=5, line_total=5)
+                session.add(line)
+                session.flush()
+                session.add(PriceRecord(receipt_item_id=line.id, product_id=self.product_id,
+                                        firefly_account_id=20, paid_price=5, regular_price=5))
+                if receipt is split:
+                    session.add(ReceiptItemJournal(transaction_journal_id=902, receipt_item_id=line.id,
+                                                   firefly_transaction_id=902))
+                    session.add(FireflySyncedSplit(
+                        transaction_journal_id=902, firefly_transaction_id=902, tx_date=receipt.purchase_date,
+                        amount_cents=500, description="Item 902", normalized_description="item 902",
+                        firefly_expense_account_id=20,
+                    ))
+            session.commit()
+            initial = {r.id: r.model_dump() for r in session.exec(select(Receipt))}
+            initial_items = {i.id: i.model_dump() for i in session.exec(select(ReceiptItem))}
+            initial_prices = {p.id: p.model_dump() for p in session.exec(select(PriceRecord))}
+            for deleted in (
+                firefly_deletions.FireflyDeletions(),
+                firefly_deletions.FireflyDeletions(journals={902, 903, 904}),
+                firefly_deletions.FireflyDeletions(groups={902}),
+                firefly_deletions.FireflyDeletions(groups={903}),
+            ):
+                firefly_deletions.mirror_firefly_deletions(session, deleted)
+                session.commit()
+                self.assertEqual({r.id: r.model_dump() for r in session.exec(select(Receipt))}, initial)
+                self.assertEqual({i.id: i.model_dump() for i in session.exec(select(ReceiptItem))}, initial_items)
+                self.assertEqual({p.id: p.model_dump() for p in session.exec(select(PriceRecord))}, initial_prices)
+            self.assertIsNone(session.get(FireflySyncedSplit, 902))
+            self.assertIsNone(session.get(ReceiptItemJournal, 902))
+
+            firefly_deletions.mirror_firefly_deletions(
+                session, firefly_deletions.FireflyDeletions(groups={902, 903, 904}),
+            )
+            session.commit()
+            self.assertEqual(session.exec(select(Receipt)).all(), [])
+            self.assertEqual(session.exec(select(ReceiptItem)).all(), [])
+            self.assertEqual(session.exec(select(PriceRecord)).all(), [])
+
+    def test_full_sync_rereads_receipt_groups_without_cached_journals(self):
+        before = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        with Session(self.engine) as session:
+            missing = Receipt(firefly_account_id=20, firefly_transaction_id=900)
+            session.add_all([
+                missing,
+                Receipt(firefly_account_id=20, firefly_transaction_id=901),
+                Receipt(firefly_account_id=20, firefly_transaction_id=902,
+                        firefly_voucher_transaction_id=903, payment_mode="split_vouchers"),
+                Receipt(firefly_account_id=20),
+                FireflySyncState(last_full_sync_at=before, modification_scan_started_at=before),
+            ])
+            session.flush()
+            session.add(RetiredReceiptPush(receipt_id=missing.id, firefly_transaction_id=904))
+            for jid, gid in [(9021, 902), (9041, 904)]:
+                session.add(FireflySyncedSplit(
+                    transaction_journal_id=jid, firefly_transaction_id=gid, tx_date=before.date(),
+                    amount_cents=500, description="Old", normalized_description="old",
+                ))
+            session.commit()
+
+        rereads = []
+
+        def handler(req):
+            self.assertEqual(req.method, "GET")
+            if req.url.path == "/api/v1/transactions":
+                return httpx.Response(200, json={
+                    "data": [self.group(901, (9011, "withdrawal", 1, 20))],
+                    "meta": {"pagination": {"total_pages": 1}},
+                })
+            gid = int(req.url.path.rsplit("/", 1)[1])
+            self.assertIn(gid, (900, 902, 903))
+            rereads.append(gid)
+            if gid == 903:
+                return httpx.Response(200, json={"data": self.group(903, (9031, "withdrawal", 2, 20))})
+            return httpx.Response(404)
+
+        remote = self.use_firefly_transport(handler)
+
+        async def read(full):
+            with Session(self.engine) as session:
+                return await read_sync_journals(
+                    remote, session, full=full, start=None, cursor=before, mappings=[],
+                )
+
+        incoming, deleted = self.client.portal.call(read, True)
+        self.assertCountEqual(rereads, [900, 902, 903])
+        self.assertEqual(set(incoming), {9011, 9031})
+        self.assertEqual(deleted.groups, {900, 902})
+        self.assertEqual(deleted.journals, {9021})
+        with Session(self.engine) as session:
+            self.assertEqual(session.exec(select(FireflySyncedSplit.transaction_journal_id)).all(), [9021, 9041])
+
+        rereads.clear()
+        incoming, deleted = self.client.portal.call(read, False)
+        self.assertEqual(rereads, [])
+        self.assertEqual(set(incoming), {9011})
+        self.assertEqual((deleted.groups, deleted.journals), (set(), set()))
+
+        result = self.client.post("/api/v1/firefly-sync/transactions?mode=full")
+        self.assertEqual(result.status_code, 200, result.text)
+        with Session(self.engine) as session:
+            self.assertEqual(len(session.exec(select(Receipt)).all()), 4)
+            self.assertNotIn(9021, session.exec(select(FireflySyncedSplit.transaction_journal_id)).all())
+
     def test_full_sync_preserves_data_when_group_deletion_is_not_confirmed(self):
         before = datetime(2024, 1, 1, tzinfo=timezone.utc)
         with Session(self.engine) as session:
@@ -536,13 +722,14 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         def handler(req):
             self.assertEqual(req.method, "GET")
             if req.url.path == "/api/v1/transactions/900":
+                if isinstance(response, httpx.HTTPError):
+                    raise response
                 return response
             self.assertEqual(req.url.path, "/api/v1/transactions")
             return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
 
         self.use_firefly_transport(handler)
-        initial = stored()
-        for case, response in [
+        responses = [
             ("wrong_group_id", httpx.Response(200, json={"data": self.group(901, (1235, "withdrawal", 1, 20))})),
             ("missing_data", httpx.Response(200, json={})),
             ("null_data", httpx.Response(200, json={"data": None})),
@@ -553,10 +740,19 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             ("invalid_json", httpx.Response(200, content=b'{"data":')),
             ("invalid_encoding", httpx.Response(200, content=b"\xff")),
             ("empty_group", httpx.Response(200, json={"data": self.group(900)})),
-        ]:
-            result = self.client.post("/api/v1/firefly-sync/transactions?mode=full")
-            self.assertEqual(result.status_code, 502, f"{case}: {result.text}")
-            self.assertEqual(stored(), initial, case)
+            ("server_error", httpx.Response(503)),
+            ("network_error", httpx.ConnectError("Firefly unavailable")),
+        ]
+        for cached in (True, False):
+            if not cached:
+                with Session(self.engine) as session:
+                    session.delete(session.exec(select(FireflySyncedSplit)).one())
+                    session.commit()
+            initial = stored()
+            for case, response in responses:
+                result = self.client.post("/api/v1/firefly-sync/transactions?mode=full")
+                self.assertEqual(result.status_code, 502, f"{case}, cached={cached}: {result.text}")
+                self.assertEqual(stored(), initial, (case, cached))
 
     def test_full_sync_removes_copies_of_journals_deleted_in_firefly_but_fails_on_server_errors(self):
         before = datetime(2024, 1, 1, tzinfo=timezone.utc)

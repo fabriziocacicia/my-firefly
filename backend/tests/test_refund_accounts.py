@@ -199,7 +199,7 @@ class RefundAccountHistoryTests(unittest.IsolatedAsyncioTestCase):
             remote = "app.services.refund_accounts.firefly_client"
             with patch(f"{remote}.get_all_complete_transactions_for_account", return_value=[]), patch(
                 f"{remote}.get_transaction_by_id", return_value=None
-            ), self.assertLogs("app.services.refund_accounts", "WARNING") as logs:
+            ), self.assertLogs("app.services.firefly_deletions", "WARNING") as logs:
                 await backfill_refund_account_history(session, mapping)
             self.assertIn("Removing 1 cached journals deleted in Firefly: [571]", logs.output[0])
             self.assertEqual(session.exec(select(FireflySyncedSplit)).all(), [])

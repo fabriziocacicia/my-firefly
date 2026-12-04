@@ -17,7 +17,7 @@ Done means: after a successful full sync, every pushed receipt (with its lines, 
 and attachments) and every merged purchase corresponds to journals Firefly still holds.
 The lines a deletion touched carry the amounts Firefly holds for them.
 
-## Current behavior (after #62)
+## Current behavior (slice 1 in progress)
 
 - A full sync ([`read_sync_journals`](../../backend/app/services/refund_accounts.py))
   and the refund-account history read
@@ -28,15 +28,25 @@ The lines a deletion touched carry the amounts Firefly holds for them.
     without changes.
   - Groups the companion retired itself are skipped. See the
     [sync decision](./store_refund_accounts.md#verification-and-boundaries).
-- [`forget_deleted_journals`](../../backend/app/services/refund_accounts.py) removes three
+- The full sync also re-reads current receipt groups absent from its lists, including
+  groups never cached and both card/voucher IDs. Each group is re-read only once.
+  History-read and incremental scopes are unchanged.
+- [`forget_deleted_journals`](../../backend/app/services/firefly_deletions.py) removes three
   things: the cached split (unless it is merged), the sync price carrying that journal ID,
   and the receipt-line journal link.
-- These are left behind:
+- These are still left behind by the endpoints:
   - The receipt, its lines, its receipt prices and its attachments. The receipt still
     shows as **Synced**.
   - Voucher/card merges with a deleted member. They keep counting, and every full sync
     re-reads the deleted member's group.
-  - A receipt group deleted before it was ever cached, which is not even detected.
+- The basic
+  [`mirror_firefly_deletions`](../../backend/app/services/firefly_deletions.py) service
+  stages a whole receipt's linked prices, links, lines and receipt for deletion only
+  when every non-null current group is confirmed deleted. It also retains existing
+  journal cleanup. Direct tests cover foreign keys, loaded ORM collections, rollback,
+  idempotence and preservation of manual prices and unrelated receipts.
+  **It is not called by either endpoint yet:** activation waits for attachment,
+  retired-push and legacy-price cleanup. Logs describe staged deletions, not commits.
 - Single-group reads return `None` only for an HTTP `404`. Invalid JSON or a response
   without an object-valued `data` fails the read instead of confirming a deletion.
 - The group-ID check in `_refresh_missing_groups` is covered by the full-sync regression

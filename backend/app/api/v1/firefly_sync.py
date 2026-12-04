@@ -19,10 +19,10 @@ from app.models.firefly_cache import FireflySyncJob, FireflySyncState, FireflySy
 from app.models.product import Product, format_firefly_description
 from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal
 from app.services.firefly import firefly_client
+from app.services.firefly_deletions import forget_deleted_journals
 from app.services.refund_accounts import (
     cache_journals,
     firefly_account_sync_lock,
-    forget_deleted_journals,
     read_sync_journals,
 )
 from app.services.receipt_refunds import receipt_refunds
@@ -237,7 +237,7 @@ async def sync_firefly_transactions(
         except RuntimeError as exc:
             session.rollback()
             raise HTTPException(status_code=502, detail=str(exc)) from exc
-        forget_deleted_journals(session, deleted)
+        forget_deleted_journals(session, deleted.journals)
         if latest and (not state.high_watermark_date or latest > state.high_watermark_date):
             state.high_watermark_date = latest
         if mode == "full":
