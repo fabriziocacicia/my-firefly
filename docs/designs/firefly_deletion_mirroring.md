@@ -49,11 +49,14 @@ The lines a deletion touched carry the amounts Firefly holds for them.
   removed attachments' stored paths. The receipt's retired pushes go too, together with
   the unmerged cached copies of those groups and their prices and links, so they never
   become standalone purchases; a merged retired copy stays until slice 2 handles
-  merges. It also retains existing journal cleanup. Direct tests cover foreign keys,
-  loaded ORM collections, rollback, idempotence, spending, price history and backlog,
-  and preservation of manual prices, unrelated receipts and their retired pushes.
-  **It is not called by either endpoint yet:** activation waits for legacy-price
-  cleanup. Logs describe staged deletions, not commits.
+  merges. Unlinked legacy receipt prices go only when every unpriced line of their
+  cohort is removed and the counts match; otherwise each kept price logs a warning
+  naming the cohort's price IDs. It also retains existing journal cleanup. Direct tests
+  cover foreign keys, loaded ORM collections, rollback, idempotence, spending, price
+  history and backlog, legacy cohorts within and across receipts, and preservation of
+  manual prices, unrelated receipts and their retired pushes.
+  **It is not called by either endpoint yet;** wiring it in is the last slice-1 step.
+  Logs describe staged deletions, not commits.
 - [`remove_unreferenced_attachment_files`](../../backend/app/services/firefly_deletions.py)
   runs after that commit, under SQLite's write lock (`BEGIN IMMEDIATE`). It unlinks only
   paths no attachment still references and that resolve inside `STORAGE_DIR`. A missing

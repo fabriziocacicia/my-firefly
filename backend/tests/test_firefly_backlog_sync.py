@@ -831,6 +831,127 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             self.assertEqual(session.exec(select(PriceRecord)).all(), [])
             self.assertEqual(session.exec(select(ReceiptItemJournal)).all(), [])
 
+    def legacy_item(self, receipt: Receipt, paid: float = 5) -> ReceiptItem:
+        return ReceiptItem(receipt_id=receipt.id, product_id=self.product_id, paid_price=paid,
+                           regular_price=paid, line_total=paid)
+
+    def legacy_price(self, receipt: Receipt, paid: float = 5, **fields) -> PriceRecord:
+        """A pre-0016 receipt price: same pricing as `legacy_item`, no `receipt_item_id`."""
+        return PriceRecord(**{
+            "product_id": self.product_id, "firefly_account_id": receipt.firefly_account_id,
+            "recorded_date": receipt.purchase_date, "notes": receipt.notes, "source_type": "receipt",
+            "paid_price": paid, "regular_price": paid, "quantity": 1, "package_size": 1,
+            "normalized_unit_price": paid, **fields,
+        })
+
+    @staticmethod
+    def kept_legacy_price_logs(price_ids: list[int], removed: int, lines: int) -> list[str]:
+        return [
+            f"WARNING:app.services.firefly_deletions:Keeping legacy price {pid}: cohort prices {price_ids} "
+            f"cannot be matched to the removed lines ({removed} of {lines} unpriced lines removed)"
+            for pid in price_ids
+        ]
+
+    def stored_ids(self, session: Session, model) -> list[int]:
+        return session.exec(select(model.id).order_by(model.id)).all()
+
+    def test_mirroring_removes_a_legacy_receipts_unlinked_prices(self):
+        day = date(2024, 1, 1)
+        with Session(self.engine) as session:
+            legacy = Receipt(firefly_account_id=20, purchase_date=day, total_amount=18, firefly_transaction_id=900)
+            # A linked line priced like a draft's legacy line must not join the draft's cohort.
+            linked = Receipt(firefly_account_id=20, purchase_date=day, total_amount=5, notes="post",
+                             firefly_transaction_id=904)
+            draft = Receipt(firefly_account_id=20, purchase_date=day, total_amount=5, notes="post")
+            session.add_all([legacy, linked, draft])
+            session.flush()
+            line = self.legacy_item(linked)
+            session.add_all([line, self.legacy_item(draft), *(self.legacy_item(legacy, paid) for paid in (5, 5, 8))])
+            session.flush()
+            kept = [self.legacy_price(draft), PriceRecord(
+                product_id=self.product_id, firefly_account_id=20, recorded_date=day, source_type="manual",
+                firefly_transaction_id=900, paid_price=5, regular_price=5,
+            )]
+            session.add_all([*kept, self.legacy_price(linked, receipt_item_id=line.id),
+                             *(self.legacy_price(legacy, paid) for paid in (5, 5, 8))])
+            session.commit()
+            draft_id, kept_ids = draft.id, [price.id for price in kept]
+
+            with self.assertNoLogs("app.services.firefly_deletions", "WARNING"):
+                firefly_deletions.mirror_firefly_deletions(
+                    session, firefly_deletions.FireflyDeletions(groups={900, 904}),
+                )
+            session.commit()
+            self.assertEqual(self.stored_ids(session, Receipt), [draft_id])
+            self.assertEqual(self.stored_ids(session, PriceRecord), kept_ids)
+
+    def test_mirroring_removes_a_legacy_cohort_across_receipts_only_with_all_its_lines(self):
+        day = date(2024, 1, 1)
+        with Session(self.engine) as session:
+            receipts = [Receipt(firefly_account_id=20, purchase_date=day, total_amount=5, notes="Spesa",
+                                firefly_transaction_id=gid) for gid in (901, 902)]
+            session.add_all(receipts)
+            session.flush()
+            prices = [self.legacy_price(receipt) for receipt in receipts]
+            session.add_all([*(self.legacy_item(receipt) for receipt in receipts), *prices])
+            session.commit()
+            receipt_ids, price_ids = [r.id for r in receipts], [p.id for p in prices]
+
+            for status in ("needs_review", "verified"):
+                with self.subTest(second_price_status=status):
+                    prices[1].verification_status = status
+                    session.commit()
+                    # (b) The second receipt's identical line survives and could own either price.
+                    with self.assertLogs("app.services.firefly_deletions", "WARNING") as logs:
+                        firefly_deletions.mirror_firefly_deletions(
+                            session, firefly_deletions.FireflyDeletions(groups={901}),
+                        )
+                    self.assertEqual(logs.output, self.kept_legacy_price_logs(price_ids, 1, 2))
+                    self.assertEqual(self.stored_ids(session, Receipt), receipt_ids[1:])
+                    self.assertEqual(self.stored_ids(session, PriceRecord), price_ids)
+                    session.rollback()
+
+                    # (a) With every line of the cohort gone, no line is left to own a price.
+                    with self.assertNoLogs("app.services.firefly_deletions", "WARNING"):
+                        firefly_deletions.mirror_firefly_deletions(
+                            session, firefly_deletions.FireflyDeletions(groups={901, 902}),
+                        )
+                    self.assertEqual(self.stored_ids(session, Receipt), [])
+                    self.assertEqual(self.stored_ids(session, PriceRecord), [])
+                    session.rollback()
+
+    def test_mirroring_keeps_legacy_prices_whose_count_differs_from_the_cohort_lines(self):
+        # A surviving draft line counts too: the single price could be its.
+        for lines, prices, surviving in [(1, 2, 0), (2, 1, 0), (1, 1, 1)]:
+            with (
+                self.subTest(lines=lines, prices=prices, surviving=surviving),
+                Session(self.engine) as session,
+            ):
+                day = date(2024, 1, lines + 2 * surviving)
+                receipt = Receipt(firefly_account_id=20, purchase_date=day, total_amount=5 * lines,
+                                  firefly_transaction_id=910 + day.day)
+                draft = Receipt(firefly_account_id=20, purchase_date=day, total_amount=5 * surviving)
+                session.add_all([receipt, draft])
+                session.flush()
+                records = [self.legacy_price(receipt) for _ in range(prices)]
+                session.add_all([*(self.legacy_item(receipt) for _ in range(lines)),
+                                 *(self.legacy_item(draft) for _ in range(surviving)), *records])
+                session.commit()
+                receipt_id, price_ids = receipt.id, [p.id for p in records]
+
+                with self.assertLogs("app.services.firefly_deletions", "WARNING") as logs:
+                    firefly_deletions.mirror_firefly_deletions(
+                        session, firefly_deletions.FireflyDeletions(groups={910 + day.day}),
+                    )
+                session.commit()
+                self.assertEqual(logs.output, self.kept_legacy_price_logs(price_ids, lines, lines + surviving))
+                self.assertIsNone(session.get(Receipt, receipt_id))
+                self.assertEqual(
+                    session.exec(select(PriceRecord.id).where(col(PriceRecord.id).in_(price_ids))
+                                 .order_by(PriceRecord.id)).all(),
+                    price_ids,
+                )
+
     def test_full_sync_rereads_receipt_groups_without_cached_journals(self):
         before = datetime(2024, 1, 1, tzinfo=timezone.utc)
         with Session(self.engine) as session:

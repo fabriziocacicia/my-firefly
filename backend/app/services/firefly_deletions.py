@@ -11,6 +11,7 @@ from app.models.firefly_cache import FireflySyncedSplit
 from app.models.price import PriceRecord
 from app.models.receipt import Receipt, ReceiptAttachment, ReceiptItemJournal, RetiredReceiptPush
 from app.services.firefly_backlog import chunked
+from app.services.receipt_refunds import legacy_price_cohorts
 
 logger = logging.getLogger(__name__)
 
@@ -42,13 +43,40 @@ def forget_deleted_journals(session: Session, journal_ids: set[int]) -> None:
         logger.warning("Removing %d cached journals deleted in Firefly: %s", len(gone), gone)
 
 
+def _remove_legacy_prices(session: Session, removed: set[int]) -> None:
+    """Stage removal of unlinked receipt prices whose whole cohort of lines is removed.
+
+    Run before the linked prices are staged for deletion: once flushed, their lines
+    would look unpriced. Whole receipts are removed, so a cohort whose lines all sit on
+    one receipt goes entirely and the #53 single-receipt rule needs no separate branch.
+    """
+    cohorts = {
+        cohort.key: cohort for batch in chunked(sorted(removed))
+        for cohort in legacy_price_cohorts(session, set(batch))[1]
+    }
+    for cohort in cohorts.values():
+        count = sum(line.id in removed for line in cohort.lines)
+        if not count:
+            continue
+        if count == len(cohort.lines) == len(cohort.prices):
+            for price in cohort.prices:
+                session.delete(price)
+            continue
+        price_ids = sorted(price.id for price in cohort.prices)
+        for price_id in price_ids:
+            logger.warning(
+                "Keeping legacy price %s: cohort prices %s cannot be matched to the removed lines "
+                "(%d of %d unpriced lines removed)", price_id, price_ids, count, len(cohort.lines),
+            )
+
+
 def mirror_firefly_deletions(session: Session, deleted: FireflyDeletions) -> set[str]:
     """Stage journal and basic receipt removals without committing.
 
     A removed receipt takes its retired pushes and the cached copies of their groups
-    along. Returns the stored paths of removed attachments; after committing, pass them
-    to `remove_unreferenced_attachment_files`. Endpoint activation waits for
-    legacy-price cleanup.
+    along, and its legacy prices when their owner is certain. Returns the stored paths
+    of removed attachments; after committing, pass them to
+    `remove_unreferenced_attachment_files`. Neither endpoint calls it yet.
     """
     receipts: dict[int | None, Receipt] = {}
     for batch in chunked(sorted(deleted.groups)):
@@ -78,6 +106,7 @@ def mirror_firefly_deletions(session: Session, deleted: FireflyDeletions) -> set
         return set()
 
     items = [item for receipt in receipts.values() for item in receipt.items]
+    _remove_legacy_prices(session, {item.id for item in items if item.id is not None})
     for batch in chunked([item.id for item in items]):
         for price in session.exec(select(PriceRecord).where(col(PriceRecord.receipt_item_id).in_(batch))):
             session.delete(price)
