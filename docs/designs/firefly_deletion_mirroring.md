@@ -37,8 +37,12 @@ The lines a deletion touched carry the amounts Firefly holds for them.
   - Voucher/card merges with a deleted member. They keep counting, and every full sync
     re-reads the deleted member's group.
   - A receipt group deleted before it was ever cached, which is not even detected.
-- The group-ID check in `_refresh_missing_groups` has no test. Removing it leaves the
-  whole suite green (verified 2026-12-03).
+- Single-group reads return `None` only for an HTTP `404`. Invalid JSON or a response
+  without an object-valued `data` fails the read instead of confirming a deletion.
+- The group-ID check in `_refresh_missing_groups` is covered by the full-sync regression
+  in [`test_firefly_backlog_sync.py`](../../backend/tests/test_firefly_backlog_sync.py).
+  Removing the check makes the test fail; rejected responses preserve cached splits,
+  prices, line-journal links and sync markers.
 - Legacy data:
   - Receipts pushed before migration `0016` have no line-journal links.
   - Their prices have no `receipt_item_id`, because `0016` had no backfill.

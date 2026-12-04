@@ -490,6 +490,74 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         self.assertEqual(self.client.delete("/api/v1/accounts/refund-mappings/90").status_code, 204)
         self.assertEqual(kept(), (19, 3, [5, 6, 8]))
 
+    def test_full_sync_preserves_data_when_group_deletion_is_not_confirmed(self):
+        before = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        with Session(self.engine) as session:
+            session.add(FireflySyncState(
+                last_full_sync_at=before, last_incremental_sync_at=before,
+                modification_scan_started_at=before, high_watermark_date=before.date(),
+            ))
+            receipt = Receipt(firefly_account_id=20, purchase_date=before.date(), total_amount=5,
+                              firefly_transaction_id=900)
+            session.add(receipt)
+            session.flush()
+            line = ReceiptItem(receipt_id=receipt.id, product_id=self.product_id, paid_price=5,
+                               regular_price=5, line_total=5)
+            session.add(line)
+            session.flush()
+            session.add_all([
+                FireflySyncedSplit(
+                    transaction_journal_id=1234, firefly_transaction_id=900, tx_date=before.date(),
+                    amount_cents=500, description="Old", normalized_description="old",
+                    firefly_expense_account_id=20, linked_product_id=self.product_id,
+                ),
+                PriceRecord(
+                    product_id=self.product_id, firefly_account_id=20, recorded_date=before.date(),
+                    transaction_journal_id=1234, source_type="firefly_sync", paid_price=5, regular_price=5,
+                ),
+                PriceRecord(
+                    product_id=self.product_id, firefly_account_id=20, recorded_date=before.date(),
+                    receipt_item_id=line.id, source_type="receipt", paid_price=5, regular_price=5,
+                ),
+                ReceiptItemJournal(transaction_journal_id=1234, receipt_item_id=line.id,
+                                   firefly_transaction_id=900),
+            ])
+            session.commit()
+
+        def stored():
+            with Session(self.engine) as session:
+                return (
+                    {s.transaction_journal_id: s.model_dump() for s in session.exec(select(FireflySyncedSplit))},
+                    {p.id: p.model_dump() for p in session.exec(select(PriceRecord))},
+                    {l.transaction_journal_id: l.model_dump() for l in session.exec(select(ReceiptItemJournal))},
+                    session.get(FireflySyncState, 1).model_dump(),
+                )
+
+        def handler(req):
+            self.assertEqual(req.method, "GET")
+            if req.url.path == "/api/v1/transactions/900":
+                return response
+            self.assertEqual(req.url.path, "/api/v1/transactions")
+            return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
+
+        self.use_firefly_transport(handler)
+        initial = stored()
+        for case, response in [
+            ("wrong_group_id", httpx.Response(200, json={"data": self.group(901, (1235, "withdrawal", 1, 20))})),
+            ("missing_data", httpx.Response(200, json={})),
+            ("null_data", httpx.Response(200, json={"data": None})),
+            ("array_body", httpx.Response(200, json=[])),
+            ("null_body", httpx.Response(200, content=b"null")),
+            ("array_data", httpx.Response(200, json={"data": []})),
+            ("scalar_data", httpx.Response(200, json={"data": False})),
+            ("invalid_json", httpx.Response(200, content=b'{"data":')),
+            ("invalid_encoding", httpx.Response(200, content=b"\xff")),
+            ("empty_group", httpx.Response(200, json={"data": self.group(900)})),
+        ]:
+            result = self.client.post("/api/v1/firefly-sync/transactions?mode=full")
+            self.assertEqual(result.status_code, 502, f"{case}: {result.text}")
+            self.assertEqual(stored(), initial, case)
+
     def test_full_sync_removes_copies_of_journals_deleted_in_firefly_but_fails_on_server_errors(self):
         before = datetime(2024, 1, 1, tzinfo=timezone.utc)
         with Session(self.engine) as session:
@@ -1038,6 +1106,49 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         # Null category_name omitted cleanly from PUT payload, and fallback group_title synthesized for multi-split
         self.assertNotIn("category_name", captured_puts[0][1]["transactions"][0])
         self.assertEqual(captured_puts[0][1]["group_title"], "Conad - 2026-11-22")
+
+    def test_link_job_records_malformed_transaction_response_without_aborting_other_groups(self):
+        with Session(self.engine) as session:
+            for jid, gid in [(1234, 900), (1235, 901)]:
+                session.add(FireflySyncedSplit(
+                    transaction_journal_id=jid, firefly_transaction_id=gid,
+                    tx_date=date(2021, 1, 3), amount_cents=500,
+                    description=f"Item {jid}", normalized_description=f"item {jid}",
+                    firefly_expense_account_id=20,
+                ))
+            session.commit()
+
+        def handler(req):
+            if req.method == "GET" and req.url.path == "/api/v1/transactions/900":
+                return httpx.Response(200, json={"data": None})
+            self.assertEqual(req.url.path, "/api/v1/transactions/901")
+            self.assertIn(req.method, ("GET", "PUT"))
+            return httpx.Response(200, json={"data": self.group(901, (1235, "withdrawal", 1, 20))})
+
+        remote = self.use_firefly_transport(handler)
+        self.enterContext(patch("app.services.firefly_sync_jobs.firefly_client", remote))
+        response = self.client.post(
+            "/api/v1/firefly-sync/backlog/link",
+            json={"product_id": self.product_id, "transaction_journal_ids": [1234, 1235]},
+        )
+        self.assertEqual(response.status_code, 202, response.text)
+        job = self._wait_for_job(response.json()["id"])
+        self.assertEqual(
+            (job["status"], job["processed_transactions"], job["updated_transactions"], job["failed_count"]),
+            ("completed_with_errors", 2, 1, 1),
+        )
+        self.assertIsNone(job["error_message"])
+        self.assertEqual(len(job["failed_transactions"]), 1)
+        failure = job["failed_transactions"][0]
+        self.assertEqual(failure["firefly_transaction_id"], 900)
+        self.assertIn("invalid transaction group", failure["error"])
+        with Session(self.engine) as session:
+            self.assertEqual(
+                dict(session.exec(select(FireflySyncedSplit.transaction_journal_id,
+                                         FireflySyncedSplit.linked_product_id)).all()),
+                {1234: None, 1235: self.product_id},
+            )
+            self.assertEqual(session.exec(select(PriceRecord.transaction_journal_id)).all(), [1235])
 
     def test_async_job_conflict_dismiss_sse_stream_and_startup_recovery(self):
         from app.services.firefly_sync_jobs import mark_interrupted_sync_jobs_failed

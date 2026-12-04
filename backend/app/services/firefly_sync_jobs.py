@@ -519,8 +519,8 @@ async def _rewrite_single_firefly_transaction(
 
         await firefly_client.update_transaction(ff_tx_id, put_body)
         return matched_jids, skipped_jids, None
-    except httpx.HTTPError as exc:
-        err_msg = _format_httpx_error(exc)
+    except (httpx.HTTPError, RuntimeError) as exc:
+        err_msg = _format_httpx_error(exc) if isinstance(exc, httpx.HTTPError) else str(exc)
         logger.warning(
             "Failed rewriting Firefly transaction %s: %s",
             ff_tx_id,
