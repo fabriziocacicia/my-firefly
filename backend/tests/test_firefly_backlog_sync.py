@@ -764,6 +764,73 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             self.assertEqual(session.exec(select(Receipt)).all(), [])
             self.assertEqual(session.exec(select(ReceiptAttachment)).all(), [])
 
+    def test_mirroring_removes_retired_pushes_and_their_cached_copies(self):
+        self.enterContext(patch("app.services.firefly_backlog.firefly_client.resolve_expense_account_names",
+                                new_callable=AsyncMock, return_value={20: "Store"}))
+        day = date(2024, 1, 1)
+        with Session(self.engine) as session:
+            # R was force re-pushed from group 400 to 401; K's retired group 410 must stay hidden.
+            repushed = Receipt(firefly_account_id=20, purchase_date=day, total_amount=5, firefly_transaction_id=401)
+            kept = Receipt(firefly_account_id=20, purchase_date=day, total_amount=0)
+            session.add_all([repushed, kept])
+            session.flush()
+            line = ReceiptItem(receipt_id=repushed.id, product_id=self.product_id,
+                               paid_price=5, regular_price=5, line_total=5)
+            session.add(line)
+            session.flush()
+            session.add(PriceRecord(
+                receipt_item_id=line.id, product_id=self.product_id, firefly_account_id=20, recorded_date=day,
+                source_type="receipt", paid_price=5, regular_price=5, normalized_unit_price=5,
+            ))
+            session.add_all([
+                RetiredReceiptPush(firefly_transaction_id=400, receipt_id=repushed.id),
+                RetiredReceiptPush(firefly_transaction_id=410, receipt_id=kept.id),
+            ])
+            for jid in (4001, 4011):
+                session.add(ReceiptItemJournal(transaction_journal_id=jid, receipt_item_id=line.id,
+                                               firefly_transaction_id=jid // 10))
+            for jid, linked in [(4001, True), (4002, False), (4101, False), (5001, False)]:
+                session.add(FireflySyncedSplit(
+                    transaction_journal_id=jid, firefly_transaction_id=jid // 10, tx_type="withdrawal",
+                    tx_date=day, amount_cents=500, description="Item", normalized_description="item",
+                    firefly_category_name="Groceries", firefly_source_account_id=1, firefly_expense_account_id=20,
+                    linked_product_id=self.product_id if linked else None,
+                ))
+            session.add(PriceRecord(
+                product_id=self.product_id, firefly_account_id=20, recorded_date=day, transaction_journal_id=4001,
+                firefly_transaction_id=400, source_type="firefly_sync", paid_price=5, regular_price=5,
+                normalized_unit_price=5,
+            ))
+            session.commit()
+            kept_id = kept.id
+
+        def surfaces():
+            stats = self.client.get("/api/v1/analytics/tags").json()
+            history = self.client.get(f"/api/v1/prices/history/{self.product_id}").json()["records"]
+            backlog = {
+                status: sorted(j for g in self.client.get("/api/v1/firefly-sync/backlog",
+                                                          params={"status": status}).json()["groups"]
+                               for j in g["journal_ids"])
+                for status in ("unassociated", "linked")
+            }
+            return (stats["total_spend"], stats["total_purchases"]), [r["source_type"] for r in history], backlog
+
+        hidden = {"unassociated": [5001], "linked": []}
+        self.assertEqual(surfaces(), ((5, 1), ["receipt"], hidden))
+        with Session(self.engine) as session:
+            firefly_deletions.mirror_firefly_deletions(session, firefly_deletions.FireflyDeletions(groups={401}))
+            session.commit()
+
+        self.assertEqual(surfaces(), ((0, 0), [], hidden))
+        with Session(self.engine) as session:
+            self.assertEqual([r.id for r in session.exec(select(Receipt))], [kept_id])
+            self.assertEqual([(r.firefly_transaction_id, r.receipt_id) for r in session.exec(select(RetiredReceiptPush))],
+                             [(410, kept_id)])
+            self.assertEqual(session.exec(select(FireflySyncedSplit.transaction_journal_id)
+                                          .order_by(FireflySyncedSplit.transaction_journal_id)).all(), [4101, 5001])
+            self.assertEqual(session.exec(select(PriceRecord)).all(), [])
+            self.assertEqual(session.exec(select(ReceiptItemJournal)).all(), [])
+
     def test_full_sync_rereads_receipt_groups_without_cached_journals(self):
         before = datetime(2024, 1, 1, tzinfo=timezone.utc)
         with Session(self.engine) as session:

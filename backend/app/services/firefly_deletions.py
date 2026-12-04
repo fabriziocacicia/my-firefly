@@ -9,7 +9,7 @@ from sqlmodel import Session, col, select
 from app.core.config import settings
 from app.models.firefly_cache import FireflySyncedSplit
 from app.models.price import PriceRecord
-from app.models.receipt import Receipt, ReceiptAttachment, ReceiptItemJournal
+from app.models.receipt import Receipt, ReceiptAttachment, ReceiptItemJournal, RetiredReceiptPush
 from app.services.firefly_backlog import chunked
 
 logger = logging.getLogger(__name__)
@@ -45,11 +45,11 @@ def forget_deleted_journals(session: Session, journal_ids: set[int]) -> None:
 def mirror_firefly_deletions(session: Session, deleted: FireflyDeletions) -> set[str]:
     """Stage journal and basic receipt removals without committing.
 
-    Returns the stored paths of removed attachments; after committing, pass them to
-    `remove_unreferenced_attachment_files`. Endpoint activation waits for retired-push
-    and legacy-price cleanup.
+    A removed receipt takes its retired pushes and the cached copies of their groups
+    along. Returns the stored paths of removed attachments; after committing, pass them
+    to `remove_unreferenced_attachment_files`. Endpoint activation waits for
+    legacy-price cleanup.
     """
-    forget_deleted_journals(session, deleted.journals)
     receipts: dict[int | None, Receipt] = {}
     for batch in chunked(sorted(deleted.groups)):
         for receipt in session.exec(select(Receipt).where(
@@ -62,6 +62,18 @@ def mirror_firefly_deletions(session: Session, deleted: FireflyDeletions) -> set
             }
             if groups and groups <= deleted.groups:
                 receipts[receipt.id] = receipt
+    retired = [
+        push for batch in chunked(list(receipts))
+        for push in session.exec(select(RetiredReceiptPush).where(col(RetiredReceiptPush.receipt_id).in_(batch)))
+    ]
+    retired_journals = {
+        jid for batch in chunked(sorted(push.firefly_transaction_id for push in retired))
+        for jid in session.exec(select(FireflySyncedSplit.transaction_journal_id).where(
+            col(FireflySyncedSplit.firefly_transaction_id).in_(batch),
+        ))
+    }
+    # Without their retired pushes, cached copies would become standalone purchases.
+    forget_deleted_journals(session, deleted.journals | retired_journals)
     if not receipts:
         return set()
 
@@ -76,6 +88,8 @@ def mirror_firefly_deletions(session: Session, deleted: FireflyDeletions) -> set
         for attachment in session.exec(select(ReceiptAttachment).where(col(ReceiptAttachment.receipt_id).in_(batch))):
             stored_paths.add(attachment.stored_path)
             session.delete(attachment)
+    for push in retired:
+        session.delete(push)
     session.flush()
     for item in items:
         session.delete(item)
