@@ -247,6 +247,77 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         with Session(self.engine) as session:
             self.assertEqual(session.exec(select(FireflySyncedSplit.transaction_journal_id)).one(), 551)
 
+    def test_history_read_404_forgets_every_cached_journal_of_the_group(self):
+        day = date(2024, 1, 1)
+        with Session(self.engine) as session:
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            receipt = Receipt(firefly_account_id=20, purchase_date=day, total_amount=10, firefly_transaction_id=56)
+            session.add(receipt)
+            session.flush()
+            # 561 was redirected to the refund account; 562 stays outside its history scope.
+            for jid, gid, dest in [(561, 56, 90), (562, 56, 20), (571, 57, 20)]:
+                session.add(FireflySyncedSplit(
+                    transaction_journal_id=jid, firefly_transaction_id=gid, tx_type="withdrawal",
+                    tx_date=day, amount_cents=500, description=f"Item {jid}", normalized_description=f"item {jid}",
+                    firefly_source_account_id=1, firefly_expense_account_id=dest,
+                ))
+                session.add(PriceRecord(
+                    product_id=self.product_id, firefly_account_id=20, recorded_date=day,
+                    transaction_journal_id=jid, source_type="firefly_sync", paid_price=5, regular_price=5,
+                ))
+                if gid == 56:
+                    line = ReceiptItem(receipt_id=receipt.id, product_id=self.product_id,
+                                       paid_price=5, regular_price=5, line_total=5)
+                    session.add(line)
+                    session.flush()
+                    session.add(PriceRecord(
+                        receipt_item_id=line.id, product_id=self.product_id, firefly_account_id=20,
+                        recorded_date=day, source_type="receipt", paid_price=5, regular_price=5,
+                    ))
+                    session.add(ReceiptItemJournal(transaction_journal_id=jid, receipt_item_id=line.id,
+                                                   firefly_transaction_id=gid))
+            session.commit()
+
+        def stored():
+            with Session(self.engine) as session:
+                return (
+                    {s.transaction_journal_id: s.model_dump() for s in session.exec(select(FireflySyncedSplit))},
+                    {p.id: p.model_dump() for p in session.exec(select(PriceRecord))},
+                    {l.transaction_journal_id: l.model_dump() for l in session.exec(select(ReceiptItemJournal))},
+                    {r.id: r.model_dump() for r in session.exec(select(Receipt))},
+                    {i.id: i.model_dump() for i in session.exec(select(ReceiptItem))},
+                )
+
+        reread = httpx.Response(503)
+
+        def handler(req):
+            self.assertEqual(req.method, "GET")
+            if req.url.path == "/api/v1/transactions/56":
+                return reread
+            self.assertEqual(req.url.path, "/api/v1/accounts/90/transactions")
+            return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
+
+        remote = self.use_firefly_transport(handler)
+        initial = stored()
+        url = "/api/v1/accounts/refund-mappings/90/history"
+        with patch("app.services.refund_accounts.firefly_client", remote):
+            self.assertEqual(self.client.post(url).status_code, 502)
+            self.assertEqual(stored(), initial)
+            with Session(self.engine) as session:
+                self.assertEqual(session.get(RefundAccountMapping, 90).history_status, "failed")
+
+            reread = httpx.Response(404)
+            result = self.client.post(url)
+        self.assertEqual(result.status_code, 200, result.text)
+        splits, prices, links, receipts, items = initial
+        self.assertEqual(stored(), (
+            {571: splits[571]},
+            {pid: row for pid, row in prices.items() if row["transaction_journal_id"] in (None, 571)},
+            {},
+            receipts,
+            items,
+        ))
+
     def test_legacy_refund_choice_is_scoped_persistent_and_idempotent(self):
         day = date(2026, 1, 21)
         with Session(self.engine) as session:

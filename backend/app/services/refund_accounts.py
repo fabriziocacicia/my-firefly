@@ -11,7 +11,7 @@ from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncedSplit
 from app.models.receipt import Receipt, RetiredReceiptPush
 from app.services.firefly import FireflyClient, firefly_client
-from app.services.firefly_backlog import fetch_splits_by_journal_ids
+from app.services.firefly_backlog import chunked, fetch_splits_by_journal_ids
 from app.services.firefly_deletions import FireflyDeletions, forget_deleted_journals
 from app.services.firefly_transaction_utils import (
     JournalRows,
@@ -33,10 +33,14 @@ def _cached_journals_to_refresh():
 
 
 async def _refresh_missing_groups(
-    client: FireflyClient, incoming: JournalRows, cached_ids: Iterable[tuple[int, int]],
+    client: FireflyClient, session: Session, incoming: JournalRows, cached_ids: Iterable[tuple[int, int]],
     liability_ids: set[int], group_ids: Iterable[int] = (),
 ) -> FireflyDeletions:
-    """Re-read absent journals and extra groups; only a 404 confirms a whole group gone."""
+    """Re-read absent journals and extra groups; only a 404 confirms a whole group gone.
+
+    Every cached journal of a confirmed group counts as deleted, including journals
+    outside the caller's read scope.
+    """
     missing: dict[int, set[int]] = {gid: set() for gid in sorted(group_ids)}
     for jid, gid in cached_ids:
         if jid not in incoming:
@@ -55,6 +59,10 @@ async def _refresh_missing_groups(
         for jid, row in rows.items():
             if jid in incoming or jid in jids or _in_sync_scope(row[1], liability_ids):
                 incoming[jid] = row
+    for batch in chunked(sorted(deleted.groups)):
+        deleted.journals.update(session.exec(select(FireflySyncedSplit.transaction_journal_id).where(
+            col(FireflySyncedSplit.firefly_transaction_id).in_(batch)
+        )))
     return deleted
 
 
@@ -83,7 +91,7 @@ async def read_sync_journals(
         }
         listed_groups = {gid for gid, _ in incoming.values()}
         deleted = await _refresh_missing_groups(
-            client, incoming, session.exec(_cached_journals_to_refresh()), liability_ids,
+            client, session, incoming, session.exec(_cached_journals_to_refresh()), liability_ids,
             group_ids=receipt_groups - listed_groups,
         )
     elif liability_ids and cursor is not None:
@@ -121,7 +129,9 @@ async def backfill_refund_account_history(
         (FireflySyncedSplit.firefly_source_account_id == account_id)
         | (FireflySyncedSplit.firefly_expense_account_id == account_id)
     )
-    deleted = await _refresh_missing_groups(firefly_client, incoming, session.exec(cached_ids), {account_id})
+    deleted = await _refresh_missing_groups(
+        firefly_client, session, incoming, session.exec(cached_ids), {account_id},
+    )
     now = datetime.now(timezone.utc)
     cache_journals(session, incoming, now)
     forget_deleted_journals(session, deleted.journals)

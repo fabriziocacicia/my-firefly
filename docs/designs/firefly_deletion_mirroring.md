@@ -24,6 +24,9 @@ The lines a deletion touched carry the amounts Firefly holds for them.
   ([`backfill_refund_account_history`](../../backend/app/services/refund_accounts.py))
   re-read by group ID every **cached** journal that is missing from their lists.
   - A 404, or a well-formed group without the journal, confirms the deletion.
+  - A 404 also confirms every cached journal of that group, including journals outside
+    the refund account that the history read does not re-read. Their unmerged copies
+    are forgotten in the same commit.
   - Any other error, a malformed group, or a group with a different ID fails the read
     without changes.
   - Groups the companion retired itself are skipped. See the
