@@ -1,6 +1,6 @@
 from datetime import date
 from typing import List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PositiveInt, field_validator
 
 
 class CategoryBacklogCount(BaseModel):
@@ -176,8 +176,22 @@ class RefundCandidate(BaseModel):
     is_discount: bool
 
 
+class OrphanPriceLine(BaseModel):
+    receipt_id: int
+    receipt_item_id: int
+    paid_price: float
+
+
+class OrphanPrice(BaseModel):
+    price_record_id: int
+    paid_price: float
+    verification_status: str
+    notes: str | None
+
+
 class RefundReviewCase(BaseModel):
-    kind: Literal["ambiguous_receipt", "unmatched_receipt", "partial_receipt", "partial_merge", "unmatched_price"]
+    kind: Literal["ambiguous_receipt", "unmatched_receipt", "partial_receipt", "partial_merge", "unmatched_price",
+                  "orphan_price"]
     journal_ids: list[int]
     store_account_id: int | None
     purchase_date: date | None
@@ -188,6 +202,11 @@ class RefundReviewCase(BaseModel):
     receipt_item_id: int | None = None
     merge_group_id: int | None = None
     candidates: list[RefundCandidate] = Field(default_factory=list)
+    # orphan_price only: the store, day and product group's unpriced lines and unlinked prices,
+    # and how many of those prices are surplus.
+    lines: list[OrphanPriceLine] = Field(default_factory=list)
+    prices: list[OrphanPrice] = Field(default_factory=list)
+    orphan_count: int = 0
 
 
 class RefundReviewPage(BaseModel):
@@ -197,3 +216,14 @@ class RefundReviewPage(BaseModel):
 
 class RefundReviewSelection(BaseModel):
     receipt_item_id: int = Field(gt=0)
+
+
+class OrphanPriceDeletion(BaseModel):
+    price_record_ids: list[PositiveInt] = Field(min_length=1)
+
+    @field_validator("price_record_ids")
+    @classmethod
+    def _distinct(cls, ids: list[int]) -> list[int]:
+        if len(set(ids)) != len(ids):
+            raise ValueError("price_record_ids must not repeat a price")
+        return ids

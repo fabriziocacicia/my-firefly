@@ -3,10 +3,11 @@ from sqlmodel import Session, col, select
 
 from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncedSplit
-from app.models.firefly_backlog_schemas import RefundReviewCase
+from app.models.firefly_backlog_schemas import OrphanPrice, OrphanPriceLine, RefundReviewCase
 from app.models.price import PriceRecord, SplitMergeGroup
+from app.models.product import Product
 from app.models.receipt import ReceiptItemJournal, RetiredReceiptPush
-from app.services.receipt_refunds import ReceiptRefunds
+from app.services.receipt_refunds import ReceiptRefunds, orphan_price_groups
 
 
 def _mapped_endpoint() -> ColumnElement[bool]:
@@ -67,7 +68,26 @@ def refund_review_cases(session: Session, receipts: ReceiptRefunds) -> list[Refu
                 store_account_id=members[0].firefly_account_id if members else None,
                 amount=round(sum(r.paid_price for r in members), 2) if members else None,
             ))
-    return sorted(cases, key=lambda case: (case.kind, case.journal_ids, case.receipt_item_id or 0, case.merge_group_id or 0))
+    cases.extend(_orphan_price_cases(session))
+    return sorted(cases, key=lambda case: (case.kind, case.journal_ids, case.receipt_item_id or 0, case.merge_group_id or 0,
+                                           [price.price_record_id for price in case.prices]))
+
+
+def _orphan_price_cases(session: Session) -> list[RefundReviewCase]:
+    groups = orphan_price_groups(session)
+    names = dict(session.exec(select(Product.id, Product.name).where(
+        col(Product.id).in_({group.key[2] for group in groups})
+    )).all())
+    return [RefundReviewCase(
+        kind="orphan_price", journal_ids=[], store_account_id=group.key[0], purchase_date=group.key[1],
+        description=names[group.key[2]],
+        lines=[OrphanPriceLine(receipt_id=line.receipt_id, receipt_item_id=line.id, paid_price=line.paid_price)
+               for line in sorted(group.lines, key=lambda line: line.id)],
+        prices=[OrphanPrice(price_record_id=price.id, paid_price=price.paid_price,
+                            verification_status=price.verification_status, notes=price.notes)
+                for price in group.prices],
+        orphan_count=len(group.prices) - len(group.lines),
+    ) for group in groups]
 
 
 def is_excluded_purchase_split(receipts: ReceiptRefunds) -> ColumnElement[bool]:

@@ -34,7 +34,7 @@ def _price_key(item: ReceiptItem | PriceRecord):
 
 @dataclass
 class LegacyPriceCohort:
-    """Unpriced lines and unlinked receipt prices sharing store, day, notes and pricing."""
+    """Unpriced lines and unlinked receipt prices sharing store, day and either notes and pricing or product."""
     key: tuple
     lines: list[ReceiptItem]
     prices: list[PriceRecord]
@@ -55,12 +55,33 @@ def legacy_price_cohorts(session: Session, candidates: set[int]) -> tuple[set[in
     scoped = select(ReceiptItem.product_id, Receipt.purchase_date, Receipt.firefly_account_id).join(
         Receipt, col(Receipt.id) == col(ReceiptItem.receipt_id)
     ).where(col(ReceiptItem.id).in_(candidates))
+    return _legacy_price_cohorts(session, scoped)
+
+
+def orphan_price_groups(session: Session) -> list[LegacyPriceCohort]:
+    """Return the (store, day, product) groups with more unlinked prices than unpriced lines, possibly none.
+
+    Reviewing a price may change its notes or pricing but never its store, day or product, so a
+    corrected price must stay grouped with the line it came from.
+    """
+    scoped = select(PriceRecord.product_id, PriceRecord.recorded_date, PriceRecord.firefly_account_id).where(
+        PriceRecord.source_type == "receipt", col(PriceRecord.receipt_item_id).is_(None),
+    )
+    groups = _legacy_price_cohorts(session, scoped, by_pricing=False)[1]
+    return [group for group in groups if len(group.prices) > len(group.lines)]
+
+
+def _legacy_price_cohorts(session: Session, scoped, by_pricing: bool = True) -> tuple[set[int], list[LegacyPriceCohort]]:
+    """Group the lines and receipt prices of the (product, date, account) triples `scoped` selects."""
+    def key(account, day, notes, item: ReceiptItem | PriceRecord):
+        return (account, day, notes, _price_key(item)) if by_pricing else (account, day, item.product_id)
+
     lines = session.exec(select(ReceiptItem, Receipt).join(Receipt).where(
         tuple_(ReceiptItem.product_id, Receipt.purchase_date, Receipt.firefly_account_id).in_(scoped)
     ))
     by_key = defaultdict(list)
     for item, receipt in lines:
-        by_key[receipt.firefly_account_id, receipt.purchase_date, receipt.notes, _price_key(item)].append(item)
+        by_key[key(receipt.firefly_account_id, receipt.purchase_date, receipt.notes, item)].append(item)
 
     prices = session.exec(select(PriceRecord).where(
         PriceRecord.source_type == "receipt",
@@ -72,7 +93,7 @@ def legacy_price_cohorts(session: Session, candidates: set[int]) -> tuple[set[in
         if price.receipt_item_id is not None:
             priced.add(price.receipt_item_id)
         else:
-            unlinked[price.firefly_account_id, price.recorded_date, price.notes, _price_key(price)].append(price)
+            unlinked[key(price.firefly_account_id, price.recorded_date, price.notes, price)].append(price)
     return priced, [
         LegacyPriceCohort(key, [i for i in by_key[key] if i.id not in priced], records)
         for key, records in unlinked.items()

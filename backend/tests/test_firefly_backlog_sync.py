@@ -952,6 +952,203 @@ class FireflyBacklogSyncTests(unittest.TestCase):
                     price_ids,
                 )
 
+    def review_queue(self) -> dict:
+        return self.client.get("/api/v1/firefly-sync/backlog/refund-reviews").json()
+
+    def backlog_review_count(self) -> int:
+        return self.client.get("/api/v1/firefly-sync/backlog").json()["refund_review_count"]
+
+    def delete_orphan_prices(self, price_ids: list[int]) -> httpx.Response:
+        return self.client.post("/api/v1/firefly-sync/backlog/orphan-prices/delete",
+                                json={"price_record_ids": price_ids})
+
+    def stored_price_ids(self) -> list[int]:
+        with Session(self.engine) as session:
+            return self.stored_ids(session, PriceRecord)
+
+    def test_orphan_price_case_follows_a_partly_mirrored_cohort_until_one_price_is_deleted(self):
+        for deleted in (0, 1):
+            with self.subTest(deleted=deleted):
+                day = date(2024, 2, 1 + deleted)
+                with Session(self.engine) as session:
+                    receipts = [Receipt(firefly_account_id=20, purchase_date=day, total_amount=5, notes="Spesa",
+                                        firefly_transaction_id=920 + 2 * deleted + i) for i in range(2)]
+                    session.add_all(receipts)
+                    session.flush()
+                    lines = [self.legacy_item(receipt) for receipt in receipts]
+                    prices = [self.legacy_price(receipt, verification_status=status)
+                              for receipt, status in zip(receipts, ("verified", "needs_review"), strict=True)]
+                    session.add_all([*lines, *prices])
+                    session.commit()
+                    price_ids = [price.id for price in prices]
+                    survivor = {"receipt_id": receipts[1].id, "receipt_item_id": lines[1].id, "paid_price": 5.0}
+                    with self.assertLogs("app.services.firefly_deletions", "WARNING"):
+                        firefly_deletions.mirror_firefly_deletions(
+                            session, firefly_deletions.FireflyDeletions(groups={receipts[0].firefly_transaction_id}),
+                        )
+                    session.commit()
+                    before = self.stored_ids(session, PriceRecord)
+
+                self.assertEqual(self.review_queue(), {"total": 1, "items": [{
+                    "kind": "orphan_price", "journal_ids": [], "store_account_id": 20,
+                    "purchase_date": str(day), "description": "Mele Rosse Bio", "amount": None,
+                    "firefly_transaction_id": None, "receipt_id": None, "receipt_item_id": None,
+                    "merge_group_id": None, "candidates": [], "lines": [survivor],
+                    "prices": [
+                        {"price_record_id": price_ids[0], "paid_price": 5.0, "verification_status": "verified",
+                         "notes": "Spesa"},
+                        {"price_record_id": price_ids[1], "paid_price": 5.0, "verification_status": "needs_review",
+                         "notes": "Spesa"},
+                    ],
+                    "orphan_count": 1,
+                }]})
+                self.assertEqual(self.backlog_review_count(), 1)
+
+                self.assertEqual(self.delete_orphan_prices(price_ids).status_code, 409)
+                self.assertEqual(self.stored_price_ids(), before)
+                res = self.delete_orphan_prices([price_ids[deleted]])
+                self.assertEqual(res.status_code, 204, res.text)
+                self.assertEqual(self.review_queue(), {"total": 0, "items": []})
+                self.assertEqual(self.backlog_review_count(), 0)
+                self.assertEqual(self.stored_price_ids(), [pid for pid in before if pid != price_ids[deleted]])
+
+    def test_orphan_price_case_without_remaining_lines_lets_every_price_go(self):
+        with Session(self.engine) as session:
+            receipt = Receipt(firefly_account_id=20, purchase_date=date(2024, 2, 10), total_amount=5,
+                              firefly_transaction_id=930)
+            session.add(receipt)
+            session.flush()
+            prices = [self.legacy_price(receipt) for _ in range(2)]
+            session.add_all([self.legacy_item(receipt), *prices])
+            session.commit()
+            price_ids = [price.id for price in prices]
+            with self.assertLogs("app.services.firefly_deletions", "WARNING"):
+                firefly_deletions.mirror_firefly_deletions(session, firefly_deletions.FireflyDeletions(groups={930}))
+            session.commit()
+
+        case, = self.review_queue()["items"]
+        self.assertEqual((case["lines"], [p["price_record_id"] for p in case["prices"]], case["orphan_count"]),
+                         ([], price_ids, 2))
+        res = self.delete_orphan_prices(price_ids)
+        self.assertEqual(res.status_code, 204, res.text)
+        self.assertEqual(self.review_queue(), {"total": 0, "items": []})
+        self.assertEqual(self.stored_price_ids(), [])
+
+    def test_orphan_price_deletion_rechecks_the_group_and_deletes_nothing_on_rejection(self):
+        days = [date(2024, 3, d) for d in (1, 2, 3)]
+        with Session(self.engine) as session:
+            # Unbalanced before any deletion: one draft line, three prices; then one line, two prices.
+            # The third day is balanced. Linked, manual and sync prices share the first group's store, day and product.
+            drafts = [Receipt(firefly_account_id=20, purchase_date=day, total_amount=5) for day in days]
+            linked = Receipt(firefly_account_id=20, purchase_date=days[0], total_amount=5, firefly_transaction_id=950)
+            session.add_all([*drafts, linked])
+            session.flush()
+            linked_line = self.legacy_item(linked)
+            session.add_all([linked_line, *(self.legacy_item(draft) for draft in drafts)])
+            session.flush()
+            orphans = [self.legacy_price(drafts[0]) for _ in range(3)]
+            other = [self.legacy_price(drafts[1]) for _ in range(2)]
+            balanced = self.legacy_price(drafts[2])
+            outsiders = [
+                self.legacy_price(linked, receipt_item_id=linked_line.id),
+                self.legacy_price(drafts[0], source_type="manual"),
+                self.legacy_price(drafts[0], source_type="firefly_sync", transaction_journal_id=9501,
+                                  firefly_transaction_id=950),
+            ]
+            session.add_all([*orphans, *other, balanced, *outsiders])
+            session.commit()
+            orphans, other = [p.id for p in orphans], [p.id for p in other]
+            balanced, outsiders = balanced.id, [p.id for p in outsiders]
+            stored = self.stored_ids(session, PriceRecord)
+
+        queue = self.review_queue()
+        self.assertEqual(
+            [(c["kind"], c["purchase_date"], [p["price_record_id"] for p in c["prices"]], c["orphan_count"])
+             for c in queue["items"]],
+            [("orphan_price", str(days[0]), orphans, 2), ("orphan_price", str(days[1]), other, 1)],
+        )
+        self.assertEqual(self.backlog_review_count(), 2)
+
+        for price_ids, status in [
+            *(([outsider], 409) for outsider in [*outsiders, balanced]),
+            ([orphans[0], other[0]], 409),
+            (orphans, 409),
+            ([orphans[0], 999_999], 404),
+            ([], 422), ([orphans[0], orphans[0]], 422), ([0], 422), ([-1], 422),
+        ]:
+            with self.subTest(price_ids=price_ids):
+                self.assertEqual(self.delete_orphan_prices(price_ids).status_code, status)
+        self.assertEqual(self.stored_price_ids(), stored)
+
+        # The case offered two prices; another request deleted one before this confirmation.
+        self.assertEqual(self.delete_orphan_prices([orphans[0]]).status_code, 204)
+        self.assertEqual(self.delete_orphan_prices(orphans[1:]).status_code, 409)
+        self.assertEqual(self.delete_orphan_prices([orphans[0]]).status_code, 404)
+        self.assertEqual(self.stored_price_ids(), stored[1:])
+        self.assertEqual(self.delete_orphan_prices([orphans[1]]).status_code, 204)
+        self.assertEqual([c["prices"][0]["price_record_id"] for c in self.review_queue()["items"]], [other[0]])
+
+    def test_orphan_price_case_groups_by_store_day_and_product_so_a_corrected_price_keeps_its_line(self):
+        day = date(2024, 4, 10)
+        with Session(self.engine) as session:
+            gone, twin = (Receipt(firefly_account_id=20, purchase_date=day, total_amount=5, notes="Spesa",
+                                  firefly_transaction_id=group) for group in (960, 961))
+            kept = Receipt(firefly_account_id=20, purchase_date=day, total_amount=4, notes="Spesa")
+            session.add_all([gone, twin, kept])
+            session.flush()
+            twin_line, kept_line = self.legacy_item(twin), self.legacy_item(kept, paid=4)
+            prices = [self.legacy_price(gone), self.legacy_price(twin), self.legacy_price(kept, paid=4)]
+            session.add_all([self.legacy_item(gone), twin_line, kept_line, *prices])
+            session.commit()
+            (gone_id, twin_id, kept_id), lines = [p.id for p in prices], [
+                {"receipt_id": line.receipt_id, "receipt_item_id": line.id, "paid_price": line.paid_price}
+                for line in (twin_line, kept_line)
+            ]
+
+        # Reviewing a price changes its pricing key, never its line, store, day or product.
+        res = self.client.patch(f"/api/v1/prices/{kept_id}",
+                                json={"quantity": 0.5, "unit": "kg", "notes": "Spesa corretta"})
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(self.review_queue(), {"total": 0, "items": []})
+
+        with Session(self.engine) as session:
+            with self.assertLogs("app.services.firefly_deletions", "WARNING"):
+                firefly_deletions.mirror_firefly_deletions(session, firefly_deletions.FireflyDeletions(groups={960}))
+            session.commit()
+
+        case, = self.review_queue()["items"]
+        self.assertEqual(
+            (case["lines"], [(p["price_record_id"], p["paid_price"]) for p in case["prices"]], case["orphan_count"]),
+            (lines, [(gone_id, 5.0), (twin_id, 5.0), (kept_id, 4.0)], 1),
+        )
+        self.assertEqual(self.delete_orphan_prices([gone_id, kept_id]).status_code, 409)
+        res = self.delete_orphan_prices([gone_id])
+        self.assertEqual(res.status_code, 204, res.text)
+        self.assertEqual(self.review_queue(), {"total": 0, "items": []})
+        self.assertEqual(self.stored_price_ids(), [twin_id, kept_id])
+
+    def test_orphan_and_unmatched_price_cases_of_one_refunded_cohort_resolve_together(self):
+        day = date(2024, 4, 1)
+        with Session(self.engine) as session:
+            receipt = Receipt(firefly_account_id=20, purchase_date=day, total_amount=5, firefly_transaction_id=940)
+            session.add_all([receipt, RefundAccountMapping(liability_account_id=90, store_account_id=20)])
+            session.flush()
+            prices = [self.legacy_price(receipt) for _ in range(2)]
+            session.add_all([self.legacy_item(receipt), *prices, FireflySyncedSplit(
+                transaction_journal_id=9401, firefly_transaction_id=940, tx_date=day, amount_cents=500,
+                description="Mele Rosse Bio", normalized_description="mele rosse bio",
+                firefly_expense_account_id=90, firefly_source_account_id=1,
+            )])
+            session.commit()
+            price_ids = [price.id for price in prices]
+
+        self.assertEqual([c["kind"] for c in self.review_queue()["items"]], ["orphan_price", "unmatched_price"])
+        self.assertEqual(self.backlog_review_count(), 2)
+        res = self.delete_orphan_prices([price_ids[1]])
+        self.assertEqual(res.status_code, 204, res.text)
+        # One line, one identical price: the cohort is interchangeable again.
+        self.assertEqual(self.review_queue(), {"total": 0, "items": []})
+
     def test_full_sync_rereads_receipt_groups_without_cached_journals(self):
         before = datetime(2024, 1, 1, tzinfo=timezone.utc)
         with Session(self.engine) as session:
