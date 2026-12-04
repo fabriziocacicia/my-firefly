@@ -1,13 +1,17 @@
+import hashlib
 import logging
 import os
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import alembic.config
+import filetype
 import httpx
 import pillow_heif
 from alembic import command
@@ -29,7 +33,8 @@ from app.models.company import Company, CompanyAccountLink
 from app.models.firefly_cache import FireflySyncedSplit
 from app.models.price import PriceRecord
 from app.models.product import Brand, Product
-from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal
+from app.models.receipt import Receipt, ReceiptAttachment, ReceiptItem, ReceiptItemJournal
+from app.services import firefly_deletions
 from app.services.pricing import compute_deal_analysis, normalize_unit_price
 
 pillow_heif.register_heif_opener()
@@ -448,6 +453,142 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
         )
         self.assertEqual(stream_res.status_code, 200)
         self.assertEqual(stream_res.headers["content-type"], "image/jpeg")
+
+    def add_receipt(self) -> int:
+        with Session(self.engine) as session:
+            receipt = Receipt(firefly_account_id=self.active_account_id)
+            session.add(receipt)
+            session.commit()
+            return receipt.id
+
+    @staticmethod
+    def png_attachment() -> tuple[bytes, str]:
+        buffer = BytesIO()
+        Image.new("RGB", (2, 2), color=(10, 20, 30)).save(buffer, format="PNG")
+        payload = buffer.getvalue()
+        sha256 = hashlib.sha256(payload).hexdigest()
+        return payload, f"{sha256[:2]}/{sha256}.png"
+
+    def fast_fail_engine(self):
+        """A second connection pool whose lock attempts fail instead of waiting."""
+        engine = create_engine(
+            f"sqlite:///{self.db_path}",
+            connect_args={"check_same_thread": False, "timeout": 0},
+        )
+        self.addCleanup(engine.dispose)
+        return engine
+
+    def test_attachment_cleanup_keeps_a_file_an_upload_is_committing(self):
+        receipt_id = self.add_receipt()
+        payload, stored_path = self.png_attachment()
+        written, release = threading.Event(), threading.Event()
+        write_bytes = Path.write_bytes
+
+        def write_then_pause(path, data):
+            result = write_bytes(path, data)
+            written.set()
+            release.wait(5)
+            return result
+
+        with (
+            patch.object(Path, "write_bytes", autospec=True, side_effect=write_then_pause),
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            upload = pool.submit(
+                self.client.post, f"/api/v1/receipts/{receipt_id}/attachments",
+                files={"file": ("photo.png", payload, "image/png")},
+            )
+            try:
+                self.assertTrue(written.wait(5))
+                with (
+                    Session(self.fast_fail_engine()) as session,
+                    self.assertLogs("app.services.firefly_deletions", "WARNING") as logs,
+                ):
+                    firefly_deletions.remove_unreferenced_attachment_files(session, {stored_path})
+                self.assertTrue((self.storage_dir / stored_path).exists())
+            finally:
+                release.set()
+            response = upload.result(5)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(logs.output, [
+            "WARNING:app.services.firefly_deletions:Storage lock unavailable; keeping attachment "
+            f"files ['{stored_path}']: database is locked",
+        ])
+        with Session(self.engine) as session:
+            firefly_deletions.remove_unreferenced_attachment_files(session, {stored_path})
+        download = self.client.get(f"/api/v1/receipts/{receipt_id}/attachments/{response.json()['id']}")
+        self.assertEqual((download.status_code, download.content), (200, payload))
+
+    def test_upload_reports_busy_storage_while_attachment_cleanup_holds_the_lock(self):
+        receipt_id = self.add_receipt()
+        payload, stored_path = self.png_attachment()
+        leftover = self.storage_dir / stored_path
+        leftover.parent.mkdir(parents=True)
+        leftover.write_bytes(payload)
+        checked, release = threading.Event(), threading.Event()
+        unlink = Path.unlink
+
+        def pause_then_unlink(path, missing_ok=False):
+            checked.set()
+            release.wait(5)
+            return unlink(path, missing_ok=missing_ok)
+
+        def remove_leftover():
+            with Session(self.engine) as session:
+                firefly_deletions.remove_unreferenced_attachment_files(session, {stored_path})
+
+        fast_engine = self.fast_fail_engine()
+
+        def fast_fail_session():
+            with Session(fast_engine) as session:
+                yield session
+
+        app.dependency_overrides[get_session] = fast_fail_session
+        url = f"/api/v1/receipts/{receipt_id}/attachments"
+        files = {"file": ("photo.png", payload, "image/png")}
+        with (
+            patch.object(Path, "unlink", autospec=True, side_effect=pause_then_unlink),
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            removal = pool.submit(remove_leftover)
+            try:
+                self.assertTrue(checked.wait(5))
+                busy = self.client.post(url, files=files)
+            finally:
+                release.set()
+            removal.result(5)
+
+        self.assertEqual((busy.status_code, busy.json()), (503, {"detail": "Attachment storage is busy; retry the upload"}))
+        self.assertFalse(leftover.exists())
+        with Session(self.engine) as session:
+            self.assertEqual(session.exec(select(ReceiptAttachment)).all(), [])
+        retry = self.client.post(url, files=files)
+        self.assertEqual(retry.status_code, 200, retry.text)
+        download = self.client.get(f"{url}/{retry.json()['id']}")
+        self.assertEqual((download.status_code, download.content), (200, payload))
+
+    def test_upload_fails_without_a_reference_when_its_receipt_is_deleted_meanwhile(self):
+        receipt_id = self.add_receipt()
+        payload, stored_path = self.png_attachment()
+        guess = filetype.guess
+
+        def delete_receipt_then_guess(data):
+            with Session(self.engine) as session:
+                session.delete(session.get(Receipt, receipt_id))
+                session.commit()
+            return guess(data)
+
+        with patch("app.api.v1.receipts.filetype.guess", side_effect=delete_receipt_then_guess):
+            response = self.client.post(
+                f"/api/v1/receipts/{receipt_id}/attachments",
+                files={"file": ("photo.png", payload, "image/png")},
+            )
+
+        self.assertEqual((response.status_code, response.json()), (404, {"detail": "Receipt not found"}))
+        self.assertFalse((self.storage_dir / stored_path).exists())
+        with Session(self.engine) as session:
+            self.assertEqual(session.exec(select(ReceiptAttachment)).all(), [])
 
     def journal_links(self, group_id):
         with Session(self.engine) as session:

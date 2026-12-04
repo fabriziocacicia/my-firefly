@@ -44,12 +44,24 @@ The lines a deletion touched carry the amounts Firefly holds for them.
     re-reads the deleted member's group.
 - The basic
   [`mirror_firefly_deletions`](../../backend/app/services/firefly_deletions.py) service
-  stages a whole receipt's linked prices, links, lines and receipt for deletion only
-  when every non-null current group is confirmed deleted. It also retains existing
-  journal cleanup. Direct tests cover foreign keys, loaded ORM collections, rollback,
-  idempotence and preservation of manual prices and unrelated receipts.
-  **It is not called by either endpoint yet:** activation waits for attachment,
-  retired-push and legacy-price cleanup. Logs describe staged deletions, not commits.
+  stages a whole receipt's linked prices, links, attachment rows, lines and receipt for
+  deletion only when every non-null current group is confirmed deleted, and returns the
+  removed attachments' stored paths. It also retains existing journal cleanup. Direct
+  tests cover foreign keys, loaded ORM collections, rollback, idempotence and
+  preservation of manual prices and unrelated receipts.
+  **It is not called by either endpoint yet:** activation waits for retired-push and
+  legacy-price cleanup. Logs describe staged deletions, not commits.
+- [`remove_unreferenced_attachment_files`](../../backend/app/services/firefly_deletions.py)
+  runs after that commit, under SQLite's write lock (`BEGIN IMMEDIATE`). It unlinks only
+  paths no attachment still references and that resolve inside `STORAGE_DIR`. A missing
+  file is ignored; an unsafe path or a failed unlink logs a warning and keeps the commit.
+  It refuses to run inside an open transaction. If the lock is busy, it keeps every file
+  and logs a warning listing them.
+- Attachment upload holds the same lock from a fresh receipt check through the
+  attachment commit; reading, validation and conversion happen before. A busy lock
+  returns `503` before anything is written. A receipt deleted meanwhile returns `404`
+  without a file or row. Tests on two connections to a file database pause each side
+  in both orders.
 - Single-group reads return `None` only for an HTTP `404`. Invalid JSON or a response
   without an object-valued `data` fails the read instead of confirming a deletion.
 - The group-ID check in `_refresh_missing_groups` is covered by the full-sync regression
@@ -124,6 +136,9 @@ Two special cases:
   - A file is deleted after the commit, and only when no remaining attachment references
     that path.
   - If deleting a file fails, the failure is logged and does not undo the commit.
+  - Uploads and file removal take SQLite's write lock, so a file cannot be removed
+    while an upload of the same content is committing. An upload that cannot take the
+    lock returns `503`; a removal that cannot take it keeps the files.
 
 A receipt never pushed to Firefly (no group ID) is never touched.
 

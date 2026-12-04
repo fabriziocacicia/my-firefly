@@ -1,8 +1,10 @@
 import json
+import tempfile
 import threading
 import time
 import unittest
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -12,13 +14,14 @@ from sqlalchemy.orm import selectinload
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, Session, col, select
 
+from app.core.config import settings
 from app.core.database import configure_sqlite_pragmas, get_session
 from app.main import app
 from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncJob, FireflySyncState, FireflySyncedSplit
 from app.models.price import PriceRecord, SplitMergeGroup
 from app.models.product import ItemFireflyAlias, Product
-from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal, RetiredReceiptPush
+from app.models.receipt import Receipt, ReceiptAttachment, ReceiptItem, ReceiptItemJournal, RetiredReceiptPush
 from app.models.tag import ProductTagLink, Tag, TagImplication
 from app.services import firefly_deletions
 from app.services.firefly import FireflyClient
@@ -681,6 +684,85 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             self.assertEqual(session.exec(select(Receipt)).all(), [])
             self.assertEqual(session.exec(select(ReceiptItem)).all(), [])
             self.assertEqual(session.exec(select(PriceRecord)).all(), [])
+
+    def attachment_storage(self, files: dict[str, bytes]) -> Path:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "receipts"
+        self.enterContext(patch.object(settings, "STORAGE_DIR", str(root)))
+        for stored_path, data in files.items():
+            (root / stored_path).parent.mkdir(parents=True, exist_ok=True)
+            (root / stored_path).write_bytes(data)
+        return root
+
+    @staticmethod
+    def attachment(receipt_id: int, stored_path: str) -> ReceiptAttachment:
+        return ReceiptAttachment(receipt_id=receipt_id, filename="photo.jpg", stored_path=stored_path,
+                                 file_type="image/jpeg", file_size_bytes=1, sha256_hash="unused")
+
+    def test_mirroring_removes_attachments_and_only_unreferenced_files_after_commit(self):
+        files = {"aa/own.jpg": b"own", "bb/shared.jpg": b"shared", "../outside.jpg": b"outside"}
+        root = self.attachment_storage(files)
+        gone_paths = {"aa/own.jpg", "bb/shared.jpg", "cc/missing.jpg", "../outside.jpg"}
+        with Session(self.engine) as session:
+            gone = Receipt(firefly_account_id=20, total_amount=5, firefly_transaction_id=900)
+            kept = Receipt(firefly_account_id=20, total_amount=5)
+            session.add_all([gone, kept])
+            session.flush()
+            session.add_all([self.attachment(gone.id, path) for path in sorted(gone_paths)])
+            shared = self.attachment(kept.id, "bb/shared.jpg")
+            session.add(shared)
+            session.commit()
+            kept_id, shared_id = kept.id, shared.id
+            self.assertEqual(len(gone.attachments), 4)
+            deleted = firefly_deletions.FireflyDeletions(groups={900})
+
+            self.assertEqual(firefly_deletions.mirror_firefly_deletions(session, deleted), gone_paths)
+            with self.assertRaises(RuntimeError):
+                firefly_deletions.remove_unreferenced_attachment_files(session, gone_paths)
+            session.rollback()
+            self.assertEqual(len(session.exec(select(ReceiptAttachment)).all()), 5)
+            self.assertEqual({path: (root / path).read_bytes() for path in files}, files)
+
+            self.assertEqual(firefly_deletions.mirror_firefly_deletions(session, deleted), gone_paths)
+            session.commit()
+            with self.assertLogs("app.services.firefly_deletions", "WARNING") as logs:
+                firefly_deletions.remove_unreferenced_attachment_files(session, gone_paths)
+
+        self.assertEqual(logs.output, [
+            "WARNING:app.services.firefly_deletions:Skipping attachment path outside storage: ../outside.jpg",
+        ])
+        self.assertFalse((root / "aa/own.jpg").exists())
+        self.assertEqual((root / "../outside.jpg").read_bytes(), b"outside")
+        with Session(self.engine) as session:
+            self.assertEqual([(a.id, a.receipt_id) for a in session.exec(select(ReceiptAttachment))],
+                             [(shared_id, kept_id)])
+        response = self.client.get(f"/api/v1/receipts/{kept_id}/attachments/{shared_id}")
+        self.assertEqual((response.status_code, response.content), (200, b"shared"))
+
+    def test_attachment_file_cleanup_logs_unlink_errors_and_keeps_the_commit(self):
+        root = self.attachment_storage({"aa/own.jpg": b"own"})
+        with Session(self.engine) as session:
+            gone = Receipt(firefly_account_id=20, total_amount=5, firefly_transaction_id=900)
+            session.add(gone)
+            session.flush()
+            session.add(self.attachment(gone.id, "aa/own.jpg"))
+            session.commit()
+            paths = firefly_deletions.mirror_firefly_deletions(
+                session, firefly_deletions.FireflyDeletions(groups={900}),
+            )
+            session.commit()
+            with (
+                patch.object(Path, "unlink", autospec=True, side_effect=PermissionError("read-only")),
+                self.assertLogs("app.services.firefly_deletions", "WARNING") as logs,
+            ):
+                firefly_deletions.remove_unreferenced_attachment_files(session, paths)
+
+        self.assertEqual(logs.output, [
+            "WARNING:app.services.firefly_deletions:Could not remove attachment file aa/own.jpg: read-only",
+        ])
+        self.assertEqual((root / "aa/own.jpg").read_bytes(), b"own")
+        with Session(self.engine) as session:
+            self.assertEqual(session.exec(select(Receipt)).all(), [])
+            self.assertEqual(session.exec(select(ReceiptAttachment)).all(), [])
 
     def test_full_sync_rereads_receipt_groups_without_cached_journals(self):
         before = datetime(2024, 1, 1, tzinfo=timezone.utc)

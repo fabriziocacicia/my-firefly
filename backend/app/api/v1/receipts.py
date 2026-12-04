@@ -13,6 +13,7 @@ import pillow_heif
 from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, col, select
 
@@ -450,6 +451,8 @@ async def upload_receipt_attachment(
     receipt = session.get(Receipt, receipt_id)
     if not receipt:
         raise HTTPException(status_code=404, detail="Receipt not found")
+    # Expire the receipt so the locked recheck below sees a deletion made meanwhile.
+    session.rollback()
 
     raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
@@ -485,6 +488,18 @@ async def upload_receipt_attachment(
     dest_path = (storage_root / stored_path).resolve()
     if storage_root not in dest_path.parents:
         raise HTTPException(status_code=400, detail="Invalid attachment storage path")
+
+    # Hold SQLite's write lock from the receipt check through the attachment commit, so
+    # attachment file cleanup cannot remove this content-addressed file meanwhile.
+    try:
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    except OperationalError as exc:
+        session.rollback()
+        logger.warning("Attachment upload for receipt %s found storage busy: %s", receipt_id, exc.orig)
+        raise HTTPException(status_code=503, detail="Attachment storage is busy; retry the upload")
+    if session.get(Receipt, receipt_id) is None:
+        session.rollback()
+        raise HTTPException(status_code=404, detail="Receipt not found")
 
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     dest_path.write_bytes(payload_bytes)

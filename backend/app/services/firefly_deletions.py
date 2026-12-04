@@ -1,12 +1,15 @@
 import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, col, select
 
+from app.core.config import settings
 from app.models.firefly_cache import FireflySyncedSplit
 from app.models.price import PriceRecord
-from app.models.receipt import Receipt, ReceiptItemJournal
+from app.models.receipt import Receipt, ReceiptAttachment, ReceiptItemJournal
 from app.services.firefly_backlog import chunked
 
 logger = logging.getLogger(__name__)
@@ -39,10 +42,12 @@ def forget_deleted_journals(session: Session, journal_ids: set[int]) -> None:
         logger.warning("Removing %d cached journals deleted in Firefly: %s", len(gone), gone)
 
 
-def mirror_firefly_deletions(session: Session, deleted: FireflyDeletions) -> None:
+def mirror_firefly_deletions(session: Session, deleted: FireflyDeletions) -> set[str]:
     """Stage journal and basic receipt removals without committing.
 
-    Endpoint activation waits for attachment, retired-push and legacy-price cleanup.
+    Returns the stored paths of removed attachments; after committing, pass them to
+    `remove_unreferenced_attachment_files`. Endpoint activation waits for retired-push
+    and legacy-price cleanup.
     """
     forget_deleted_journals(session, deleted.journals)
     receipts: dict[int | None, Receipt] = {}
@@ -58,7 +63,7 @@ def mirror_firefly_deletions(session: Session, deleted: FireflyDeletions) -> Non
             if groups and groups <= deleted.groups:
                 receipts[receipt.id] = receipt
     if not receipts:
-        return
+        return set()
 
     items = [item for receipt in receipts.values() for item in receipt.items]
     for batch in chunked([item.id for item in items]):
@@ -66,6 +71,11 @@ def mirror_firefly_deletions(session: Session, deleted: FireflyDeletions) -> Non
             session.delete(price)
         for link in session.exec(select(ReceiptItemJournal).where(col(ReceiptItemJournal.receipt_item_id).in_(batch))):
             session.delete(link)
+    stored_paths: set[str] = set()
+    for batch in chunked(list(receipts)):
+        for attachment in session.exec(select(ReceiptAttachment).where(col(ReceiptAttachment.receipt_id).in_(batch))):
+            stored_paths.add(attachment.stored_path)
+            session.delete(attachment)
     session.flush()
     for item in items:
         session.delete(item)
@@ -81,3 +91,42 @@ def mirror_firefly_deletions(session: Session, deleted: FireflyDeletions) -> Non
         # Flushed child deletes do not clear an already loaded ORM collection.
         session.expire(receipt, ["items"])
         session.delete(receipt)
+    return stored_paths
+
+
+def remove_unreferenced_attachment_files(session: Session, stored_paths: set[str]) -> None:
+    """Unlink attachment files no remaining attachment row references.
+
+    Call only after committing the attachment deletions. The check and the unlinks run
+    under SQLite's write lock (`BEGIN IMMEDIATE`), which uploads also hold from their
+    receipt check through their attachment commit, so a file cannot be removed while
+    an upload is reusing it. Without the lock nothing is removed.
+    """
+    if not stored_paths:
+        return
+    if session.in_transaction():
+        raise RuntimeError("Commit attachment deletions before removing their files")
+    try:
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    except OperationalError as exc:
+        session.rollback()
+        logger.warning("Storage lock unavailable; keeping attachment files %s: %s", sorted(stored_paths), exc.orig)
+        return
+    try:
+        referenced: set[str] = set()
+        for batch in chunked(sorted(stored_paths)):
+            referenced.update(session.exec(select(ReceiptAttachment.stored_path).where(
+                col(ReceiptAttachment.stored_path).in_(batch),
+            )))
+        storage_root = Path(settings.STORAGE_DIR).resolve()
+        for stored_path in sorted(stored_paths - referenced):
+            file_path = (storage_root / stored_path).resolve()
+            if storage_root not in file_path.parents:
+                logger.warning("Skipping attachment path outside storage: %s", stored_path)
+                continue
+            try:
+                file_path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Could not remove attachment file %s: %s", stored_path, exc)
+    finally:
+        session.rollback()
