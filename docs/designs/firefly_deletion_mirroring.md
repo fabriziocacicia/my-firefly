@@ -1,6 +1,6 @@
 # Spec Delta: Mirror Firefly deletions in receipts, prices and merges — V1
 
-**Status:** Approved  
+**Status:** Approved (amended 2026-12-04: orphan legacy prices, §5)  
 **Issue:** [#64](https://github.com/fabriziocacicia/my-firefly/issues/64)  
 **Extends:** [store refund accounts](./store_refund_accounts.md) (its sync decision and
 its "Never" boundary), [merged voucher purchases](./voucher_split_price_merge.md) and
@@ -132,6 +132,8 @@ Two special cases:
 
   Otherwise none is deleted and a warning lists their IDs. In #53 this case opens an
   `unmatched_price` review, but here the line it would point to no longer exists.
+  While the cohort has more prices than lines, the user decides in Receipt reviews
+  (§5, orphan legacy prices).
 
   One exception: when **every** unpriced line of the cohort is removed and the cohort
   has as many unlinked prices as unpriced lines, all those prices are deleted, whatever
@@ -227,7 +229,7 @@ attributed. The journals a line is short of are then its deleted ones.
 **When a survivor cannot be attributed.** If a group has fewer journals than expected and
 some survivor cannot be attributed uniquely, nothing changes. Instead, a `deleted_split`
 case appears in **Firefly Backlog → Receipt reviews**. This is today's "Refund reviews",
-relabeled because it now holds both kinds; the API path is unchanged.
+relabeled in slice 1 because it no longer holds only refunds; the API path is unchanged.
 
 The case shows:
 - the store, date and receipt;
@@ -242,6 +244,35 @@ copy the last sync read. The counts are re-checked first.
 This also repairs receipts damaged by the #62 sync. Their survivors are linked, so at
 the first full sync the lines that are short of links are reduced or removed
 automatically.
+
+**Orphan legacy prices.** When a legacy cohort (§2) has more unlinked prices than
+unpriced lines, some of its prices belong to no line. Mirroring keeps them when it cannot
+tell which ones they are (§2), so the user decides.
+
+- One `orphan_price` case per such cohort appears in Receipt reviews and counts in the
+  total shown in Firefly Backlog.
+  - Like the other cases, it is computed on every read from all unlinked receipt prices.
+  - Prices kept before this case shipped appear too.
+  - So do cohorts that were already unbalanced before any deletion.
+- The case shows:
+  - the store, date and product;
+  - the cohort's remaining unpriced lines (receipt and line), possibly none;
+  - its unlinked prices (ID, paid price, status and notes);
+  - how many are orphaned: prices − lines.
+- The user selects between one and that many prices; none is preselected.
+  `POST /api/v1/firefly-sync/backlog/orphan-prices/delete` with
+  `{"price_record_ids": [...]}` deletes them.
+  - It runs under the same lock and `BEGIN IMMEDIATE` as the line choice.
+  - It first re-checks that they are unlinked receipt prices of one cohort, and that
+    the cohort still has at least that many more prices than lines.
+  - Responses: `204` on success, `404` if a price does not exist, `409` otherwise. On
+    `404` and `409` nothing is deleted.
+- The case disappears once the cohort's prices no longer outnumber its lines. An orphaned
+  price cannot be kept and dismissed: the case stays until it is deleted.
+- Until then, the prices stay in price history and spending.
+- Not covered: when the removed line had an identical surviving twin (for example on a
+  receipt never pushed), the counts can end up equal. The cohort then looks consistent
+  and only the warning records it.
 
 ### 6. Merges
 
@@ -259,7 +290,11 @@ There is no schema change and no persistent audit trail. The log records:
 - one `INFO` line per mirrored receipt: ID, store, date, lines removed or reduced, and
   the total before and after;
 - one `INFO` line per dissolved merge;
-- one `WARNING` line per legacy price that was kept.
+- one `WARNING` line per legacy price that was kept. Orphaned ones also show in
+  Receipt reviews (§5).
+
+Today the backend configures no logging of its own. Its `INFO` lines are dropped, and
+its warnings reach the container log as bare text (#68).
 
 ## Success criteria
 
@@ -279,18 +314,21 @@ Firefly amounts below come from the current push layout.
 | After (b), the Olio journal is redirected to the store's refund account. | A complete return of the Olio line, not a `partial_receipt` case. |
 | A €2.00 voucher split and a €3.00 card split are merged into €5.00, and the €3.00 journal is deleted. The same holds for a 3-member merge. | The merge is dissolved. €2.00 becomes an ordinary purchase with its own price. The €3.00 split, its price and the €5.00 canonical price are gone. The next full sync does not re-read the deleted group. |
 | A pre-0016 receipt has Latte, Pane and Uova, no links, and prices without line IDs. The Latte split is deleted. | The survivors are attributed by product. Latte and its price are removed, and the total follows Firefly. The Pane and Uova journals are now linked. A second sync changes nothing. |
-| Two pre-0016 receipts from the same store, day and notes each have one identical Latte line. Their unlinked prices differ only in status. **(a)** Both receipts' groups return `404`. **(b)** Only one does. | **(a)** Both receipts and both prices are gone. **(b)** That receipt is gone, both prices stay, and a `WARNING` lists their IDs. |
+| Two pre-0016 receipts from the same store, day and notes each have one identical Latte line. Their unlinked prices differ only in status. **(a)** Both receipts' groups return `404`. **(b)** Only one does. | **(a)** Both receipts and both prices are gone, and no `orphan_price` case appears. **(b)** That receipt is gone, both prices stay, and a `WARNING` lists their IDs. An `orphan_price` case lists one line, both prices and one to delete, and counts in the Firefly Backlog total. Deleting either price removes it and the case, and the other price stays. Selecting both returns `409` and deletes nothing. |
+| A pre-0016 receipt with one Latte line and two identical unlinked prices is deleted in Firefly. | The receipt is gone and both prices stay. The `orphan_price` case lists no lines and two to delete. Deleting both removes them and the case. |
+| Between showing an `orphan_price` case and confirming, another request deletes one of its prices, so fewer prices are orphaned. The user then confirms the full count, or a price outside the cohort. | `409`, and nothing is deleted. A price that no longer exists returns `404`. |
 | A pre-0016 receipt has Mela €1.00 and Mela €0.80 (on offer). One split is deleted and the other's amount is edited in Firefly. | Nothing changes, and one `deleted_split` case appears. After the user assigns the surviving split, the other Mela line is removed at once and the case disappears. |
 | A post-0016 receipt whose deleted journal link was already removed by the #62 sync. | The first full sync reduces or removes the line automatically. |
 | A network error, a `5xx` or a malformed group occurs on any new read. Or an incremental sync runs. | No receipt, line, price, attachment, link or merge changes. |
-| Must **not** change: | Receipts never pushed. Receipts whose groups are complete (legacy receipts get no links). A refund redirect alone. Lines no deletion touched. Manual prices. |
+| Must **not** change: | Receipts never pushed. Receipts whose groups are complete (legacy receipts get no links). A refund redirect alone. Lines no deletion touched. Manual prices. No `orphan_price` case for balanced cohorts, and linked, manual and sync prices are never offered or deleted by it. |
 | Receipt R was re-pushed with force (retired group 400 is cached), then its current group is deleted. | R, its retired-push rows and the cached copies of group 400 are gone. Group 400 never appears as a standalone purchase. |
 
 ## Boundaries (deltas from #53)
 
 - **Supersedes** the #53 rule "Never delete companion evidence (receipts, their lines,
   attachments and prices, manual prices)". The new rule: a receipt, line, receipt price or
-  attachment is removed only by mirroring a confirmed Firefly deletion. Manual prices are
+  attachment is removed only by mirroring a confirmed Firefly deletion. The one exception
+  is an orphaned legacy price the user deletes in Receipt reviews (§5). Manual prices are
   never removed. A line is never removed or changed only because it shares a transaction
   or a product with a deleted one.
 - **Always:**
@@ -327,7 +365,8 @@ Tests use mocked Firefly responses and SQLite, as today.
   which today asserts that the receipt line, its price and merged member 1237 remain.
 - The group-ID test must fail when the check is removed.
 - UI tests:
-  - the review queue: relabeled to Receipt reviews, rendering and saving a
+  - the review queue: relabeled to Receipt reviews; rendering an `orphan_price` case,
+    deleting the selected prices and showing a `409`; rendering and saving a
     `deleted_split` case;
   - the receipt list: never "Partial" after mirroring.
 
@@ -336,7 +375,9 @@ Tests use mocked Firefly responses and SQLite, as today.
 Each slice ships with its tests and keeps the suite green.
 
 1. The group-ID test, detection of receipt groups, and whole-receipt deletion
-   (attachments, retired pushes, legacy prices).
+   (attachments, retired pushes, legacy prices). Also the `orphan_price` case in the
+   review queue, relabeled to Receipt reviews (backend and UI), before the endpoints
+   start mirroring.
 2. Merge dissolution.
 3. Partial deletion when every survivor is linked: packs, lines, totals, conversion to a
    single payment, the lone-half flag and realignment, and expected counts. This also
@@ -358,6 +399,8 @@ After shipping:
   fields, which may differ from the layout Firefly had.
 - A persistent audit trail of removals.
 - Restoring links from a backup taken before the #62 sync (no such backup exists).
+- Configuring backend logging, so that `INFO` lines reach the container log with
+  timestamp, level and logger name (#68).
 
 ## Open questions
 
@@ -368,6 +411,13 @@ Resolved in review:
   warning, unless every one of its unpriced lines is removed and the counts match; then
   all its unlinked prices are deleted. Deleting the closest match was rejected: it breaks
   the unique-evidence rule and could delete a surviving line's price.
+- Kept legacy prices must be visible in the UI, not only in the log (2026-12-04). They
+  show as a computed `orphan_price` case in Receipt reviews. Two alternatives were
+  rejected:
+  - a stored notice: it needs a schema change, and must ship before mirroring is
+    enabled;
+  - marking the prices `needs_review`: it overwrites their status, shows no reason,
+    offers no deletion and clashes with the §4 realignment.
 - A multi-pack line straddling the voucher boundary, when the amounts cannot tell a half
   from a whole pack: a whole pack is assumed lost and the price is flagged `needs_review`.
 - The ±€0.01 basket-discount residue is kept as computed, so
