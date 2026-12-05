@@ -480,8 +480,21 @@ export interface RefundCandidate {
   is_discount: boolean;
 }
 
+export interface OrphanPriceLine {
+  receipt_id: number;
+  receipt_item_id: number;
+  paid_price: number;
+}
+
+export interface OrphanPrice {
+  price_record_id: number;
+  paid_price: number;
+  verification_status: string;
+  notes: string | null;
+}
+
 export interface RefundReviewCase {
-  kind: 'ambiguous_receipt' | 'partial_receipt' | 'partial_merge' | 'unmatched_receipt' | 'unmatched_price';
+  kind: 'ambiguous_receipt' | 'partial_receipt' | 'partial_merge' | 'unmatched_receipt' | 'unmatched_price' | 'orphan_price';
   journal_ids: number[];
   store_account_id: number | null;
   purchase_date: string | null;
@@ -492,6 +505,9 @@ export interface RefundReviewCase {
   receipt_item_id: number | null;
   merge_group_id: number | null;
   candidates: RefundCandidate[];
+  lines: OrphanPriceLine[];
+  prices: OrphanPrice[];
+  orphan_count: number;
 }
 
 export interface RefundReviewPage {

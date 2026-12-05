@@ -293,6 +293,11 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify({ receipt_item_id: receiptItemId }),
       }),
+    deleteOrphanPrices: (priceRecordIds: number[]) =>
+      request<void>('/firefly-sync/backlog/orphan-prices/delete', {
+        method: 'POST',
+        body: JSON.stringify({ price_record_ids: priceRecordIds }),
+      }),
     getAttentionQueue: (
       params?: {
         company_id?: number | null;
