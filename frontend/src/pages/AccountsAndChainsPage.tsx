@@ -13,11 +13,14 @@ import { AccountClassificationModal } from '../components/accounts/AccountClassi
 import { ChainFormModal } from '../components/accounts/ChainFormModal';
 import { ExpenseAccountsTab } from '../components/accounts/ExpenseAccountsTab';
 import { ChainsTab } from '../components/accounts/ChainsTab';
+import { RefundAccountsTab } from '../components/accounts/RefundAccountsTab';
 import { AccountFilter } from '../components/accounts/roleUtils';
-import { AlertCircle, Building2, RefreshCw, Store, Wallet } from 'lucide-react';
+import { AlertCircle, Building2, RefreshCw, RotateCcw, Store, Wallet } from 'lucide-react';
 
+const noAccounts: FireflyExpenseAccount[] = [];
 export const AccountsAndChainsPage: React.FC = () => {
-  const [accounts, setAccounts] = useState<FireflyExpenseAccount[]>([]);
+  const [expenseDirectory, setAccounts] = useState<FireflyExpenseAccount[] | null>(null);
+  const accounts = expenseDirectory ?? noAccounts;
   const [assetAccounts, setAssetAccounts] = useState<FireflyAssetAccount[]>([]);
   const [revenueAccounts, setRevenueAccounts] = useState<FireflyRevenueAccount[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
@@ -25,7 +28,7 @@ export const AccountsAndChainsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<AccountFilter>('all');
-  const [activeTab, setActiveTab] = useState<'accounts' | 'chains' | 'assets'>('accounts');
+  const [activeTab, setActiveTab] = useState<'accounts' | 'chains' | 'assets' | 'refunds'>('accounts');
   const [configuringAsset, setConfiguringAsset] = useState<FireflyAssetAccount | null>(null);
   const [rechargingAsset, setRechargingAsset] = useState<FireflyAssetAccount | null>(null);
 
@@ -53,6 +56,7 @@ export const AccountsAndChainsPage: React.FC = () => {
       if (accsRes.status === 'fulfilled') {
         setAccounts(accsRes.value);
       } else {
+        setAccounts(null);
         console.error('Failed to load accounts:', accsRes.reason);
       }
 
@@ -163,7 +167,7 @@ export const AccountsAndChainsPage: React.FC = () => {
             Accounts & Chains
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Manage Firefly III expense accounts (Chains, Local Businesses, E-Commerce, Services, Persons) and asset accounts / meal vouchers.
+            Manage Firefly III expense accounts, chains, asset accounts, meal vouchers and store refund accounts.
           </p>
         </div>
 
@@ -195,7 +199,7 @@ export const AccountsAndChainsPage: React.FC = () => {
       )}
 
       {/* Tabs */}
-      <div className="mt-6 flex border-b border-slate-200 gap-6 text-sm font-semibold">
+      <div className="mt-6 flex flex-wrap border-b border-slate-200 gap-x-6 gap-y-2 text-sm font-semibold">
         <button
           onClick={() => setActiveTab('accounts')}
           className={`pb-3 border-b-2 flex items-center gap-2 transition ${
@@ -231,6 +235,15 @@ export const AccountsAndChainsPage: React.FC = () => {
           <Wallet className="w-4 h-4" />
           Asset Accounts ({assetAccounts.length})
         </button>
+        <button
+          onClick={() => setActiveTab('refunds')}
+          className={`pb-3 border-b-2 flex items-center gap-2 transition ${
+            activeTab === 'refunds' ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <RotateCcw className="w-4 h-4" />
+          Refund Accounts
+        </button>
       </div>
 
       {/* TAB 1: Expense Accounts Directory */}
@@ -254,6 +267,9 @@ export const AccountsAndChainsPage: React.FC = () => {
           onDeleteChain={handleDeleteCompany}
           onViewBranches={handleViewBranches}
         />
+      ) : activeTab === 'refunds' ? (
+        loading ? <p role="status" className="mt-6">Loading account directories…</p> :
+          expenseDirectory && <RefundAccountsTab stores={expenseDirectory} />
       ) : (
         /* TAB 3: Asset Accounts Management */
         <AssetAccountsTab

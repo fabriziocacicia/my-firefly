@@ -33,6 +33,7 @@ import { BacklogFiltersBar } from './BacklogFiltersBar';
 import { BacklogLinkModal, LinkTarget } from './BacklogLinkModal';
 import { BacklogSplitDrilldown, SubsetActionRequest } from './BacklogSplitDrilldown';
 import { ItemEditorModal } from './ItemEditorModal';
+import { RefundReviewQueue } from './RefundReviewQueue';
 import { SyncJobBadge } from './SyncJobBadge';
 
 interface FireflyBacklogTabProps {
@@ -81,6 +82,7 @@ export const FireflyBacklogTab: React.FC<FireflyBacklogTabProps> = ({
 }) => {
   const [status, setStatus] = useState<FireflySyncStatus | null>(null);
   const [backlog, setBacklog] = useState<BacklogResponse | null>(null);
+  const [refundReviewCount, setRefundReviewCount] = useState<number>();
   const [attentionData, setAttentionData] = useState<AttentionQueueResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncingMode, setSyncingMode] = useState<'incremental' | 'full' | null>(null);
@@ -228,6 +230,7 @@ export const FireflyBacklogTab: React.FC<FireflyBacklogTabProps> = ({
         if (controller.signal.aborted || reqId !== loadSeqRef.current) return;
         setStatus(statusData);
         setBacklog(backlogData);
+        setRefundReviewCount(backlogData.refund_review_count);
         setRequiresInitialFullSync(!statusData.last_full_sync_at);
         onUnassociatedCountChange?.(backlogData.total_unassociated);
 
@@ -565,6 +568,14 @@ export const FireflyBacklogTab: React.FC<FireflyBacklogTabProps> = ({
           </button>
         </div>
       )}
+
+      <RefundReviewQueue
+        count={refundReviewCount}
+        onCountChange={setRefundReviewCount}
+        syncTime={status?.last_incremental_sync_at ?? status?.last_full_sync_at}
+        stores={allAvailableStores}
+        onSaved={() => refreshAfterMutation(false)}
+      />
 
       {/* Status Segmentation + Chain/Store Filters + Category Filter Pills */}
       {(backlog || status) && (

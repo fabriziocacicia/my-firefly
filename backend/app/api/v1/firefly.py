@@ -1,5 +1,7 @@
 import logging
 from typing import Optional, List
+
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import selectinload
@@ -206,6 +208,32 @@ class FireflyAssetAccount(BaseModel):
 class FireflyRevenueAccountBrief(BaseModel):
     id: int
     name: str
+
+
+class FireflyLiabilityAccount(BaseModel):
+    id: int
+    name: str
+    active: bool
+
+
+@router.get("/liability-accounts", response_model=List[FireflyLiabilityAccount])
+async def list_liability_accounts():
+    """Include inactive liabilities so confirmed associations still have names."""
+    try:
+        accounts = await firefly_client.get_all_liability_accounts()
+    except (httpx.HTTPError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=f"Firefly API error: {exc}") from exc
+    try:
+        return [
+            FireflyLiabilityAccount(
+                id=account["id"],
+                name=account["attributes"]["name"],
+                active=account["attributes"]["active"],
+            )
+            for account in accounts
+        ]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Invalid Firefly liability account data") from exc
 
 
 class FireflyCategoryBrief(BaseModel):

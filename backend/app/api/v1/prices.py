@@ -27,6 +27,8 @@ from app.services.pricing import (
     normalize_unit_price,
     recompute_normalized_prices,
 )
+from app.services.refund_eligibility import is_visible_purchase_price, refund_merge_groups
+from app.services.receipt_refunds import receipt_refunds
 
 router = APIRouter(prefix="/prices", tags=["Price Intelligence & History"])
 
@@ -147,7 +149,7 @@ async def get_product_price_history(
         select(PriceRecord)
         .where(
             PriceRecord.product_id == product_id,
-            PriceRecord.merged_into_group_id.is_(None),
+            is_visible_purchase_price(receipt_refunds(session)),
         )
         .options(*_price_record_loader_options())
         .order_by(PriceRecord.recorded_date.asc(), PriceRecord.id.asc())
@@ -158,6 +160,7 @@ async def get_product_price_history(
         "product_name": product.name,
         "brand": product.brand.name if product.brand else None,
         "default_unit": product.default_unit,
+        "refund_merge_groups": refund_merge_groups(session, product_id),
     }
 
     if not records:

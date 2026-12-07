@@ -5,7 +5,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import selectinload
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.core.database import get_session
 from app.models.firefly_cache import FireflySyncedSplit
@@ -13,6 +13,8 @@ from app.models.price import PriceRecord
 from app.models.product import Product
 from app.models.receipt import Receipt, ReceiptItem
 from app.models.tag import Tag, TagRead
+from app.services.receipt_refunds import receipt_refunds
+from app.services.refund_eligibility import is_excluded_purchase_split, is_visible_purchase_price
 from app.services.taxonomy import (
     expand_tag_ids,
     expand_tags_ordered,
@@ -118,10 +120,11 @@ def get_tag_analytics(
             pushed_ff_tx_ids.add(v_tx_id)
 
     # 1. Companion ReceiptItem observations
+    refunds = receipt_refunds(session)
     ri_query = (
         select(ReceiptItem, Receipt.purchase_date)
         .join(Receipt, Receipt.id == ReceiptItem.receipt_id)
-        .where(ReceiptItem.product_id.in_(matched_ids))
+        .where(ReceiptItem.product_id.in_(matched_ids), col(ReceiptItem.id).not_in(refunds.affected_lines))
     )
     if start_date is not None:
         ri_query = ri_query.where(Receipt.purchase_date >= start_date)
@@ -135,6 +138,7 @@ def get_tag_analytics(
     split_query = select(FireflySyncedSplit).where(
         FireflySyncedSplit.linked_product_id.in_(matched_ids),
         FireflySyncedSplit.is_ignored.is_(False),
+        ~is_excluded_purchase_split(refunds),
     )
     if start_date is not None:
         split_query = split_query.where(FireflySyncedSplit.tx_date >= start_date)
@@ -157,7 +161,7 @@ def get_tag_analytics(
         select(PriceRecord)
         .where(
             PriceRecord.product_id.in_(matched_ids),
-            PriceRecord.merged_into_group_id.is_(None),
+            is_visible_purchase_price(refunds),
         )
         .order_by(PriceRecord.recorded_date.asc(), PriceRecord.id.asc())
     )

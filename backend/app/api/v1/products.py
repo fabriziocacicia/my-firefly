@@ -14,6 +14,8 @@ from app.models.brand import Brand, BrandCreate, BrandRead
 from app.models.firefly_cache import FireflySyncJob, FireflySyncedSplit
 from app.models.price import PriceRecord, SplitMergeGroup
 from app.services.firefly_backlog import dissolve_merge_groups
+from app.services.refund_eligibility import is_excluded_purchase_split
+from app.services.receipt_refunds import receipt_refunds
 from app.models.product import (
     ItemFireflyAlias,
     Product,
@@ -40,6 +42,8 @@ def compute_affected_firefly_stats(
     """
     Returns `{product_id: (distinct_firefly_tx_ids, total_split_count)}` across
     non-ignored FireflySyncedSplit rows and pushed Receipt transactions.
+    Returned or refund-settlement splits are left out, and their transactions are
+    not re-targeted through the receipt either, matching what a propagation job rewrites.
     """
     if not product_ids:
         return {}
@@ -52,17 +56,21 @@ def compute_affected_firefly_stats(
         select(
             FireflySyncedSplit.linked_product_id,
             FireflySyncedSplit.firefly_transaction_id,
+            is_excluded_purchase_split(receipt_refunds(session)),
         ).where(
             FireflySyncedSplit.linked_product_id.in_(product_ids),
             FireflySyncedSplit.is_ignored.is_(False),
         )
     ).all()
-    for pid, tx_id in synced_rows:
+    for pid, tx_id, excluded in synced_rows:
         if pid is not None and pid in tx_sets:
+            if tx_id is not None:
+                synced_tx_sets[pid].add(tx_id)
+            if excluded:
+                continue
             split_counts[pid] += 1
             if tx_id is not None:
                 tx_sets[pid].add(tx_id)
-                synced_tx_sets[pid].add(tx_id)
 
     receipt_rows = session.exec(
         select(
@@ -77,10 +85,9 @@ def compute_affected_firefly_stats(
     for pid, tx_id, v_tx_id in receipt_rows:
         if pid in tx_sets:
             for candidate_tx in (tx_id, v_tx_id):
-                if candidate_tx is not None:
+                if candidate_tx is not None and candidate_tx not in synced_tx_sets[pid]:
                     tx_sets[pid].add(candidate_tx)
-                    if candidate_tx not in synced_tx_sets[pid]:
-                        extra_tx_sets[pid].add(candidate_tx)
+                    extra_tx_sets[pid].add(candidate_tx)
 
     return {
         pid: (tx_sets[pid], split_counts[pid] + len(extra_tx_sets[pid]))
@@ -305,13 +312,14 @@ def _collect_and_enqueue_propagation_job(
     session: Session, product: Product
 ) -> FireflySyncJob:
     """Collects linked splits & receipt transactions for `product` and enqueues a rewrite job."""
-    linked_splits = session.exec(
-        select(FireflySyncedSplit).where(
+    linked_rows = session.exec(
+        select(FireflySyncedSplit, is_excluded_purchase_split(receipt_refunds(session))).where(
             FireflySyncedSplit.linked_product_id == product.id,
             FireflySyncedSplit.is_ignored.is_(False),
         )
     ).all()
-    synced_tx_ids = {s.firefly_transaction_id for s in linked_splits}
+    linked_splits = [split for split, excluded in linked_rows if not excluded]
+    synced_tx_ids = {split.firefly_transaction_id for split, _ in linked_rows}
     receipt_tx_rows = session.exec(
         select(
             Receipt.firefly_transaction_id,

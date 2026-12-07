@@ -1,19 +1,18 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { api } from '../../api/client';
 import { ItemEditorModal } from './ItemEditorModal';
 
-vi.mock('../../api/client', () => ({
-  api: {
-    products: { listBrands: vi.fn().mockResolvedValue([]) },
-    firefly: { getCategories: vi.fn().mockResolvedValue([]) },
-    tags: {
-      list: vi.fn().mockResolvedValue([]),
-      listImplications: vi.fn().mockResolvedValue([]),
-    },
-  },
-}));
-
 describe('ItemEditorModal', () => {
+  beforeEach(() => {
+    vi.spyOn(api.products, 'listBrands').mockResolvedValue([]);
+    vi.spyOn(api.firefly, 'getCategories').mockResolvedValue([]);
+    vi.spyOn(api.tags, 'list').mockResolvedValue([]);
+    vi.spyOn(api.tags, 'listImplications').mockResolvedValue([]);
+  });
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
   it('only closes for a click that starts and ends on the backdrop', async () => {
     const onClose = vi.fn();
     await act(async () => {

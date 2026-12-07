@@ -1,14 +1,17 @@
 from datetime import datetime, timezone
-from typing import Optional, List
+from typing import Optional, List, Literal
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlmodel import Session
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import Session, select
 
 from app.core.database import get_session
 from app.models.account_metadata import (
     AccountRole,
     AccountMetadata,
     AccountMetadataUpdate,
+    RefundAccountMapping,
 )
 from app.models.company import Company
 from app.services.classification import (
@@ -17,6 +20,11 @@ from app.services.classification import (
     get_company_business_types,
     normalize_business_types,
     resolve_account_classification,
+)
+from app.services.firefly import firefly_client
+from app.services.refund_accounts import (
+    firefly_account_sync_lock,
+    retry_refund_account_history,
 )
 
 router = APIRouter(prefix="/accounts", tags=["Account Metadata"])
@@ -35,6 +43,198 @@ class AccountMetadataResponse(BaseModel):
     notes: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
+
+
+class RefundAccountMappingResponse(BaseModel):
+    liability_account_id: int
+    store_account_id: int
+    history_status: Literal["pending", "completed", "failed"]
+    history_error: Optional[str] = None
+
+
+class RefundAccountMappingCreate(BaseModel):
+    liability_account_id: int
+    store_account_id: int
+
+
+class RefundAccountMappingUpdate(BaseModel):
+    store_account_id: int
+
+
+async def _validate_refund_accounts(liability_account_id: int, store_account_id: int) -> None:
+    try:
+        liability = await firefly_client.get_account_by_id(
+            liability_account_id, expected_type="liabilities"
+        )
+        store = await firefly_client.get_account_by_id(
+            store_account_id, expected_type="expense"
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Unable to validate Firefly accounts: {exc}"
+        ) from exc
+
+    if liability is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Firefly liability account #{liability_account_id} not found",
+        )
+    if store is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Firefly expense account #{store_account_id} not found",
+        )
+
+
+def _refund_mapping_response(
+    mapping: RefundAccountMapping,
+) -> RefundAccountMappingResponse:
+    return RefundAccountMappingResponse(
+        liability_account_id=mapping.liability_account_id,
+        store_account_id=mapping.store_account_id,
+        history_status=mapping.history_status,
+        history_error=mapping.history_error,
+    )
+
+
+@router.get(
+    "/refund-mappings",
+    response_model=List[RefundAccountMappingResponse],
+)
+def list_refund_account_mappings(session: Session = Depends(get_session)):
+    mappings = session.exec(
+        select(RefundAccountMapping).order_by(RefundAccountMapping.liability_account_id)
+    ).all()
+    return [_refund_mapping_response(mapping) for mapping in mappings]
+
+
+@router.post(
+    "/refund-mappings",
+    status_code=201,
+    response_model=RefundAccountMappingResponse,
+)
+async def create_refund_account_mapping(
+    payload: RefundAccountMappingCreate,
+    session: Session = Depends(get_session),
+):
+    await _validate_refund_accounts(
+        payload.liability_account_id, payload.store_account_id
+    )
+    async with firefly_account_sync_lock:
+        if session.get(RefundAccountMapping, payload.liability_account_id):
+            raise HTTPException(
+                status_code=409, detail="Liability account is already associated"
+            )
+        store_mapping = session.exec(
+            select(RefundAccountMapping).where(
+                RefundAccountMapping.store_account_id == payload.store_account_id
+            )
+        ).first()
+        if store_mapping:
+            raise HTTPException(status_code=409, detail="Store already has a refund account")
+
+        mapping = RefundAccountMapping(
+            liability_account_id=payload.liability_account_id,
+            store_account_id=payload.store_account_id,
+        )
+        session.add(mapping)
+        try:
+            session.commit()
+        except IntegrityError as exc:
+            session.rollback()
+            raise HTTPException(
+                status_code=409, detail="Refund account is already associated"
+            ) from exc
+        session.refresh(mapping)
+        mapping = await retry_refund_account_history(session, mapping)
+        if mapping.history_status == "failed":
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    "Refund account was associated, but its history could not be "
+                    f"completed: {mapping.history_error}"
+                ),
+            )
+        return _refund_mapping_response(mapping)
+
+
+@router.put(
+    "/refund-mappings/{liability_account_id}",
+    response_model=RefundAccountMappingResponse,
+)
+async def update_refund_account_mapping(
+    liability_account_id: int,
+    payload: RefundAccountMappingUpdate,
+    session: Session = Depends(get_session),
+):
+    mapping = session.get(RefundAccountMapping, liability_account_id)
+    if not mapping:
+        raise HTTPException(status_code=404, detail="Refund account mapping not found")
+    await _validate_refund_accounts(liability_account_id, payload.store_account_id)
+    async with firefly_account_sync_lock:
+        mapping = session.get(RefundAccountMapping, liability_account_id)
+        if not mapping:
+            raise HTTPException(status_code=404, detail="Refund account mapping not found")
+        store_mapping = session.exec(
+            select(RefundAccountMapping).where(
+                RefundAccountMapping.store_account_id == payload.store_account_id,
+                RefundAccountMapping.liability_account_id != liability_account_id,
+            )
+        ).first()
+        if store_mapping:
+            raise HTTPException(status_code=409, detail="Store already has a refund account")
+
+        mapping.store_account_id = payload.store_account_id
+        mapping.updated_at = datetime.now(timezone.utc)
+        session.add(mapping)
+        try:
+            session.commit()
+        except IntegrityError as exc:
+            session.rollback()
+            raise HTTPException(
+                status_code=409, detail="Store already has a refund account"
+            ) from exc
+        session.refresh(mapping)
+        return _refund_mapping_response(mapping)
+
+
+@router.delete("/refund-mappings/{liability_account_id}", status_code=204)
+async def delete_refund_account_mapping(
+    liability_account_id: int,
+    session: Session = Depends(get_session),
+):
+    async with firefly_account_sync_lock:
+        mapping = session.get(RefundAccountMapping, liability_account_id)
+        if not mapping:
+            raise HTTPException(status_code=404, detail="Refund account mapping not found")
+        session.delete(mapping)
+        session.commit()
+
+
+@router.post(
+    "/refund-mappings/{liability_account_id}/history",
+    response_model=RefundAccountMappingResponse,
+)
+async def retry_refund_mapping_history(
+    liability_account_id: int,
+    session: Session = Depends(get_session),
+):
+    mapping = session.get(RefundAccountMapping, liability_account_id)
+    if not mapping:
+        raise HTTPException(status_code=404, detail="Refund account mapping not found")
+    async with firefly_account_sync_lock:
+        mapping = session.get(RefundAccountMapping, liability_account_id)
+        if not mapping:
+            raise HTTPException(
+                status_code=404, detail="Refund account mapping not found"
+            )
+        mapping = await retry_refund_account_history(session, mapping)
+    if mapping.history_status == "failed":
+        raise HTTPException(
+            status_code=502,
+            detail=f"Refund account history could not be completed: {mapping.history_error}",
+        )
+    return _refund_mapping_response(mapping)
 
 
 def _build_metadata_response(

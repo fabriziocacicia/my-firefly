@@ -9,8 +9,9 @@ from sqlmodel import SQLModel, Session, select
 
 from app.core.database import configure_sqlite_pragmas, get_session
 from app.main import app
+from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncedSplit
-from app.models.price import PriceRecord
+from app.models.price import PriceRecord, SplitMergeGroup
 from app.models.product import Product
 from app.models.receipt import Receipt, ReceiptItem
 from app.models.tag import ProductTagLink, Tag, TagImplication
@@ -372,6 +373,222 @@ class TagAnalyticsTests(unittest.TestCase):
         ).json()
         self.assertEqual(restored["total_spend"], 1.50)
         self.assertEqual(restored["total_purchases"], 2)
+
+    def test_missing_merged_journal_is_not_evidence_of_a_complete_return(self):
+        with Session(self.engine) as session:
+            original = session.exec(select(FireflySyncedSplit).where(FireflySyncedSplit.transaction_journal_id == 561)).one()
+            pid = original.linked_product_id
+            group = SplitMergeGroup(product_id=pid)
+            session.add(group)
+            session.flush()
+            gid = group.id
+            original.merge_group_id = gid
+            original.firefly_expense_account_id = 90
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            for jid, price in [(561, 1.8), (571, 2.2)]:
+                session.add(PriceRecord(product_id=pid, firefly_account_id=20, recorded_date=original.tx_date,
+                                        paid_price=price, regular_price=price, transaction_journal_id=jid,
+                                        source_type="firefly_sync", merged_into_group_id=gid))
+            session.add(PriceRecord(product_id=pid, firefly_account_id=20, recorded_date=original.tx_date,
+                                    paid_price=4, regular_price=4, source_type="merged_firefly_sync", merge_group_id=gid))
+            session.commit()
+
+        history = self.client.get(f"/api/v1/prices/history/{pid}").json()
+        self.assertEqual(history["refund_merge_groups"], [{"merge_group_id": gid, "status": "needs_review"}])
+        self.assertEqual(history["records"], [])
+        case, = self.client.get("/api/v1/firefly-sync/backlog/refund-reviews").json()["items"]
+        self.assertEqual((case["kind"], case["merge_group_id"], case["journal_ids"], case["candidates"]),
+                         ("partial_merge", gid, [561, 571], []))
+        fruit = self.client.get(f"/api/v1/analytics/tags?tag_ids={self.tag_ids['Frutta']}").json()
+        self.assertEqual((fruit["total_spend"], fruit["total_purchases"]), (7.2, 2))
+
+    @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", return_value={20: "Store"})
+    def test_unique_legacy_line_does_not_claim_another_receipts_identical_price(self, _names):
+        day = date(2027, 2, 2)
+        with Session(self.engine) as session:
+            pid = session.exec(select(Product.id).where(Product.name == "Mele Golden 1kg")).one()
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            for group in (800, None):
+                receipt = Receipt(firefly_account_id=20, purchase_date=day, total_amount=5, firefly_transaction_id=group)
+                session.add(receipt)
+                session.flush()
+                item = ReceiptItem(receipt_id=receipt.id, product_id=pid, paid_price=5, regular_price=5, line_total=5)
+                price = PriceRecord(product_id=pid, firefly_account_id=20, paid_price=5, regular_price=5,
+                                    quantity=1, package_size=1, recorded_date=day, source_type="receipt")
+                session.add_all([item, price])
+                session.flush()
+                if group is None:
+                    other_line, other_price = item.id, price.id
+            for jid, source, dest in [(8001, 1, 90), (8002, 90, 1)]:
+                session.add(FireflySyncedSplit(transaction_journal_id=jid, firefly_transaction_id=800, tx_date=day,
+                            amount_cents=500, description="Mele Golden 1kg", normalized_description="mele golden 1kg",
+                            firefly_expense_account_id=dest, firefly_source_account_id=source))
+            session.commit()
+
+        stats = self.client.get(f"/api/v1/analytics/tags?start_date={day}&end_date={day}").json()
+        self.assertEqual((stats["total_spend"], stats["total_purchases"]), (5, 1))
+        queue = "/api/v1/firefly-sync/backlog/refund-reviews"
+        case, = self.client.get(queue).json()["items"]
+        self.assertEqual((case["kind"], case["candidates"]), ("unmatched_price", []))
+        def prices():
+            return [r["id"] for r in self.client.get(f"/api/v1/prices/history/{pid}").json()["records"]
+                    if r["recorded_date"] == str(day)]
+        self.assertEqual(len(prices()), 2)
+        with Session(self.engine) as session:
+            session.get(PriceRecord, other_price).receipt_item_id = other_line
+            session.commit()
+        self.assertEqual(prices(), [other_price])
+        self.assertEqual(self.client.get(queue).json()["total"], 0)
+
+    @patch("app.api.v1.receipts.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
+    @patch("app.api.v1.receipts.firefly_client.get_expense_account", new_callable=AsyncMock)
+    @patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", new_callable=AsyncMock)
+    def test_receipt_return_filters_one_line_and_its_price_until_unmapped_or_repushed(self, assets, store, names):
+        names.return_value = {20: "Store"}
+        assets.return_value = [{"id": "1"}, {"id": "2"}]
+        store.return_value = {"id": "20", "attributes": {"name": "Store", "active": True}}
+        with Session(self.engine) as session:
+            product = Product(name="Test item", default_unit="pcs", package_size=1)
+            session.add(product)
+            session.commit()
+            pid = product.id
+
+        receipt = self.client.post("/api/v1/receipts/", json={
+            "firefly_account_id": 20, "purchase_date": "2027-01-19", "source_account_id": 1,
+            "payment_mode": "split_vouchers", "voucher_account_id": 2, "voucher_count": 1, "voucher_unit_value": 35,
+            "items": [{"product_id": pid, "paid_price": price} for price in (30, 10)],
+        }).json()
+        receipt_url = f"/api/v1/receipts/{receipt['id']}"
+        group_ids = iter((710, 711, 712, 713))
+
+        def create_group(payload):
+            gid = next(group_ids)
+            return {"data": {"id": str(gid), "attributes": {"transactions": [
+                {"transaction_journal_id": str(gid * 10 + i), "external_id": split["external_id"]}
+                for i, split in enumerate(payload["transactions"], start=1)
+            ]}}}
+
+        def stats(month):
+            result = self.client.get("/api/v1/analytics/tags", params={
+                "start_date": f"2027-{month}-01", "end_date": f"2027-{month}-28",
+            }).json()
+            return result["total_spend"], result["total_purchases"]
+
+        def history():
+            return sorted((p["source_type"], p["paid_price"]) for p in
+                          self.client.get(f"/api/v1/prices/history/{pid}").json()["records"])
+
+        def reviews():
+            return self.client.get("/api/v1/firefly-sync/backlog").json()["refund_review_count"]
+
+        with patch("app.api.v1.receipts.firefly_client.create_transaction", side_effect=create_group):
+            pushed = self.client.post(receipt_url + "/push-to-firefly")
+        self.assertEqual(pushed.status_code, 200, pushed.text)
+        with Session(self.engine) as session:
+            # The EUR 10 line straddles the boundary: the first EUR 5 is on the voucher.
+            for jid, source, dest, cents, month in (
+                (7101, 2, 20, 3000, 1), (7102, 2, 20, 500, 1),
+                (7111, 1, 90, 500, 1), (7201, 90, 1, 1000, 2),
+            ):
+                session.add(FireflySyncedSplit(
+                    firefly_transaction_id=jid // 10, transaction_journal_id=jid, tx_date=date(2027, month, 19),
+                    amount_cents=cents, description="Test item", normalized_description="test item",
+                    firefly_source_account_id=source, firefly_expense_account_id=dest, linked_product_id=pid,
+                ))
+            session.add(PriceRecord(product_id=pid, firefly_account_id=20, recorded_date=date(2027, 1, 1),
+                                    paid_price=7, regular_price=7, normalized_unit_price=7, source_type="manual"))
+            session.add(PriceRecord(product_id=pid, firefly_account_id=20, recorded_date=date(2027, 1, 19),
+                                    paid_price=5, regular_price=5, normalized_unit_price=5, source_type="firefly_sync",
+                                    transaction_journal_id=7102, firefly_transaction_id=710))
+            session.commit()
+        self.assertEqual(stats("01"), (40, 2))
+
+        with Session(self.engine) as session:
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            session.commit()
+        self.assertEqual(stats("01"), (30, 1))
+        self.assertEqual(stats("02"), (0, 0))
+        self.assertEqual(history(), [("manual", 7), ("receipt", 30)])
+        item_stats = next(row for row in self.client.get("/api/v1/analytics/tags").json()["items"]
+                          if row["product_id"] == pid)
+        self.assertEqual((item_stats["min_unit_price"], item_stats["median_unit_price"],
+                          item_stats["latest_unit_price"]), (7, 18.5, 30))
+        self.assertEqual(reviews(), 1)
+
+        with Session(self.engine) as session:
+            voucher = session.exec(select(FireflySyncedSplit).where(FireflySyncedSplit.transaction_journal_id == 7102)).one()
+            voucher.firefly_expense_account_id = 90
+            session.commit()
+        self.assertEqual(reviews(), 0)
+        self.assertEqual(stats("01"), (30, 1))
+        self.assertEqual(self.client.get(receipt_url).json(), pushed.json())
+        self.assertEqual(pushed.json()["total_amount"], 40)
+
+        with Session(self.engine) as session:
+            session.delete(session.get(RefundAccountMapping, 90))
+            session.commit()
+        self.assertEqual(stats("01"), (40, 2))
+        self.assertEqual(history(), [("manual", 7), ("receipt", 10), ("receipt", 30)])
+        with Session(self.engine) as session:
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            session.commit()
+        with (
+            patch("app.api.v1.receipts.firefly_client.create_transaction", side_effect=create_group),
+            patch("app.api.v1.receipts.firefly_client.delete_transaction", return_value=None),
+        ):
+            repushed = self.client.post(receipt_url + "/push-to-firefly", json={"force": True})
+        self.assertEqual(repushed.status_code, 200, repushed.text)
+        self.assertEqual(stats("01"), (40, 2))
+        self.assertEqual(history(), [("manual", 7), ("receipt", 10), ("receipt", 30)])
+
+    def test_retired_push_without_journal_links_never_returns_as_an_imported_purchase(self):
+        # The fixture has a legacy receipt and a cached linked purchase in group 900, no line provenance.
+        with Session(self.engine) as session:
+            receipt = session.exec(select(Receipt).where(Receipt.firefly_transaction_id == 900)).one()
+            receipt.source_account_id = 1
+            rid = receipt.id
+            session.commit()
+        with (
+            patch("app.api.v1.receipts.firefly_client.get_expense_account", return_value={"attributes": {"active": True}}),
+            patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", return_value=[{"id": "1"}]),
+            patch("app.api.v1.receipts.firefly_client.delete_transaction", return_value=None),
+            patch("app.api.v1.receipts.firefly_client.create_transaction", return_value={"data": {"id": "901"}}),
+            patch("app.api.v1.receipts.firefly_client.resolve_expense_account_names", return_value={20: "Store"}),
+        ):
+            res = self.client.post(f"/api/v1/receipts/{rid}/push-to-firefly", json={"force": True})
+        self.assertEqual(res.status_code, 200, res.text)
+        stats = self.client.get("/api/v1/analytics/tags?start_date=2026-11-20&end_date=2026-11-20").json()
+        self.assertEqual((stats["total_spend"], stats["total_purchases"]), (4.8, 1))
+        with Session(self.engine) as session:
+            self.assertIsNotNone(session.exec(select(FireflySyncedSplit).where(
+                FireflySyncedSplit.transaction_journal_id == 9001)).one().linked_product_id)
+
+    @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
+    def test_reimbursement_is_not_a_purchase_and_unrelated_manual_price_survives(self, resolve_names):
+        resolve_names.return_value = {20: "Store"}
+        with Session(self.engine) as session:
+            product_id = session.exec(select(Product.id).where(Product.name == "Mele Golden 1kg")).one()
+            day = date(2027, 2, 1)
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            session.add(FireflySyncedSplit(
+                transaction_journal_id=771, firefly_transaction_id=77, tx_type="transfer",
+                tx_date=day, amount_cents=500, description="Settlement", normalized_description="settlement",
+                firefly_source_account_id=90, firefly_expense_account_id=1, linked_product_id=product_id,
+            ))
+            for source, journal, price in (("manual", None, 9), ("firefly_sync", 771, 5)):
+                session.add(PriceRecord(
+                    product_id=product_id, firefly_account_id=20, recorded_date=day,
+                    firefly_transaction_id=77, transaction_journal_id=journal, source_type=source,
+                    paid_price=price, regular_price=price, normalized_unit_price=price,
+                ))
+            session.commit()
+
+        stats = self.client.get("/api/v1/analytics/tags?start_date=2027-02-01&end_date=2027-02-28").json()
+        self.assertEqual((stats["total_spend"], stats["total_purchases"]), (0, 0))
+        item = next(i for i in stats["items"] if i["product_id"] == product_id)
+        self.assertEqual((item["min_unit_price"], item["median_unit_price"], item["latest_unit_price"]), (9, 9, 9))
+        history = self.client.get(f"/api/v1/prices/history/{product_id}").json()
+        self.assertEqual([(r["source_type"], r["paid_price"]) for r in history["records"]], [("manual", 9)])
 
 
 if __name__ == "__main__":
