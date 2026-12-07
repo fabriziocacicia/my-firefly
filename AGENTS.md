@@ -1,0 +1,35 @@
+# Repository Agent Guidelines (`my-firefly`)
+
+## Repository Overview
+- `backend/`: Python 3.13 + FastAPI + SQLModel + Alembic, managed with `uv`.
+- `frontend/`: React + TypeScript + Vite + Tailwind CSS, managed with `bun`.
+- `docker-compose.yml`: Builds and runs `backend` and `frontend` with isolated Docker contexts (`./backend` and `./frontend`).
+- `scripts/`: Maintenance and release helpers (`check_version_sync.py`, `release_changelog.py`).
+- `docs/designs/` & `docs/decisions/`: Design specifications and Architecture Decision Records (ADRs).
+
+## Versioning & PR Titles
+- The application uses **unified (lockstep) SemVer** across `backend/pyproject.toml`, `backend/uv.lock`, and `frontend/package.json` (see `docs/decisions/ADR-002-unified-versioning.md`).
+- **Do not manually edit version numbers** in manifests during normal feature/fix PRs; versions are bumped only by the on-demand Release workflow.
+- [`releaserc.toml`](releaserc.toml) sets `parse_squash_commits = false`, meaning **PR titles** (which become squash-commit subjects on `main`) determine SemVer bumps (`fix:` → patch, `feat:` → minor, `!:` / `BREAKING CHANGE` → breaking). Write accurate Conventional Commit PR titles.
+
+## Curated `CHANGELOG.md`
+- Every PR that introduces user-facing changes (`feat`, `fix`, `perf`, or breaking changes) **must** update `CHANGELOG.md` under `## [Unreleased]` using [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings:
+  - `### Added`
+  - `### Changed`
+  - `### Fixed`
+  - `### Removed`
+- Write concise, user-facing bullets describing what changed and why it matters to the user. **Do not** paste raw commit logs or internal implementation details (e.g. Alembic revision IDs, internal helper names, test refactors).
+- Purely internal PRs (`chore`, `ci`, `test`, `docs`, internal `refactor`) do not require a `CHANGELOG.md` entry.
+- **Do not** manually create or edit dated `## [vX.Y.Z]` sections; the Release workflow automatically promotes `## [Unreleased]` via `scripts/release_changelog.py`.
+
+## Local Verification Commands
+Run all relevant checks from the repository root before committing or opening a PR:
+```bash
+python3 scripts/check_version_sync.py
+cd backend && uv lock --check && uv run pytest
+cd frontend && bun test && bun --bun run build
+```
+If modifying `CHANGELOG.md`, also verify that `python3 scripts/release_changelog.py extract` succeeds cleanly.
+
+## Documentation Hygiene
+- Keep `README.md`, `AGENTS.md`, and `docs/` in sync whenever workflows, scripts, CLI flags, or public interfaces change.
