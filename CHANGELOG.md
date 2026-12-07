@@ -1,0 +1,15 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- **Receipt Workbench**: tabular and card-based receipt entry with real-time computed totals, basket discounts, image attachments, local draft autosave, and 1-click split pushing to Firefly III.
+- **Accounts & Chains**: live Firefly III expense account lookup, multi-type business modeling with retail chain inheritance, dynamic sector categories, and meal voucher asset account management.
+- **Canonical Catalog & Backlog Sync**: canonical product catalog, hierarchical Firefly III tags with automatic expansion, historical backlog reconciliation with async sync jobs, and normalized unit-price analytics.
+- **Smart Workflows**: meal voucher / card remainder splitter and recurring family plan transaction generators.
+- **Unified Versioning**: lockstep SemVer exposed in backend `/health` and OpenAPI metadata, frontend footer, and on-demand semantic releases.
