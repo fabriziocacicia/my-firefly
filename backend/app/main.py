@@ -12,6 +12,7 @@ from sqlalchemy import inspect
 from app.api.router import api_router
 from app.core.config import settings
 from app.core.database import create_db_and_tables, engine, auto_migrate_sqlite_columns
+from app.core.version import APP_VERSION
 from app.services.firefly import firefly_client
 from app.services.firefly_sync_jobs import (
     mark_interrupted_sync_jobs_failed,
@@ -69,6 +70,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
+    version=APP_VERSION,
     openapi_url=f"{settings.API_V1_STR}/openapi.json",
     lifespan=lifespan
 )
@@ -88,7 +90,7 @@ app.include_router(api_router, prefix=settings.API_V1_STR)
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "app": settings.PROJECT_NAME}
+    return {"status": "ok", "app": settings.PROJECT_NAME, "version": APP_VERSION}
 
 
 # If frontend production build exists, serve it

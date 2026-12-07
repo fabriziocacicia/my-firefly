@@ -16,6 +16,7 @@ services:
     volumes:
       - ./data:/app/data
       - ./backend/app:/app/app:ro
+      - ./backend/pyproject.toml:/app/pyproject.toml:ro
       - ./backend/alembic.ini:/app/alembic.ini:ro
       - ./backend/migrations:/app/migrations:ro
       - ./backend/tests:/app/tests:ro
