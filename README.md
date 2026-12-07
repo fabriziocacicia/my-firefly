@@ -100,8 +100,8 @@ The application uses unified (lockstep) SemVer across backend and frontend, star
 - **CI Guard**: `scripts/check_version_sync.py` runs in CI to ensure `backend/pyproject.toml`, `backend/uv.lock`, and `frontend/package.json` never drift out of sync.
 
 ### Cutting a Release (On-Demand)
-1. Go to GitHub **Actions → Release → Run workflow** on `main` (optionally enable `dry_run` to preview the computed version, or set `force` to override).
-2. [`python-semantic-release`](releaserc.toml) inspects Conventional Commits since the last tag (`fix:` → patch, `feat:` → minor), bumps `backend/pyproject.toml`, `backend/uv.lock`, and `frontend/package.json`, updates `CHANGELOG.md`, pushes the release commit and `vX.Y.Z` tag, and publishes a GitHub Release.
+1. Go to GitHub **Actions → Release → Run workflow** on `main` (enable `dry_run: true` to validate GitHub App token generation, manifest sync, and preview the computed next version without pushing or tagging; or set `force` to override).
+2. [`python-semantic-release`](releaserc.toml) authenticates using a short-lived installation token generated from the repository's GitHub App (`RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` secrets, added to the `main` Ruleset bypass list with **Always**), inspects Conventional Commits since the last tag (`fix:` → patch, `feat:` → minor), bumps `backend/pyproject.toml`, `backend/uv.lock`, and `frontend/package.json`, updates `CHANGELOG.md`, pushes the release commit and `vX.Y.Z` tag, and publishes a GitHub Release.
 3. Update your home server manually:
    ```bash
    git pull && docker compose up -d --build
