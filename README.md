@@ -43,7 +43,7 @@ my-firefly/
 ├── backend/                  # Python 3.13 + FastAPI + SQLModel
 │   ├── app/
 │   │   ├── api/v1/           # REST endpoints (companies, products, prices, firefly, firefly_sync, analytics, workflows, receipts, accounts, asset_accounts, categories)
-│   │   ├── core/             # Configuration & SQLite connection
+│   │   ├── core/             # Configuration, version loading & SQLite connection
 │   │   ├── models/           # SQLModel domain models (Company, AccountMetadata, AssetAccountMetadata, Product, Price, SplitMergeGroup, Tag, TagImplication, ItemFireflyAlias, FireflySyncedSplit, FireflySyncJob, Receipt)
 │   │   ├── services/         # Firefly III client, backlog & async Firefly sync job workers, taxonomy DAG, voucher math & price normalization
 │   │   └── main.py           # FastAPI entrypoint
@@ -63,7 +63,11 @@ my-firefly/
 │   ├── vite.config.ts
 │   └── Dockerfile
 ├── docs/
+│   ├── decisions/            # Architecture Decision Records (ADRs)
 │   └── designs/              # Architectural design specifications & sitemap
+├── scripts/
+│   └── check_version_sync.py # CI guard ensuring unified manifest versions
+├── releaserc.toml            # python-semantic-release v10 configuration
 ├── data/                     # Persistent storage (SQLite & Receipts)
 ├── docker-compose.yml        # Docker compose for OrbStack / server
 └── .env                      # Firefly URL & Token configuration
@@ -88,6 +92,24 @@ All significant architecture decisions, domain models, and RFCs are maintained i
 - [Loose-Weight Paid Price in Receipt Workbench](docs/designs/loose_weight_paid_price_workbench.md)
 - [Historical Meal-Voucher Split Merging & Price History Grouping](docs/designs/voucher_split_price_merge.md)
 - [ADR-001: Multi-Type Business Modeling and Dynamic Category Tagging](docs/decisions/ADR-001-multi-type-business-modeling-and-dynamic-categories.md)
+- [ADR-002: Unified Application Versioning and On-Demand Semantic Releases](docs/decisions/ADR-002-unified-versioning.md)
+
+---
+
+## 🏷️ Versioning & Releases
+
+The application uses unified (lockstep) SemVer across backend and frontend, starting at `0.1.0`:
+- **Backend**: reads `project.version` from `backend/pyproject.toml` and exposes it in `GET /health` (`version` field) and the OpenAPI schema (`/docs`, `/api/v1/openapi.json`).
+- **Frontend**: injects `version` from `frontend/package.json` at build time and displays it in the footer (`Firefly III Companion Hub vX.Y.Z`).
+- **CI Guard**: `scripts/check_version_sync.py` runs in CI to ensure `backend/pyproject.toml`, `backend/uv.lock`, and `frontend/package.json` never drift out of sync.
+
+### Cutting a Release (On-Demand)
+1. Go to GitHub **Actions → Release → Run workflow** on `main` (enable `dry_run: true` to validate GitHub App token generation, manifest sync, and preview the computed next version without pushing or tagging; or set `force` to override).
+2. [`python-semantic-release`](releaserc.toml) authenticates using a short-lived installation token generated from the repository's GitHub App (`RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` secrets, added to the `main` Ruleset bypass list with **Always**), inspects Conventional Commits since the last tag (`fix:` → patch, `feat:` → minor), bumps `backend/pyproject.toml`, `backend/uv.lock`, and `frontend/package.json`, updates `CHANGELOG.md`, pushes the release commit and `vX.Y.Z` tag, and publishes a GitHub Release.
+3. Update your home server manually:
+   ```bash
+   git pull && docker compose up -d --build
+   ```
 
 ---
 
@@ -129,9 +151,15 @@ Open [http://localhost:5173](http://localhost:5173).
 
 ## Running the CI checks locally
 
-[CI](.github/workflows/ci.yml) runs two independent checks on Ubuntu for pull
+[CI](.github/workflows/ci.yml) runs three independent checks on Ubuntu for pull
 requests targeting `main` and pushes to `main`. Neither check needs Firefly
 credentials or a running Firefly instance. Start each block at the repository root.
+
+**Version sync** (Python 3):
+
+```bash
+python3 scripts/check_version_sync.py
+```
 
 **Backend** (Python 3.13, uv 0.13.6):
 
