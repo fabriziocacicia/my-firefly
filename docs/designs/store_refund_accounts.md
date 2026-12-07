@@ -140,7 +140,7 @@ means the cached split cannot be attributed. `unmatched_price` means the old
 price observations cannot be distinguished and are retained. None offers a
 line selector.
 
-In the catalog, **Firefly Backlog → Refund reviews** opens the paginated queue
+In the catalog, **Firefly Backlog → Receipt reviews** opens the paginated queue
 for all stores, independently of the ordinary backlog filters. No candidate is
 preselected. Compare the receipt line IDs even when names and prices are
 identical. Confirming a line refreshes the queue, backlog counts and catalog.

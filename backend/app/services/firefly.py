@@ -228,7 +228,7 @@ class FireflyClient:
         return resp.json()
 
     async def get_transaction_by_id(self, transaction_id: int) -> Optional[dict[str, Any]]:
-        """Fetches a single Firefly III transaction group (including all splits)."""
+        """Fetch a transaction group with its splits; return None only on HTTP 404."""
         client = self._get_client()
         resp = await client.get(
             f"{self.base_url}/api/v1/transactions/{transaction_id}",
@@ -237,7 +237,15 @@ class FireflyClient:
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
-        return resp.json().get("data")
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise RuntimeError(
+                f"Firefly returned invalid JSON for transaction group {transaction_id}"
+            ) from exc
+        if not isinstance(data, dict) or not isinstance(data.get("data"), dict):
+            raise RuntimeError(f"Firefly returned an invalid transaction group: {transaction_id}")
+        return data["data"]
 
     async def get_transactions_for_account(
         self, account_id: int, page: int = 1, limit: int = 100

@@ -309,7 +309,7 @@ class ReceiptPushRequest(SQLModel):
    - Verifies `receipt` exists (`HTTP 404`), enforces size $\le 15\text{MB}$ (`HTTP 413`).
    - Inspects raw bytes via `filetype` against explicit allowlist: `image/heic`, `image/heif`, `image/jpeg`, `image/png`, `image/webp`, and `application/pdf` (`HTTP 415` otherwise).
    - For `image/heic` / `image/heif` uploads: registers `pillow_heif.register_heif_opener()`, applies `ImageOps.exif_transpose()`, converts to `"RGB"`, encodes JPEG (`quality=90`), computes `sha256_hash` and `file_size_bytes` from converted JPEG bytes, and sets `file_type = "image/jpeg"` (`stored_path = "{sha256[:2]}/{sha256}.jpg"`).
-   - Resolves target path strictly under `Path(settings.STORAGE_DIR) / stored_path`, creates parent directories, writes with `0644` permissions, and creates `ReceiptAttachment`.
+   - Resolves target path strictly under `Path(settings.STORAGE_DIR) / stored_path`, then takes SQLite's write lock (`BEGIN IMMEDIATE`; `HTTP 503` "Attachment storage is busy; retry the upload" if unavailable), rechecks the receipt (`HTTP 404`), creates parent directories, writes with `0644` permissions, and commits the `ReceiptAttachment` before releasing the lock. Reading, validation and conversion happen before the lock, so [deletion mirroring](./firefly_deletion_mirroring.md) cannot remove a shared file an upload is committing.
    - `GET` endpoint verifies `attachment.receipt_id == receipt_id` (`HTTP 404` otherwise) and streams inline using `FileResponse(..., media_type=attachment.file_type)`.
 
 4. `GET /api/v1/prices/history/{product_id}`:
@@ -498,7 +498,7 @@ File additions and modifications span infrastructure configuration, the Python b
 * **Changes**:
   - `POST /api/v1/receipts/`: Validates `store_id` (`Store`) and each `item.product_id` (`Product`), verifies receipt balance within ±€0.01, persists `Receipt` and `ReceiptItem` rows, coalesces `regular_price`, computes `normalized_unit_price` and `normalized_regular_price` via `normalize_unit_price()`, creates `PriceRecord` rows, and returns `ReceiptRead`.
   - `GET /api/v1/receipts/` & `GET /api/v1/receipts/{receipt_id}`: Lists `List[ReceiptRead]` (`limit=50`, `offset=0`) ordered by `purchase_date.desc(), id.desc()`, and retrieves individual `ReceiptRead` records.
-  - `POST /api/v1/receipts/{receipt_id}/attachments`: Validates ≤15MB (`413`), verifies magic bytes via `filetype` against the allowlist (`415` otherwise), converts HEIC/HEIF to EXIF-transposed RGB JPEG (`quality=90`) computing SHA-256 and size from converted bytes, writes `0644` file under `Path(settings.STORAGE_DIR) / "{sha256[:2]}/{sha256}.{ext}"`, and creates `ReceiptAttachment`.
+  - `POST /api/v1/receipts/{receipt_id}/attachments`: Validates ≤15MB (`413`), verifies magic bytes via `filetype` against the allowlist (`415` otherwise), converts HEIC/HEIF to EXIF-transposed RGB JPEG (`quality=90`) computing SHA-256 and size from converted bytes, then under SQLite's write lock (`503` if busy) rechecks the receipt (`404`), writes `0644` file under `Path(settings.STORAGE_DIR) / "{sha256[:2]}/{sha256}.{ext}"`, and commits `ReceiptAttachment`.
   - `GET /api/v1/receipts/{receipt_id}/attachments/{attachment_id}`: Verifies attachment ownership (`attachment.receipt_id == receipt_id`) and streams inline via FastAPI `FileResponse(..., media_type=attachment.file_type)`.
   - `POST /api/v1/receipts/{receipt_id}/push-to-firefly`:
     - Accepts `req: ReceiptPushRequest = Body(default_factory=ReceiptPushRequest)`.

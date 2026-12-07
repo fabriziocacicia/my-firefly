@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { api } from '../../api/client';
 import type { RefundReviewCase, RefundReviewPage, StoreFilterOption } from '../../types';
+import { OrphanPriceReview } from './OrphanPriceReview';
 
 const pageSize = 50;
 const button = 'rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50';
@@ -11,12 +12,14 @@ const reasons: Record<RefundReviewCase['kind'], string> = {
   partial_merge: 'The whole voucher/card purchase is held out while waiting for the remaining splits at the same refund account.',
   unmatched_receipt: 'No receipt line can be identified for this journal. No line has been selected.',
   unmatched_price: 'The original price observations remain visible because they cannot be traced to a single receipt line.',
+  orphan_price: 'This store, day and product has more prices than receipt lines, usually because a Firefly III transaction was deleted. Choose the leftover prices to remove from the price history.',
 };
 
-function ReviewItem({ item, store, onSaved }: {
+function ReviewItem({ item, store, onSaved, onFailed }: {
   item: RefundReviewCase;
   store?: string;
-  onSaved: () => void;
+  onSaved: (notice: string) => void;
+  onFailed: (message: string) => void;
 }) {
   const [selected, setSelected] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
@@ -35,7 +38,7 @@ function ReviewItem({ item, store, onSaved }: {
       setSaving(false);
       return;
     }
-    onSaved();
+    onSaved('Returned line saved.');
   }
 
   return (
@@ -52,6 +55,7 @@ function ReviewItem({ item, store, onSaved }: {
         {item.merge_group_id !== null && <span>Merge group #{item.merge_group_id}</span>}
       </div>
       <p className="text-slate-700">{reasons[item.kind]}</p>
+      {item.kind === 'orphan_price' && <OrphanPriceReview item={item} onDeleted={() => onSaved('Prices deleted.')} onFailed={onFailed} />}
       {canChoose && (
         <fieldset disabled={saving} className="space-y-2">
           <legend className="font-semibold text-slate-800">Which line was returned?</legend>
@@ -94,6 +98,7 @@ export function RefundReviewQueue({ count, onCountChange, syncTime, stores, onSa
   const [page, setPage] = useState<RefundReviewPage | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
+  const [failure, setFailure] = useState<string | null>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -110,16 +115,27 @@ export function RefundReviewQueue({ count, onCountChange, syncTime, stores, onSa
         setPage(result);
       }
     }).catch(err => {
-      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Failed to load refund reviews.');
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Failed to load receipt reviews.');
     });
     return () => controller.abort();
   }, [open, offset, revision, onCountChange, syncTime]);
 
-  function saved() {
-    setNotice('Returned line saved.');
+  function reload() {
     setRevision(n => n + 1);
     refreshButton.current?.focus();
+  }
+
+  function saved(message: string) {
+    setNotice(message);
+    setFailure(null);
+    reload();
     onSaved();
+  }
+
+  function failed(message: string) {
+    setNotice('');
+    setFailure(message);
+    reload();
   }
 
   const total = open ? page?.total : count;
@@ -128,29 +144,30 @@ export function RefundReviewQueue({ count, onCountChange, syncTime, stores, onSa
       <h2>
         <button type="button" aria-expanded={open} aria-controls={panelId}
           className="flex w-full items-center gap-2 text-left text-sm font-bold text-slate-900"
-          onClick={() => { setOpen(!open); setOffset(0); setPage(null); setError(null); setNotice(''); }}>
+          onClick={() => { setOpen(!open); setOffset(0); setPage(null); setError(null); setNotice(''); setFailure(null); }}>
           {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-          Refund reviews{total !== undefined && ` (${total})`}
+          Receipt reviews{total !== undefined && ` (${total})`}
         </button>
       </h2>
       <div id={panelId} hidden={!open}>
         {open && <>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-slate-600">Returns from all stores. Choices are saved locally; the archived receipt stays unchanged.</p>
-            <button type="button" ref={refreshButton} className={button} onClick={() => setRevision(n => n + 1)}>Refresh reviews</button>
+            <p className="text-xs text-slate-600">Refunds and leftover prices from all stores. Changes are saved locally only; Firefly III and archived receipts stay unchanged.</p>
+            <button type="button" ref={refreshButton} className={button} onClick={() => { setFailure(null); setRevision(n => n + 1); }}>Refresh reviews</button>
           </div>
           {notice && <p role="status" className="mt-2 text-xs text-emerald-800">{notice}</p>}
-          {error ? <p role="alert" className="mt-3 text-sm text-rose-700">Could not load refund reviews: {error}</p>
-            : !page ? <p role="status" className="mt-3 text-sm text-slate-600">Loading refund reviews...</p>
-            : page.total === 0 ? <p role="status" className="mt-3 text-sm text-slate-600">No refunds to review.</p>
+          {failure && <p role="alert" className="mt-2 text-xs text-rose-700">Could not delete the prices: {failure} The reviews were reloaded; check the current prices before trying again.</p>}
+          {error ? <p role="alert" className="mt-3 text-sm text-rose-700">Could not load receipt reviews: {error}</p>
+            : !page ? <p role="status" className="mt-3 text-sm text-slate-600">Loading receipt reviews...</p>
+            : page.total === 0 ? <p role="status" className="mt-3 text-sm text-slate-600">Nothing to review.</p>
             : <>
               <ul className="divide-y divide-slate-200">
                 {page.items.map(item => (
-                  <ReviewItem key={`${item.kind}:${item.journal_ids}:${item.receipt_id}:${item.receipt_item_id}:${item.merge_group_id}`}
-                    item={item} store={stores.find(s => s.account_id === item.store_account_id)?.name} onSaved={saved} />
+                  <ReviewItem key={`${item.kind}:${item.journal_ids}:${item.receipt_id}:${item.receipt_item_id}:${item.merge_group_id}:${item.prices.map(p => p.price_record_id)}`}
+                    item={item} store={stores.find(s => s.account_id === item.store_account_id)?.name} onSaved={saved} onFailed={failed} />
                 ))}
               </ul>
-              <nav aria-label="Refund review pages" className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+              <nav aria-label="Receipt review pages" className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
                 <span>{offset + 1}–{offset + page.items.length} of {page.total}</span>
                 {page.total > pageSize && <>
                   <button type="button" className={button} disabled={offset === 0}

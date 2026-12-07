@@ -1,6 +1,5 @@
 import asyncio
 import json
-import logging
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timedelta, timezone
 
@@ -10,10 +9,14 @@ from sqlmodel import Session, col, select
 
 from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncedSplit
-from app.models.price import PriceRecord
-from app.models.receipt import ReceiptItemJournal, RetiredReceiptPush
+from app.models.receipt import Receipt, RetiredReceiptPush
 from app.services.firefly import FireflyClient, firefly_client
 from app.services.firefly_backlog import chunked, fetch_splits_by_journal_ids
+from app.services.firefly_deletions import (
+    FireflyDeletions,
+    mirror_firefly_deletions,
+    remove_unreferenced_attachment_files,
+)
 from app.services.firefly_transaction_utils import (
     JournalRows,
     index_journals,
@@ -22,8 +25,6 @@ from app.services.firefly_transaction_utils import (
     parse_transaction_date,
     parse_transaction_time,
 )
-
-logger = logging.getLogger(__name__)
 
 firefly_account_sync_lock = asyncio.Lock()
 
@@ -36,26 +37,36 @@ def _cached_journals_to_refresh():
 
 
 async def _refresh_missing_groups(
-    client: FireflyClient, incoming: JournalRows, cached_ids: Iterable[tuple[int, int]], liability_ids: set[int]
-) -> set[int]:
-    """Re-read cached journals absent from the lists; return those Firefly reports as deleted."""
-    missing: dict[int, set[int]] = {}
+    client: FireflyClient, session: Session, incoming: JournalRows, cached_ids: Iterable[tuple[int, int]],
+    liability_ids: set[int], group_ids: Iterable[int] = (),
+) -> FireflyDeletions:
+    """Re-read absent journals and extra groups; only a 404 confirms a whole group gone.
+
+    Every cached journal of a confirmed group counts as deleted, including journals
+    outside the caller's read scope.
+    """
+    missing: dict[int, set[int]] = {gid: set() for gid in sorted(group_ids)}
     for jid, gid in cached_ids:
         if jid not in incoming:
             missing.setdefault(gid, set()).add(jid)
-    deleted: set[int] = set()
+    deleted = FireflyDeletions()
     for gid, jids in missing.items():
         group = await client.get_transaction_by_id(gid)
         if group is None:
-            deleted |= jids
+            deleted.journals.update(jids)
+            deleted.groups.add(gid)
             continue
         if str(group.get("id")) != str(gid):
             raise RuntimeError(f"Firefly returned another group for transaction group {gid}")
         rows = index_journals([group], require_direction=True)
-        deleted |= jids - rows.keys()
+        deleted.journals.update(jids - rows.keys())
         for jid, row in rows.items():
             if jid in incoming or jid in jids or _in_sync_scope(row[1], liability_ids):
                 incoming[jid] = row
+    for batch in chunked(sorted(deleted.groups)):
+        deleted.journals.update(session.exec(select(FireflySyncedSplit.transaction_journal_id).where(
+            col(FireflySyncedSplit.firefly_transaction_id).in_(batch)
+        )))
     return deleted
 
 
@@ -67,18 +78,25 @@ async def read_sync_journals(
     start: str | None,
     cursor: datetime | None,
     mappings: Sequence[RefundAccountMapping],
-) -> tuple[JournalRows, set[int]]:
-    """Return the journals to cache and, for a full sync, the cached ones deleted in Firefly."""
+) -> tuple[JournalRows, FireflyDeletions]:
+    """Return journals to cache and confirmed journal/group deletions on a full sync."""
     incoming = index_journals(await client.get_all_transactions(tx_type="withdrawal", start=start))
     liability_ids = {m.liability_account_id for m in mappings}
-    deleted: set[int] = set()
+    deleted = FireflyDeletions()
     if full:
         for account_id in sorted(liability_ids):
             groups = await client.get_all_complete_transactions_for_account(account_id)
             incoming.update(index_journals(groups, require_direction=True))
 
+        receipt_groups = {
+            gid
+            for row in session.exec(select(Receipt.firefly_transaction_id, Receipt.firefly_voucher_transaction_id))
+            for gid in row if gid is not None
+        }
+        listed_groups = {gid for gid, _ in incoming.values()}
         deleted = await _refresh_missing_groups(
-            client, incoming, session.exec(_cached_journals_to_refresh()), liability_ids
+            client, session, incoming, session.exec(_cached_journals_to_refresh()), liability_ids,
+            group_ids=receipt_groups - listed_groups,
         )
     elif liability_ids and cursor is not None:
         # Firefly's calendar need not match the host. UTC-12 gives the earliest
@@ -105,7 +123,11 @@ async def backfill_refund_account_history(
     session: Session,
     mapping: RefundAccountMapping,
 ) -> int:
-    """Fetch and atomically cache every complete transaction group for a refund account."""
+    """Fetch and atomically cache every complete transaction group for a refund account.
+
+    Groups the reads confirm deleted are mirrored in the same commit, including whole
+    receipts and cached journals outside the refund account.
+    """
     transactions = await firefly_client.get_all_complete_transactions_for_account(
         mapping.liability_account_id
     )
@@ -115,15 +137,18 @@ async def backfill_refund_account_history(
         (FireflySyncedSplit.firefly_source_account_id == account_id)
         | (FireflySyncedSplit.firefly_expense_account_id == account_id)
     )
-    deleted = await _refresh_missing_groups(firefly_client, incoming, session.exec(cached_ids), {account_id})
+    deleted = await _refresh_missing_groups(
+        firefly_client, session, incoming, session.exec(cached_ids), {account_id},
+    )
     now = datetime.now(timezone.utc)
     cache_journals(session, incoming, now)
-    forget_deleted_journals(session, deleted)
+    stored_paths = mirror_firefly_deletions(session, deleted)
     mapping.history_status = "completed"
     mapping.history_error = None
     mapping.updated_at = now
     session.add(mapping)
     session.commit()
+    remove_unreferenced_attachment_files(session, stored_paths)
     return len(incoming)
 
 
@@ -194,31 +219,6 @@ def cache_journals(
             )
             session.add(row)
     return latest_withdrawal
-
-
-def forget_deleted_journals(session: Session, journal_ids: set[int]) -> None:
-    """Stage removal of the companion's copies of journals deleted in Firefly.
-
-    Only Firefly-derived prices carry a journal ID. Receipts, their lines and prices,
-    and merged voucher/card members stay for now; removing them too is issue #64.
-    """
-    gone: list[int] = []
-    for batch in chunked(sorted(journal_ids)):
-        for split in session.exec(select(FireflySyncedSplit).where(
-            col(FireflySyncedSplit.transaction_journal_id).in_(batch),
-            col(FireflySyncedSplit.merge_group_id).is_(None),
-        )):
-            gone.append(split.transaction_journal_id)
-            session.delete(split)
-    for batch in chunked(gone):
-        for price in session.exec(select(PriceRecord).where(col(PriceRecord.transaction_journal_id).in_(batch))):
-            session.delete(price)
-        for link in session.exec(select(ReceiptItemJournal).where(
-            col(ReceiptItemJournal.transaction_journal_id).in_(batch)
-        )):
-            session.delete(link)
-    if gone:
-        logger.warning("Removing %d cached journals deleted in Firefly: %s", len(gone), gone)
 
 
 async def retry_refund_account_history(

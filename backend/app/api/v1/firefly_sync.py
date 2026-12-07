@@ -10,22 +10,23 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import case, func
 from sqlalchemy.orm import selectinload
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.core.database import get_session
 from app.models.account_metadata import RefundAccountMapping
-from app.models.firefly_backlog_schemas import RefundReviewPage, RefundReviewSelection
+from app.models.firefly_backlog_schemas import OrphanPriceDeletion, RefundReviewPage, RefundReviewSelection
 from app.models.firefly_cache import FireflySyncJob, FireflySyncState, FireflySyncedSplit
+from app.models.price import PriceRecord
 from app.models.product import Product, format_firefly_description
 from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal
 from app.services.firefly import firefly_client
+from app.services.firefly_deletions import mirror_firefly_deletions, remove_unreferenced_attachment_files
 from app.services.refund_accounts import (
     cache_journals,
     firefly_account_sync_lock,
-    forget_deleted_journals,
     read_sync_journals,
 )
-from app.services.receipt_refunds import receipt_refunds
+from app.services.receipt_refunds import orphan_price_groups, receipt_refunds
 from app.services.refund_eligibility import is_excluded_purchase_split, refund_review_cases
 from app.services.firefly_backlog import (
     AttentionQueueResponse,
@@ -237,7 +238,7 @@ async def sync_firefly_transactions(
         except RuntimeError as exc:
             session.rollback()
             raise HTTPException(status_code=502, detail=str(exc)) from exc
-        forget_deleted_journals(session, deleted)
+        stored_paths = mirror_firefly_deletions(session, deleted)
         if latest and (not state.high_watermark_date or latest > state.high_watermark_date):
             state.high_watermark_date = latest
         if mode == "full":
@@ -251,6 +252,7 @@ async def sync_firefly_transactions(
         state.last_incremental_sync_at = now
         session.add(state)
         session.commit()
+        remove_unreferenced_attachment_files(session, stored_paths)
 
         return SyncTransactionsResponse(
             status="synced",
@@ -308,6 +310,24 @@ async def select_refund_receipt_line(journal_id: int, selection: RefundReviewSel
                 raise HTTPException(409, "This journal is not awaiting a choice of that receipt line")
             session.add(ReceiptItemJournal(transaction_journal_id=journal_id, receipt_item_id=line_id,
                                            firefly_transaction_id=split.firefly_transaction_id, expected_line_journals=choices[line_id]))
+        session.commit()
+        return Response(status_code=204)
+
+
+@router.post("/backlog/orphan-prices/delete", status_code=204)
+async def delete_orphan_prices(selection: OrphanPriceDeletion, session: Session = Depends(get_session)):
+    async with firefly_account_sync_lock:
+        # The surplus shown may have shrunk since; re-check it inside the write transaction.
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        ids = set(selection.price_record_ids)
+        prices = session.exec(select(PriceRecord).where(col(PriceRecord.id).in_(ids))).all()
+        if len(prices) != len(ids):
+            raise HTTPException(404, "Price not found")
+        group = next((g for g in orphan_price_groups(session) if ids <= {p.id for p in g.prices}), None)
+        if group is None or len(ids) > len(group.prices) - len(group.lines):
+            raise HTTPException(409, "These prices are no longer surplus legacy prices of one store, day and product")
+        for price in prices:
+            session.delete(price)
         session.commit()
         return Response(status_code=204)
 

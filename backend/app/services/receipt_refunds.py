@@ -32,17 +32,56 @@ def _price_key(item: ReceiptItem | PriceRecord):
             item.quantity, item.unit, item.package_size)
 
 
-def _legacy_prices(session: Session, state: ReceiptRefunds, candidates: set[int]) -> set[int]:
-    """Account for indistinguishable observations by quantity, never by inventing a line FK."""
+@dataclass
+class LegacyPriceCohort:
+    """Unpriced lines and unlinked receipt prices sharing store, day and either notes and pricing or product."""
+    key: tuple
+    lines: list[ReceiptItem]
+    prices: list[PriceRecord]
+
+    @property
+    def interchangeable(self) -> bool:
+        # A receipt scoped cohort can contain two identical EUR 5 prices. For reporting
+        # they are interchangeable only when *all* price measurements are identical.
+        identical = {(p.normalized_unit_price, p.normalized_regular_price, p.verification_status,
+                      p.discount_type, p.discount_note, p.firefly_transaction_id, p.transaction_journal_id,
+                      p.merge_group_id, p.merged_into_group_id) for p in self.prices}
+        return (len(self.lines) == len(self.prices) and len({i.receipt_id for i in self.lines}) == 1
+                and len(identical) == 1)
+
+
+def legacy_price_cohorts(session: Session, candidates: set[int]) -> tuple[set[int], list[LegacyPriceCohort]]:
+    """Return the lines owning a linked receipt price and the legacy cohorts the candidates share."""
     scoped = select(ReceiptItem.product_id, Receipt.purchase_date, Receipt.firefly_account_id).join(
         Receipt, col(Receipt.id) == col(ReceiptItem.receipt_id)
     ).where(col(ReceiptItem.id).in_(candidates))
+    return _legacy_price_cohorts(session, scoped)
+
+
+def orphan_price_groups(session: Session) -> list[LegacyPriceCohort]:
+    """Return the (store, day, product) groups with more unlinked prices than unpriced lines, possibly none.
+
+    Reviewing a price may change its notes or pricing but never its store, day or product, so a
+    corrected price must stay grouped with the line it came from.
+    """
+    scoped = select(PriceRecord.product_id, PriceRecord.recorded_date, PriceRecord.firefly_account_id).where(
+        PriceRecord.source_type == "receipt", col(PriceRecord.receipt_item_id).is_(None),
+    )
+    groups = _legacy_price_cohorts(session, scoped, by_pricing=False)[1]
+    return [group for group in groups if len(group.prices) > len(group.lines)]
+
+
+def _legacy_price_cohorts(session: Session, scoped, by_pricing: bool = True) -> tuple[set[int], list[LegacyPriceCohort]]:
+    """Group the lines and receipt prices of the (product, date, account) triples `scoped` selects."""
+    def key(account, day, notes, item: ReceiptItem | PriceRecord):
+        return (account, day, notes, _price_key(item)) if by_pricing else (account, day, item.product_id)
+
     lines = session.exec(select(ReceiptItem, Receipt).join(Receipt).where(
         tuple_(ReceiptItem.product_id, Receipt.purchase_date, Receipt.firefly_account_id).in_(scoped)
     ))
     by_key = defaultdict(list)
     for item, receipt in lines:
-        by_key[receipt.firefly_account_id, receipt.purchase_date, receipt.notes, _price_key(item)].append(item)
+        by_key[key(receipt.firefly_account_id, receipt.purchase_date, receipt.notes, item)].append(item)
 
     prices = session.exec(select(PriceRecord).where(
         PriceRecord.source_type == "receipt",
@@ -54,24 +93,27 @@ def _legacy_prices(session: Session, state: ReceiptRefunds, candidates: set[int]
         if price.receipt_item_id is not None:
             priced.add(price.receipt_item_id)
         else:
-            unlinked[price.firefly_account_id, price.recorded_date, price.notes, _price_key(price)].append(price)
+            unlinked[key(price.firefly_account_id, price.recorded_date, price.notes, price)].append(price)
+    return priced, [
+        LegacyPriceCohort(key, [i for i in by_key[key] if i.id not in priced], records)
+        for key, records in unlinked.items()
+    ]
 
-    for key, records in unlinked.items():
-        items = [i for i in by_key[key] if i.id not in priced]
-        affected = [i for i in items if i.id in state.affected_lines]
-        # A receipt scoped cohort can contain two identical EUR 5 prices. For reporting
-        # they are interchangeable only when *all* price measurements are identical.
-        identical = {(p.normalized_unit_price, p.normalized_regular_price, p.verification_status,
-                      p.discount_type, p.discount_note, p.firefly_transaction_id, p.transaction_journal_id,
-                      p.merge_group_id, p.merged_into_group_id) for p in records}
-        if len(items) == len(records) and len({i.receipt_id for i in items}) == 1 and len(identical) == 1:
-            state.legacy_price_ids.update(p.id for p in records[:len(affected)] if p.id is not None)
-            priced.update(i.id for i in items if i.id is not None)
+
+def _legacy_prices(session: Session, state: ReceiptRefunds, candidates: set[int]) -> set[int]:
+    """Account for indistinguishable observations by quantity, never by inventing a line FK."""
+    priced, cohorts = legacy_price_cohorts(session, candidates)
+    for cohort in cohorts:
+        affected = [i for i in cohort.lines if i.id in state.affected_lines]
+        if cohort.interchangeable:
+            state.legacy_price_ids.update(p.id for p in cohort.prices[:len(affected)] if p.id is not None)
+            priced.update(i.id for i in cohort.lines if i.id is not None)
         else:
             for item in affected:
                 state.cases.append(RefundReviewCase(
                     kind="unmatched_price", receipt_id=item.receipt_id, receipt_item_id=item.id,
-                    purchase_date=key[1], store_account_id=key[0], amount=item.paid_price, journal_ids=[],
+                    purchase_date=cohort.key[1], store_account_id=cohort.key[0], amount=item.paid_price,
+                    journal_ids=[],
                     description="Legacy price ownership cannot be distinguished; original observations retained.",
                 ))
     return priced

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Firefly III Deletion Mirroring**: receipts fully deleted in Firefly III are removed from the companion on the next sync, together with their prices and photos.
+- **Leftover Price Review**: review and remove legacy prices no longer backed by a receipt line.
+
+### Changed
+- **Receipt Reviews**: the Firefly Backlog's "Refund reviews" queue is renamed "Receipt reviews" and includes leftover prices.
+
 ## [v0.1.0] - 2026-12-07
 
 ### Added

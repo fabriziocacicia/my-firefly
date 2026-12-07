@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { api } from '../../api/client';
-import type { RefundReviewCase } from '../../types';
+import type { OrphanPrice, OrphanPriceLine, RefundReviewCase } from '../../types';
 import { FireflyBacklogTab } from './FireflyBacklogTab';
 import { RefundReviewQueue } from './RefundReviewQueue';
 
@@ -13,14 +13,27 @@ const ambiguous: RefundReviewCase = {
     receipt_item_id: id, product_id: 3, product_name: 'Apples', quantity: 1,
     line_total: 5, regular_price: 6, is_discount: true,
   })),
+  lines: [], prices: [], orphan_count: 0,
 };
 
-function openQueue(onSaved = vi.fn()) {
-  render(<RefundReviewQueue onSaved={onSaved} onCountChange={vi.fn()} stores={[{ account_id: 20, name: 'Test Store', count: 1 }]} />);
-  fireEvent.click(screen.getByRole('button', { name: /refund reviews/i }));
+const price = (id: number, paid = 5, status = 'verified', notes: string | null = 'Spesa'): OrphanPrice =>
+  ({ price_record_id: id, paid_price: paid, verification_status: status, notes });
+const line: OrphanPriceLine = { receipt_id: 12, receipt_item_id: 41, paid_price: 5 };
+
+function orphanCase(purchase_date: string, prices: OrphanPrice[], lines: OrphanPriceLine[] = []): RefundReviewCase {
+  return {
+    ...ambiguous, kind: 'orphan_price', journal_ids: [], firefly_transaction_id: null, purchase_date,
+    description: 'Mele Rosse Bio', amount: null, receipt_id: null, candidates: [],
+    lines, prices, orphan_count: prices.length - lines.length,
+  };
 }
 
-describe('refund reviews in the catalog', () => {
+function openQueue(onSaved = vi.fn(), onCountChange = vi.fn()) {
+  render(<RefundReviewQueue onSaved={onSaved} onCountChange={onCountChange} stores={[{ account_id: 20, name: 'Test Store', count: 1 }]} />);
+  fireEvent.click(screen.getByRole('button', { name: /receipt reviews/i }));
+}
+
+describe('receipt reviews in the catalog', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it('lets the user retry the exact line and refreshes the queue and catalog only after a successful save', async () => {
@@ -48,7 +61,7 @@ describe('refund reviews in the catalog', () => {
     expect(read).toHaveBeenCalledTimes(1);
 
     fireEvent.click(saveButton);
-    await screen.findByText(/no refunds to review/i);
+    await screen.findByText(/nothing to review/i);
     expect(save.mock.calls).toEqual([[551, 42], [551, 42]]);
     expect(onSaved).toHaveBeenCalledTimes(1);
     expect(screen.queryAllByRole('radio')).toHaveLength(0);
@@ -76,10 +89,10 @@ describe('refund reviews in the catalog', () => {
       .mockRejectedValueOnce(new Error('Unavailable'))
       .mockResolvedValue({ total: 0, items: [] });
     openQueue();
-    expect((await screen.findByRole('alert')).textContent).toContain('Unavailable');
-    expect(screen.queryByText(/no refunds to review/i)).toBeNull();
+    expect((await screen.findByRole('alert')).textContent).toContain('Could not load receipt reviews: Unavailable');
+    expect(screen.queryByText(/nothing to review/i)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /refresh reviews/i }));
-    await screen.findByText(/no refunds to review/i);
+    await screen.findByText(/nothing to review/i);
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
@@ -96,7 +109,7 @@ describe('refund reviews in the catalog', () => {
     expect(screen.getByText('Returned line saved.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /confirm returned line/i })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /refresh reviews/i }));
-    await screen.findByText(/no refunds to review/i);
+    await screen.findByText(/nothing to review/i);
     expect(save).toHaveBeenCalledTimes(1);
   });
 
@@ -114,10 +127,10 @@ describe('refund reviews in the catalog', () => {
     vi.spyOn(api.fireflySync, 'getRefundReviews').mockResolvedValue({ total: 0, items: [] });
     render(<FireflyBacklogTab products={[]} jobs={[]} jobsByProductId={{}} onJobStarted={vi.fn()}
       onDismissJob={vi.fn()} onDataChanged={vi.fn()} />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Refund reviews (1)' }));
-    await screen.findByText(/no refunds to review/i);
-    fireEvent.click(screen.getByRole('button', { name: 'Refund reviews (0)' }));
-    expect(screen.getByRole('button', { name: 'Refund reviews (0)' }).getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(await screen.findByRole('button', { name: 'Receipt reviews (1)' }));
+    await screen.findByText(/nothing to review/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Receipt reviews (0)' }));
+    expect(screen.getByRole('button', { name: 'Receipt reviews (0)' }).getAttribute('aria-expanded')).toBe('false');
   });
 
   it('returns to the previous page when the last case on the last page disappears', async () => {
@@ -135,9 +148,91 @@ describe('refund reviews in the catalog', () => {
     fireEvent.click(await screen.findByRole('radio', { name: /line #41/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirm returned line/i }));
     await waitFor(() => {
-      const nav = screen.getByRole('navigation', { name: /refund review pages/i });
+      const nav = screen.getByRole('navigation', { name: /receipt review pages/i });
       expect(within(nav).getByText('1–50 of 50')).toBeTruthy();
     });
-    expect(screen.queryByText(/no refunds to review/i)).toBeNull();
+    expect(screen.queryByText(/nothing to review/i)).toBeNull();
+  });
+
+  it('deletes only a confirmed selection of orphaned prices, never more than the orphan count', async () => {
+    const item = orphanCase('2024-02-01', [price(7), price(8, 5, 'needs_review', null), price(9, 4.2)], [line]);
+    const read = vi.spyOn(api.fireflySync, 'getRefundReviews')
+      .mockResolvedValueOnce({ total: 1, items: [item] })
+      .mockResolvedValue({ total: 0, items: [] });
+    const remove = vi.spyOn(api.fireflySync, 'deleteOrphanPrices').mockResolvedValue(undefined);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    const onSaved = vi.fn();
+    const onCountChange = vi.fn();
+    openQueue(onSaved, onCountChange);
+
+    const boxes = await screen.findAllByRole('checkbox') as HTMLInputElement[];
+    expect(boxes.map(b => b.checked)).toEqual([false, false, false]);
+    expect(screen.getByText('Mele Rosse Bio')).toBeTruthy();
+    expect(screen.getByText(/Test Store/)).toBeTruthy();
+    expect(screen.getByText('Receipt #12 · Line #41 · Paid €5.00')).toBeTruthy();
+    expect(screen.getByText('Prices without a receipt line: 2 of 3.')).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Price #7 · €5.00 · verified · Spesa' })).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Price #8 · €5.00 · needs review' })).toBeTruthy();
+    expect(screen.queryAllByRole('radio')).toHaveLength(0);
+    const deleteButton = screen.getByRole('button', { name: /delete selected prices/i }) as HTMLButtonElement;
+    expect(deleteButton.disabled).toBe(true);
+
+    fireEvent.click(boxes[0]);
+    fireEvent.click(boxes[2]);
+    expect(boxes.map(b => b.disabled)).toEqual([false, true, false]);
+    fireEvent.click(boxes[1]);
+    expect(boxes[1].checked).toBe(false);
+
+    fireEvent.click(deleteButton);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(remove).not.toHaveBeenCalled();
+    expect(boxes.map(b => b.checked)).toEqual([true, false, true]);
+
+    fireEvent.click(deleteButton);
+    await screen.findByText(/nothing to review/i);
+    expect(confirm.mock.calls[1][0]).toContain('2 prices');
+    expect(remove.mock.calls).toEqual([[[7, 9]]]);
+    expect(screen.getByText('Prices deleted.')).toBeTruthy();
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(onCountChange.mock.calls.at(-1)).toEqual([0]);
+  });
+
+  it('reports a rejected deletion and reloads the case with its current prices', async () => {
+    const shown = orphanCase('2024-02-01', [price(7), price(8), price(9)], [line]);
+    const current = orphanCase('2024-02-01', [price(7), price(8)], [line]);
+    vi.spyOn(api.fireflySync, 'getRefundReviews')
+      .mockResolvedValueOnce({ total: 1, items: [shown] })
+      .mockResolvedValue({ total: 1, items: [current] });
+    const remove = vi.spyOn(api.fireflySync, 'deleteOrphanPrices')
+      .mockRejectedValue(new Error('These prices are no longer surplus legacy prices of one store, day and product'));
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const onSaved = vi.fn();
+    openQueue(onSaved);
+
+    const boxes = await screen.findAllByRole('checkbox');
+    fireEvent.click(boxes[0]);
+    fireEvent.click(boxes[1]);
+    fireEvent.click(screen.getByRole('button', { name: /delete selected prices/i }));
+
+    await waitFor(() => expect(screen.getAllByRole('checkbox')).toHaveLength(2));
+    const alert = screen.getByRole('alert').textContent;
+    expect(alert).toContain('no longer surplus legacy prices');
+    expect(alert).toContain('reloaded');
+    expect(screen.getByText('Prices without a receipt line: 1 of 2.')).toBeTruthy();
+    expect(screen.getAllByRole('checkbox').map(b => (b as HTMLInputElement).checked)).toEqual([false, false]);
+    expect(remove.mock.calls).toEqual([[[7, 8]]]);
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it('keeps two orphan cases apart and says when no lines remain', async () => {
+    const error = vi.spyOn(console, 'error');
+    const items = [orphanCase('2024-02-01', [price(7), price(8)], [line]), orphanCase('2024-02-02', [price(9), price(10)])];
+    vi.spyOn(api.fireflySync, 'getRefundReviews').mockResolvedValue({ total: 2, items });
+    openQueue();
+    expect(await screen.findAllByRole('checkbox')).toHaveLength(4);
+    expect(screen.getByText('No remaining lines.')).toBeTruthy();
+    expect(screen.getByText('Prices without a receipt line: 2 of 2.')).toBeTruthy();
+    expect(error.mock.calls.filter(args => String(args[0]).includes('same key'))).toEqual([]);
   });
 });
