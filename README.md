@@ -67,7 +67,10 @@ my-firefly/
 │   ├── decisions/            # Architecture Decision Records (ADRs)
 │   └── designs/              # Architectural design specifications & sitemap
 ├── scripts/
-│   └── check_version_sync.py # CI guard ensuring unified manifest versions
+│   ├── check_version_sync.py # CI guard ensuring unified manifest versions
+│   └── release_changelog.py  # Extracts & promotes curated CHANGELOG.md notes
+├── AGENTS.md                 # Repository rules for coding agents (PR titles & changelog)
+├── CHANGELOG.md              # Curated release notes (Keep a Changelog format)
 ├── releaserc.toml            # python-semantic-release v10 configuration
 ├── data/                     # Persistent storage (SQLite & Receipts)
 ├── docker-compose.yml        # Docker compose for OrbStack / server
@@ -103,10 +106,11 @@ The application uses unified (lockstep) SemVer across backend and frontend, star
 - **Backend**: reads `project.version` from `backend/pyproject.toml` and exposes it in `GET /health` (`version` field) and the OpenAPI schema (`/docs`, `/api/v1/openapi.json`).
 - **Frontend**: injects `version` from `frontend/package.json` at build time and displays it in the footer (`Firefly III Companion Hub vX.Y.Z`).
 - **CI Guard**: `scripts/check_version_sync.py` runs in CI to ensure `backend/pyproject.toml`, `backend/uv.lock`, and `frontend/package.json` never drift out of sync.
+- **Curated Changelog**: User-facing changes are recorded under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) per [AGENTS.md](AGENTS.md).
 
 ### Cutting a Release (On-Demand)
-1. Go to GitHub **Actions → Release → Run workflow** on `main` (enable `dry_run: true` to validate GitHub App token generation, manifest sync, and preview the computed next version without pushing or tagging; or set `force` to override).
-2. [`python-semantic-release`](releaserc.toml) authenticates using a short-lived installation token generated from the repository's GitHub App (`RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY` secrets, added to the `main` Ruleset bypass list with **Always**), inspects Conventional Commits since the last tag (`fix:` → patch, `feat:` → minor), bumps `backend/pyproject.toml`, `backend/uv.lock`, and `frontend/package.json`, updates `CHANGELOG.md`, pushes the release commit and `vX.Y.Z` tag, and publishes a GitHub Release.
+1. Go to GitHub **Actions → Release → Run workflow** on `main` (enable `dry_run: true` to validate GitHub App token generation, manifest sync, and render an explicit **Release Preview** of the computed version and curated release notes in the Job Summary without committing or tagging; or set `force` to override).
+2. [`python-semantic-release`](releaserc.toml) authenticates using a short-lived installation token generated from the repository's GitHub App (`RELEASE_APP_CLIENT_ID` variable and `RELEASE_APP_PRIVATE_KEY` secret, added to the `main` Ruleset bypass list with **Always**), computes the SemVer bump strictly from Conventional Commit PR titles (`parse_squash_commits = false`: `fix:` → patch, `feat:` → minor), promotes `CHANGELOG.md` `## [Unreleased]` via `scripts/release_changelog.py`, bumps `backend/pyproject.toml`, `backend/uv.lock`, and `frontend/package.json`, pushes the release commit and `vX.Y.Z` tag, and publishes a GitHub Release with the curated notes.
 3. Update your home server manually:
    ```bash
    git pull && docker compose up -d --build

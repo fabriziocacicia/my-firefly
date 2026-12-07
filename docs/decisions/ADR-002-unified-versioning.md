@@ -31,8 +31,9 @@ Issue #25 required evaluating:
    - `docker-compose.yml` builds `./backend` and `./frontend` with separate contexts to preserve Docker layer caching. Each service reads the version from its own manifest (`backend/pyproject.toml` and `frontend/package.json`) rather than copying a root-level file outside its build context.
 4. **On-Demand Automated Releases via `python-semantic-release`:**
    - Releases are triggered manually via GitHub Actions (`workflow_dispatch`) rather than keeping a permanently open release PR or releasing on every push to `main`.
-   - `release.yml` mints a short-lived installation token via a dedicated GitHub App (`RELEASE_APP_ID` / `RELEASE_APP_PRIVATE_KEY`) added to the `main` Ruleset bypass list (`Always`), so protected-branch rules remain enforced for human pushes while allowing on-demand automated releases.
-   - `python-semantic-release` inspects Conventional Commits since the last tag to compute the next SemVer version (`fix:` → patch, `feat:` → minor, breaking changes → major/minor), updates `backend/pyproject.toml`, `frontend/package.json`, and `CHANGELOG.md`, creates the release commit and `vX.Y.Z` tag, and publishes a GitHub Release.
+   - `release.yml` mints a short-lived installation token via a dedicated GitHub App (`RELEASE_APP_CLIENT_ID` variable / `RELEASE_APP_PRIVATE_KEY` secret) added to the `main` Ruleset bypass list (`Always`), so protected-branch rules remain enforced for human pushes while allowing on-demand automated releases.
+   - `python-semantic-release` inspects Conventional Commit PR titles since the last tag (`parse_squash_commits = false`, ignoring extended squash bodies) to compute the next SemVer version (`fix:` → patch, `feat:` → minor, breaking changes → major/minor), updates `backend/pyproject.toml`, `backend/uv.lock`, and `frontend/package.json`, and creates the release commit and `vX.Y.Z` tag.
+   - Release notes are curated by contributors/agents under `## [Unreleased]` in `CHANGELOG.md` (governed by `AGENTS.md`) rather than auto-generated from raw commit messages. `release.yml` extracts `## [Unreleased]` for an explicit **Release Preview** (including in `dry_run: true` runs), promotes it to `## [vX.Y.Z] - YYYY-MM-DD` via `scripts/release_changelog.py` inside `build_command`, and publishes the GitHub Release via `gh release create --notes-file`.
    - Deployment to the home server remains manual (`git pull && docker compose up -d --build`).
 
 ## Alternatives Considered
@@ -61,5 +62,5 @@ Issue #25 required evaluating:
 - Every runtime surface (UI footer, `/health`, OpenAPI docs) and repository artifact (manifests, tags, `CHANGELOG.md`, GitHub Releases) reports the same version.
 - Docker build contexts remain isolated (`./backend` and `./frontend`), preserving layer caching.
 - CI fails fast if `backend/pyproject.toml` and `frontend/package.json` drift out of sync.
-- Cutting a release takes one click in GitHub Actions, with automatic SemVer calculation and changelog generation, followed by the existing manual pull/rebuild on the home server.
+- Cutting a release takes one click in GitHub Actions, with automatic SemVer calculation from PR titles, an explicit preview of curated release notes, and automated promotion of `CHANGELOG.md`, followed by the existing manual pull/rebuild on the home server.
 - If independent API consumers or separate deployment lifecycles emerge in the future, this ADR can be superseded to introduce per-component versioning.

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Preview next version without committing, tagging, or creating a GitHub Release"
+        description: "Preview next version and release notes without committing, tagging, or creating a GitHub Release"
         type: boolean
         default: false
       force:
@@ -39,7 +39,7 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ secrets.RELEASE_APP_ID }}
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
       - uses: actions/checkout@v7
@@ -54,29 +54,97 @@ jobs:
       - name: Verify manifest versions are in sync
         run: python3 scripts/check_version_sync.py
 
+      - name: Compute next version
+        id: compute-version
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          INPUT_FORCE: ${{ inputs.force }}
+        run: |
+          args=(--noop version --print)
+          if [ "$INPUT_FORCE" != "auto" ]; then
+            args+=(--"$INPUT_FORCE")
+          fi
+
+          NEXT_VERSION="$(
+            uvx --from "python-semantic-release>=10,<11" semantic-release -c releaserc.toml "${args[@]}" \
+              | tr -d '\r' | sed '/^[[:space:]]*$/d' | tail -n 1
+          )"
+
+          if [ -n "$NEXT_VERSION" ] && git rev-parse -q --verify "refs/tags/v$NEXT_VERSION" >/dev/null; then
+            echo "Latest version v$NEXT_VERSION is already tagged; no new release needed."
+            NEXT_VERSION=""
+          fi
+
+          echo "next_version=$NEXT_VERSION" >> "$GITHUB_OUTPUT"
+
+          if [ -z "$NEXT_VERSION" ]; then
+            echo "No release needed based on commits since the last tag."
+            {
+              echo "## Release Preview"
+              echo ""
+              echo "No release needed based on commits since the last tag."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Computed next version: v$NEXT_VERSION"
+          fi
+
+      - name: Extract curated release notes
+        if: steps.compute-version.outputs.next_version != ''
+        run: |
+          python3 scripts/release_changelog.py extract \
+            --changelog CHANGELOG.md \
+            --output "$RUNNER_TEMP/release-notes.md"
+
+      - name: Preview release notes
+        if: steps.compute-version.outputs.next_version != ''
+        env:
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          NEXT_VERSION: ${{ steps.compute-version.outputs.next_version }}
+        run: |
+          MODE="RELEASE"
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            MODE="DRY RUN"
+          fi
+
+          echo "=========================================="
+          echo "Mode: $MODE"
+          echo "Next version: v$NEXT_VERSION"
+          echo "=========================================="
+          cat "$RUNNER_TEMP/release-notes.md"
+
+          {
+            echo "## Release Preview (v$NEXT_VERSION — $MODE)"
+            echo ""
+            cat "$RUNNER_TEMP/release-notes.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Configure Git author for release commit
-        if: inputs.dry_run != true
+        if: inputs.dry_run != true && steps.compute-version.outputs.next_version != ''
         env:
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: |
           git config user.name "${APP_SLUG}[bot]"
           git config user.email "${APP_SLUG}[bot]@users.noreply.github.com"
 
-      - name: Run python-semantic-release
+      - name: Bump manifests, promote CHANGELOG.md, commit, tag, and push
+        if: inputs.dry_run != true && steps.compute-version.outputs.next_version != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_FORCE: ${{ inputs.force }}
         run: |
-          args=()
-          if [ "$INPUT_DRY_RUN" = "true" ]; then
-            args+=(--noop version --print)
-          else
-            args+=(version --push --vcs-release)
-          fi
-
+          args=(version --no-changelog --push --no-vcs-release)
           if [ "$INPUT_FORCE" != "auto" ]; then
             args+=(--"$INPUT_FORCE")
           fi
 
           uvx --from "python-semantic-release>=10,<11" semantic-release -c releaserc.toml "${args[@]}"
+
+      - name: Create GitHub Release with curated notes
+        if: inputs.dry_run != true && steps.compute-version.outputs.next_version != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          NEXT_VERSION: ${{ steps.compute-version.outputs.next_version }}
+        run: |
+          gh release create "v$NEXT_VERSION" \
+            --title "v$NEXT_VERSION" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
