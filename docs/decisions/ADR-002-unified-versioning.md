@@ -31,7 +31,7 @@ Issue #25 required evaluating:
    - `docker-compose.yml` builds `./backend` and `./frontend` with separate contexts to preserve Docker layer caching. Each service reads the version from its own manifest (`backend/pyproject.toml` and `frontend/package.json`) rather than copying a root-level file outside its build context.
 4. **On-Demand Automated Releases via `python-semantic-release`:**
    - Releases are triggered manually via GitHub Actions (`workflow_dispatch`) rather than keeping a permanently open release PR or releasing on every push to `main`.
-   - `release.yml` mints a short-lived installation token via a dedicated GitHub App (`RELEASE_APP_ID` / `RELEASE_APP_PRIVATE_KEY`) added to the `main` Ruleset bypass list (`Always`), so protected-branch rules remain enforced for human pushes while allowing on-demand automated releases.
+   - `release.yml` mints a short-lived installation token via a dedicated GitHub App (`RELEASE_APP_CLIENT_ID` variable / `RELEASE_APP_PRIVATE_KEY` secret) added to the `main` Ruleset bypass list (`Always`), so protected-branch rules remain enforced for human pushes while allowing on-demand automated releases.
    - `python-semantic-release` inspects Conventional Commits since the last tag to compute the next SemVer version (`fix:` → patch, `feat:` → minor, breaking changes → major/minor), updates `backend/pyproject.toml`, `frontend/package.json`, and `CHANGELOG.md`, creates the release commit and `vX.Y.Z` tag, and publishes a GitHub Release.
    - Deployment to the home server remains manual (`git pull && docker compose up -d --build`).
 
