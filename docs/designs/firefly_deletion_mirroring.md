@@ -17,7 +17,7 @@ Done means: after a successful full sync, every pushed receipt (with its lines, 
 and attachments) and every merged purchase corresponds to journals Firefly still holds.
 The lines a deletion touched carry the amounts Firefly holds for them.
 
-## Current behavior (slice 1 in progress)
+## Current behavior (slice 1 done; slices 2–3 pending)
 
 - A full sync ([`read_sync_journals`](../../backend/app/services/refund_accounts.py))
   and the refund-account history read
@@ -38,8 +38,9 @@ The lines a deletion touched carry the amounts Firefly holds for them.
   things: the cached split (unless it is merged), the sync price carrying that journal ID,
   and the receipt-line journal link.
 - These are still left behind by the endpoints:
-  - The receipt, its lines, its receipt prices and its attachments. The receipt still
-    shows as **Synced**.
+  - Receipts with only some of their groups deleted (a voucher/card receipt that lost
+    one group). The receipt, its lines and prices stay, it still shows as **Synced**,
+    and every full sync re-reads the deleted group.
   - Voucher/card merges with a deleted member. They keep counting, and every full sync
     re-reads the deleted member's group.
 - The basic
@@ -55,7 +56,13 @@ The lines a deletion touched carry the amounts Firefly holds for them.
   cover foreign keys, loaded ORM collections, rollback, idempotence, spending, price
   history and backlog, legacy cohorts within and across receipts, and preservation of
   manual prices, unrelated receipts and their retired pushes.
-  **It is not called by either endpoint yet;** wiring it in is the last slice-1 step.
+  Both the full sync and the history read call it in place of the journal cleanup,
+  inside the same commit as the cache and its sync markers, then remove the files.
+  Incremental syncs confirm no deletions, so they mirror nothing. Endpoint tests cover
+  whole receipts with and without cached journals, both groups of a voucher/card
+  receipt, retired pushes, both legacy-cohort outcomes and the resulting orphan case,
+  a second sync that changes nothing, failed reads and commits that keep data and
+  files, and a failed unlink that keeps the commit.
   Logs describe staged deletions, not commits.
 - [`remove_unreferenced_attachment_files`](../../backend/app/services/firefly_deletions.py)
   runs after that commit, under SQLite's write lock (`BEGIN IMMEDIATE`). It unlinks only

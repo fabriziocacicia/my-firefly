@@ -20,7 +20,7 @@ from app.models.price import PriceRecord
 from app.models.product import Product, format_firefly_description
 from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal
 from app.services.firefly import firefly_client
-from app.services.firefly_deletions import forget_deleted_journals
+from app.services.firefly_deletions import mirror_firefly_deletions, remove_unreferenced_attachment_files
 from app.services.refund_accounts import (
     cache_journals,
     firefly_account_sync_lock,
@@ -238,7 +238,7 @@ async def sync_firefly_transactions(
         except RuntimeError as exc:
             session.rollback()
             raise HTTPException(status_code=502, detail=str(exc)) from exc
-        forget_deleted_journals(session, deleted.journals)
+        stored_paths = mirror_firefly_deletions(session, deleted)
         if latest and (not state.high_watermark_date or latest > state.high_watermark_date):
             state.high_watermark_date = latest
         if mode == "full":
@@ -252,6 +252,7 @@ async def sync_firefly_transactions(
         state.last_incremental_sync_at = now
         session.add(state)
         session.commit()
+        remove_unreferenced_attachment_files(session, stored_paths)
 
         return SyncTransactionsResponse(
             status="synced",

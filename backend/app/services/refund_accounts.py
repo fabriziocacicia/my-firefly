@@ -12,7 +12,11 @@ from app.models.firefly_cache import FireflySyncedSplit
 from app.models.receipt import Receipt, RetiredReceiptPush
 from app.services.firefly import FireflyClient, firefly_client
 from app.services.firefly_backlog import chunked, fetch_splits_by_journal_ids
-from app.services.firefly_deletions import FireflyDeletions, forget_deleted_journals
+from app.services.firefly_deletions import (
+    FireflyDeletions,
+    mirror_firefly_deletions,
+    remove_unreferenced_attachment_files,
+)
 from app.services.firefly_transaction_utils import (
     JournalRows,
     index_journals,
@@ -119,7 +123,11 @@ async def backfill_refund_account_history(
     session: Session,
     mapping: RefundAccountMapping,
 ) -> int:
-    """Fetch and atomically cache every complete transaction group for a refund account."""
+    """Fetch and atomically cache every complete transaction group for a refund account.
+
+    Groups the reads confirm deleted are mirrored in the same commit, including whole
+    receipts and cached journals outside the refund account.
+    """
     transactions = await firefly_client.get_all_complete_transactions_for_account(
         mapping.liability_account_id
     )
@@ -134,12 +142,13 @@ async def backfill_refund_account_history(
     )
     now = datetime.now(timezone.utc)
     cache_journals(session, incoming, now)
-    forget_deleted_journals(session, deleted.journals)
+    stored_paths = mirror_firefly_deletions(session, deleted)
     mapping.history_status = "completed"
     mapping.history_error = None
     mapping.updated_at = now
     session.add(mapping)
     session.commit()
+    remove_unreferenced_attachment_files(session, stored_paths)
     return len(incoming)
 
 

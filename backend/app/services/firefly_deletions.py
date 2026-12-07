@@ -76,7 +76,8 @@ def mirror_firefly_deletions(session: Session, deleted: FireflyDeletions) -> set
     A removed receipt takes its retired pushes and the cached copies of their groups
     along, and its legacy prices when their owner is certain. Returns the stored paths
     of removed attachments; after committing, pass them to
-    `remove_unreferenced_attachment_files`. Neither endpoint calls it yet.
+    `remove_unreferenced_attachment_files`. Full syncs and refund-account history reads
+    call it; receipts with only some groups deleted, and merges, are left untouched.
     """
     receipts: dict[int | None, Receipt] = {}
     for batch in chunked(sorted(deleted.groups)):
