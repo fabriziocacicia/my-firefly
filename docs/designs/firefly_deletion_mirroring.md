@@ -17,7 +17,7 @@ Done means: after a successful full sync, every pushed receipt (with its lines, 
 and attachments) and every merged purchase corresponds to journals Firefly still holds.
 The lines a deletion touched carry the amounts Firefly holds for them.
 
-## Current behavior (slice 1 done; slices 2–3 pending)
+## Current behavior (slice 1 done; slices 2–4 pending)
 
 - A full sync ([`read_sync_journals`](../../backend/app/services/refund_accounts.py))
   and the refund-account history read
@@ -282,7 +282,9 @@ pricing key but not its receipt line, and cannot change these three fields. With
     `404` and `409` nothing is deleted.
 - The case disappears once the group's prices no longer outnumber its lines. An orphaned
   price cannot be kept and dismissed: the case stays until it is deleted.
-- Until then, the prices stay in price history and spending.
+- Until then, the prices stay in price history and unit-price statistics. They do not
+  add to spending or purchase counts: those follow the surviving receipt lines and
+  imported purchases, not the retained price observations.
 - Not covered: any other unpriced line of the same product, store and day hides an
   orphan. For example, the removed line had an identical surviving twin on a receipt
   never pushed. The counts then end up equal and only the warning records it.
@@ -438,6 +440,11 @@ Resolved in review:
   a price whose receipt still exists. The cost of the looser grouping: any other unpriced
   line of the same product that day hides an orphan. Mirroring (§2) keeps the stricter
   cohort, because it deletes without asking.
+- At Checkpoint C (2026-12-07), the user confirmed that retained orphan prices stay in
+  price history and unit-price statistics, not spending. The earlier §5 wording
+  incorrectly said "spending". With one surviving EUR 5 receipt and two legacy prices,
+  deleting one orphan leaves spending at EUR 5 and one purchase while history drops
+  from two prices to one. This clarifies the spec without changing analytics.
 - A multi-pack line straddling the voucher boundary, when the amounts cannot tell a half
   from a whole pack: a whole pack is assumed lost and the price is flagged `needs_review`.
 - The ±€0.01 basket-discount residue is kept as computed, so
