@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.1.0] - 2026-12-07
+
 ### Added
 - **Receipt Workbench**: tabular and card-based receipt entry with real-time computed totals, basket discounts, image attachments, local draft autosave, and 1-click split pushing to Firefly III.
 - **Accounts & Chains**: live Firefly III expense account lookup, multi-type business modeling with retail chain inheritance, dynamic sector categories, and meal voucher asset account management.
