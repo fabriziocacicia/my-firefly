@@ -30,6 +30,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 RUN python -c "import pillow_heif; pillow_heif.register_heif_opener()"
 
+COPY pyproject.toml ./
 COPY alembic.ini ./
 COPY migrations ./migrations
 COPY app ./app
