@@ -31,6 +31,10 @@ The lines a deletion touched carry the amounts Firefly holds for them.
     without changes.
   - Groups the companion retired itself are skipped. See the
     [sync decision](./store_refund_accounts.md#verification-and-boundaries).
+  - A forced re-push records the retirement before deleting the group in Firefly, and
+    mirroring never removes a receipt for a group the companion retired. A sync during
+    the re-push, or after Firefly's answer was lost, keeps the receipt; retrying the
+    re-push completes it.
 - The full sync also re-reads current receipt groups absent from its lists, including
   groups never cached and both card/voucher IDs. Each group is re-read only once.
   History-read and incremental scopes are unchanged.
@@ -338,6 +342,7 @@ Firefly amounts below come from the current push layout.
 | A network error, a `5xx` or a malformed group occurs on any new read. Or an incremental sync runs. | No receipt, line, price, attachment, link or merge changes. |
 | Must **not** change: | Receipts never pushed. Receipts whose groups are complete (legacy receipts get no links). A refund redirect alone. Lines no deletion touched. Manual prices. No `orphan_price` case while a store, day and product have no more unlinked prices than unpriced lines, and linked, manual and sync prices are never offered or deleted by it. |
 | Receipt R was re-pushed with force (retired group 400 is cached), then its current group is deleted. | R, its retired-push rows and the cached copies of group 400 are gone. Group 400 never appears as a standalone purchase. |
+| A forced re-push of R deletes its group in Firefly, but the answer is lost (timeout, `502`), or a full sync runs before the answer arrives. | The full sync keeps R, its lines, prices, attachments and photo. Retrying the re-push completes it. |
 
 ## Boundaries (deltas from #53)
 
@@ -445,6 +450,15 @@ Resolved in review:
   incorrectly said "spending". With one surviving EUR 5 receipt and two legacy prices,
   deleting one orphan leaves spending at EUR 5 and one purchase while history drops
   from two prices to one. This clarifies the spec without changing analytics.
+- Pre-publication review (2026-12-07): a forced re-push deleted its old group in Firefly
+  before recording the retirement. A full sync in between, running concurrently or
+  after a lost answer (timeout), took the 404 for the user's deletion and removed the
+  whole receipt and its photo. This was reproduced, and it is a slice-1 regression. The
+  re-push now records the retirement first, and mirroring ignores retired groups. If
+  the Firefly delete fails, the record stays until a retry. Meanwhile the receipt keeps
+  its link, the group's cached copies are not purchases, and a user deletion of that
+  group is not mirrored. Holding the sync lock during the push was rejected: it does
+  not cover the lost answer.
 - A multi-pack line straddling the voucher boundary, when the amounts cannot tell a half
   from a whole pack: a whole pack is assumed lost and the price is flagged `needs_review`.
 - The ±€0.01 basket-discount residue is kept as computed, so

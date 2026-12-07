@@ -1483,6 +1483,66 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         self.assertEqual(rereads, [907])
         self.assertEqual(self.receipt_data(), expected)
 
+    def test_full_sync_keeps_a_receipt_whose_forced_repush_deleted_its_group(self):
+        root = self.attachment_storage({"aa/photo.jpg": b"photo"})
+        day = date(2024, 1, 1)
+        with Session(self.engine) as session:
+            session.add(FireflySyncState(last_full_sync_at=datetime(2024, 1, 1, tzinfo=timezone.utc)))
+            receipt = Receipt(firefly_account_id=20, purchase_date=day, total_amount=5, source_account_id=1,
+                              firefly_transaction_id=900)
+            session.add(receipt)
+            session.flush()
+            line = ReceiptItem(receipt_id=receipt.id, product_id=self.product_id,
+                               paid_price=5, regular_price=5, line_total=5)
+            session.add(line)
+            session.flush()
+            session.add_all([
+                PriceRecord(receipt_item_id=line.id, product_id=self.product_id, firefly_account_id=20,
+                            recorded_date=day, source_type="receipt", paid_price=5, regular_price=5,
+                            normalized_unit_price=5),
+                self.attachment(receipt.id, "aa/photo.jpg"),
+            ])
+            session.commit()
+            receipt_id = receipt.id
+        groups = {900}
+
+        def handler(req):
+            if req.method == "POST":
+                return httpx.Response(200, json={"data": self.group(950)})
+            if req.url.path == "/api/v1/transactions":
+                return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
+            gid = int(req.url.path.rsplit("/", 1)[1])
+            if gid not in groups:
+                return httpx.Response(404)
+            if req.method == "DELETE":
+                groups.remove(gid)
+                raise httpx.ReadTimeout("Firefly deleted the group, its answer was lost", request=req)
+            return httpx.Response(200, json={"data": self.group(gid)})
+
+        remote = self.use_firefly_transport(handler)
+        self.enterContext(patch("app.api.v1.receipts.firefly_client", remote))
+        self.enterContext(patch.object(remote, "resolve_expense_account_names", new_callable=AsyncMock,
+                                       return_value={20: "Store"}))
+        self.enterContext(patch("app.api.v1.receipts._validate_firefly_accounts", new_callable=AsyncMock,
+                                return_value="Store"))
+        push = f"/api/v1/receipts/{receipt_id}/push-to-firefly"
+        self.assertEqual(self.client.post(push, json={"force": True}).status_code, 502)
+        interrupted = self.receipt_data()
+        self.assertEqual(interrupted["Receipt"][0]["firefly_transaction_id"], 900)
+
+        result = self.client.post("/api/v1/firefly-sync/transactions?mode=full")
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(self.receipt_data(), interrupted)
+        self.assertTrue((root / "aa/photo.jpg").exists())
+
+        retried = self.client.post(push, json={"force": True})
+        self.assertEqual(retried.status_code, 200, retried.text)
+        data = self.receipt_data()
+        self.assertEqual(data["Receipt"][0]["firefly_transaction_id"], 950)
+        self.assertEqual(data["RetiredReceiptPush"], [{"firefly_transaction_id": 900, "receipt_id": receipt_id}])
+        self.assertEqual((len(data["ReceiptItem"]), len(data["PriceRecord"]), len(data["ReceiptAttachment"])),
+                         (1, 1, 1))
+
     def test_full_sync_mirrors_legacy_prices_and_surfaces_the_orphans(self):
         self.enterContext(patch("app.services.firefly_backlog.firefly_client.resolve_expense_account_names",
                                 new_callable=AsyncMock, return_value={20: "Store"}))

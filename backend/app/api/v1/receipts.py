@@ -674,14 +674,18 @@ async def _discard_pushed_part(session: Session, receipt: Receipt, *, voucher: b
     tx_id = receipt.firefly_voucher_transaction_id if voucher else receipt.firefly_transaction_id
     if tx_id is None:
         return
+    # Keep retired journal identities: cached copies must never become standalone purchases.
+    # Record the retirement before deleting, so a sync never mirrors this deletion as the
+    # user's, even if Firefly's answer is lost; a retry reuses the record.
+    assert receipt.id is not None
+    if session.get(RetiredReceiptPush, tx_id) is None:
+        session.add(RetiredReceiptPush(firefly_transaction_id=tx_id, receipt_id=receipt.id))
+        session.commit()
     try:
         await firefly_client.delete_transaction(tx_id)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code != 404:
             raise
-    # Keep retired journal identities: cached copies must never become standalone purchases.
-    assert receipt.id is not None
-    session.add(RetiredReceiptPush(firefly_transaction_id=tx_id, receipt_id=receipt.id))
     if voucher:
         receipt.firefly_voucher_transaction_id = None
     else:

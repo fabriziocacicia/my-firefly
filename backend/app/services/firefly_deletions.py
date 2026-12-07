@@ -78,9 +78,17 @@ def mirror_firefly_deletions(session: Session, deleted: FireflyDeletions) -> set
     of removed attachments; after committing, pass them to
     `remove_unreferenced_attachment_files`. Full syncs and refund-account history reads
     call it; receipts with only some groups deleted, and merges, are left untouched.
+    A group a forced re-push is retiring was deleted by the companion, not the user, so
+    its receipt stays.
     """
+    user_deleted = deleted.groups - {
+        gid for batch in chunked(sorted(deleted.groups))
+        for gid in session.exec(select(RetiredReceiptPush.firefly_transaction_id).where(
+            col(RetiredReceiptPush.firefly_transaction_id).in_(batch),
+        ))
+    }
     receipts: dict[int | None, Receipt] = {}
-    for batch in chunked(sorted(deleted.groups)):
+    for batch in chunked(sorted(user_deleted)):
         for receipt in session.exec(select(Receipt).where(
             col(Receipt.firefly_transaction_id).in_(batch)
             | col(Receipt.firefly_voucher_transaction_id).in_(batch),
@@ -89,7 +97,7 @@ def mirror_firefly_deletions(session: Session, deleted: FireflyDeletions) -> set
                 gid for gid in (receipt.firefly_transaction_id, receipt.firefly_voucher_transaction_id)
                 if gid is not None
             }
-            if groups and groups <= deleted.groups:
+            if groups and groups <= user_deleted:
                 receipts[receipt.id] = receipt
     retired = [
         push for batch in chunked(list(receipts))
