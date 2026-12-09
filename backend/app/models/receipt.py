@@ -79,6 +79,23 @@ class RetiredReceiptPush(SQLModel, table=True):
     receipt_id: int = Field(foreign_key="receipt.id")
 
 
+class PartialRefundDecision(SQLModel, table=True):
+    """The user's answer for one refunded split; it applies only while that split is still refunded."""
+
+    __tablename__ = "partial_refund_decision"
+
+    transaction_journal_id: int = Field(sa_column=sa.Column(sa.Integer(), primary_key=True, autoincrement=False))
+    firefly_transaction_id: int
+    kind: str  # "refund" | "return" | "none"
+    receipt_item_id: int | None = Field(
+        default=None,
+        sa_column=sa.Column(sa.Integer(), sa.ForeignKey("receiptitem.id", ondelete="CASCADE"), nullable=True),
+    )
+    purchase_journal_id: int | None = None
+    basis: str | None = None  # "checkout" | "net"
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
 class ReceiptAttachmentBase(SQLModel):
     receipt_id: int = Field(foreign_key="receipt.id", index=True)
     filename: str

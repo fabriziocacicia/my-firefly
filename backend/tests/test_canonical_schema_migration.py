@@ -627,6 +627,80 @@ class CanonicalSchemaMigrationTests(unittest.TestCase):
                 fresh_engine.dispose()
                 upgraded_engine.dispose()
 
+    def test_partial_refund_decision_migration_adds_only_its_table(self):
+        journals_sql = "SELECT * FROM receipt_item_journal ORDER BY transaction_journal_id"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            url = f"sqlite:///{Path(tmpdir) / 'decisions.db'}"
+            cfg = _alembic_config(url)
+            command.upgrade(cfg, "0017_retired_receipt_push")
+            engine = create_engine(url)
+            try:
+                with engine.begin() as conn:
+                    _insert_legacy_receipt_with_identical_lines(conn)
+                    conn.execute(text("INSERT INTO receipt_item_journal (transaction_journal_id, receipt_item_id, "
+                                      "firefly_transaction_id, expected_line_journals, created_at) "
+                                      "VALUES (101, 1, 10, 1, CURRENT_TIMESTAMP)"))
+                    before = (conn.execute(text(RECEIPT_SNAPSHOT_SQL)).all(), conn.execute(text(journals_sql)).all())
+                command.upgrade(cfg, "head")
+                with engine.connect() as conn:
+                    self.assertEqual(conn.execute(text("SELECT COUNT(*) FROM partial_refund_decision")).scalar_one(), 0)
+                    self.assertEqual((conn.execute(text(RECEIPT_SNAPSHOT_SQL)).all(),
+                                      conn.execute(text(journals_sql)).all()), before)
+                command.downgrade(cfg, "0017_retired_receipt_push")
+                self.assertNotIn("partial_refund_decision", inspect(engine).get_table_names())
+                with engine.connect() as conn:
+                    self.assertEqual((conn.execute(text(RECEIPT_SNAPSHOT_SQL)).all(),
+                                      conn.execute(text(journals_sql)).all()), before)
+            finally:
+                engine.dispose()
+
+    def test_fresh_and_upgraded_databases_share_partial_refund_decision_schema(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fresh_engine = create_engine(f"sqlite:///{Path(tmpdir) / 'fresh.db'}")
+            upgraded_url = f"sqlite:///{Path(tmpdir) / 'upgraded.db'}"
+            cfg = _alembic_config(upgraded_url)
+            command.upgrade(cfg, "0017_retired_receipt_push")
+            command.upgrade(cfg, "head")
+            upgraded_engine = create_engine(upgraded_url)
+            try:
+                create_db_and_tables(fresh_engine)
+
+                def decision_schema(engine):
+                    inspector = inspect(engine)
+                    return {
+                        "columns": {c["name"]: c["nullable"] for c in inspector.get_columns("partial_refund_decision")},
+                        "pk": inspector.get_pk_constraint("partial_refund_decision")["constrained_columns"],
+                        "indexes": {(tuple(idx["column_names"]), bool(idx["unique"]))
+                                    for idx in inspector.get_indexes("partial_refund_decision")},
+                        "fks": {(tuple(fk["constrained_columns"]), fk["referred_table"],
+                                 (fk.get("options") or {}).get("ondelete"))
+                                for fk in inspector.get_foreign_keys("partial_refund_decision")},
+                    }
+
+                fresh = decision_schema(fresh_engine)
+                self.assertEqual(fresh, decision_schema(upgraded_engine))
+                self.assertEqual(fresh["pk"], ["transaction_journal_id"])
+                self.assertEqual(fresh["fks"], {(("receipt_item_id",), "receiptitem", "CASCADE")})
+
+                for engine in (fresh_engine, upgraded_engine):
+                    with self.subTest(engine=str(engine.url)):
+                        with engine.begin() as conn:
+                            conn.execute(text("PRAGMA foreign_keys=ON"))
+                            _insert_legacy_receipt_with_identical_lines(conn)
+                            conn.execute(text(
+                                "INSERT INTO partial_refund_decision (transaction_journal_id, firefly_transaction_id, "
+                                "kind, receipt_item_id, purchase_journal_id, basis, created_at) VALUES "
+                                "(552, 10, 'refund', 1, NULL, 'net', CURRENT_TIMESTAMP), "
+                                "(652, 65, 'refund', NULL, 651, 'checkout', CURRENT_TIMESTAMP)"
+                            ))
+                            conn.execute(text("DELETE FROM receiptitem WHERE id = 1"))
+                            remaining = conn.execute(text(
+                                "SELECT transaction_journal_id FROM partial_refund_decision")).scalars().all()
+                        self.assertEqual(remaining, [652])
+            finally:
+                fresh_engine.dispose()
+                upgraded_engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()
