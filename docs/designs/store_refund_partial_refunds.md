@@ -1,6 +1,7 @@
 # Spec Delta: Partial refunds and partial returns of kept purchases
 
-**Status:** Approved (2026-12-09)  
+**Status:** Approved (2026-12-09); amended during planning the same day with the
+historical **None of these** answer (point 3)  
 **Issue:** [#53](https://github.com/fabriziocacicia/my-firefly/issues/53)  
 **Extends:** [store refund accounts and kept purchases — V1](./store_refund_accounts.md),
 promoting its deferred item “partial-amount refunds within an item”.
@@ -66,8 +67,15 @@ checkout. For full returns, V1 already keeps the receipt intact.
   - For a receipt transaction: the lines whose remaining splits, plus the
     refunded split, add up to the amount the companion sent for that line.
   - For a historical transaction: every linked purchase split in that
-    transaction that still goes to the store.
-  - With no candidate, the split stays `unmatched_receipt`, as today.
+    transaction that still goes to the store, is not ignored and is not part
+    of a voucher/card merge.
+  - With no candidate, nothing changes: a receipt split stays
+    `unmatched_receipt` and a historical split raises no case, as today.
+
+  In a historical transaction the companion cannot tell a partial refund from
+  the full return of another item that was never linked. Both show as an
+  unlinked split at the refund account next to a linked purchase. Receipts do
+  not have this problem, because the amounts must add up.
 - **`partial_return` (units).** This case covers a receipt line pushed with one
   split per unit, when every expected split is observed and some, but not all,
   go to the mapped refund account. Its single candidate is that line. While a
@@ -84,6 +92,9 @@ historical row above.
 - `partial_refund`: the user picks the item and the price basis, either the
   **checkout price** or the **net price**. Each option shows the unit price it
   would record. No candidate is preselected, as in V1.
+- For a historical `partial_refund` only, the user can instead answer **None of
+  these: it was a whole item returned**. The case closes, the candidates count
+  as ordinary purchases again, and the split stays an excluded return.
 - `partial_return`: the user confirms that N of M units were returned. There is
   no price choice, because the kept units keep their unit price.
 
@@ -134,6 +145,7 @@ Each row is a backend or UI test with mocked Firefly responses and SQLite.
 | Receipt line, 2 units, 2 splits of EUR 5; one split is redirected. | Pending: one `partial_return` case; the line is excluded. After confirming: spend 5, 1 purchase, unit price 5. If the second split is then redirected: spend 0, no price, no case, as for a V1 full return. |
 | A confirmed case followed by another incremental sync and a full sync. | Nothing changes. Confirming the same choice again returns `204`. A stale or competing choice returns `409` without change. An unknown split returns `404`. |
 | After confirmation, the refunded split is moved back to the store. | An ordinary EUR 10 purchase again, with no case. |
+| Historical EUR 30 linked purchase and EUR 10 unlinked purchase in one transaction; the EUR 10 split is moved to the refund account; the user answers **None of these**. | Pending: one `partial_refund` case listing the EUR 30 purchase; spend 0. After the answer: spend 30, 1 purchase, price 30, no case. The answer survives syncs and is ignored once the split returns to the store. |
 | EUR 10 item; two refunds of EUR 3 (checkout) and EUR 1 (net). | Spend 6, 1 purchase, price 9. |
 | **Must not change:** every V1 acceptance row, which covers full returns, merged voucher/card items, ambiguous line choices, settlements and the mapping lifecycle. | Same results as before. Nothing is written to Firefly. Receipts and receipt lines are unchanged in count and value, including the partially refunded ones. Manual prices and the price observations of other purchases are unchanged. A refunded split with no candidate stays `unmatched_receipt`. |
 
@@ -180,3 +192,6 @@ tests alongside the Receipt reviews component. From the repository root:
 1. **While waiting for confirmation**, the item is excluded from spending and
    prices (point 2), consistent with V1. Counting it at its full original amount
    until confirmed was rejected (decided 2026-12-09).
+2. **A historical split that may be a full return of an unlinked item** gets the
+   **None of these** answer (point 3). Limiting this round to receipts only was
+   rejected (decided 2026-12-09, during planning).
