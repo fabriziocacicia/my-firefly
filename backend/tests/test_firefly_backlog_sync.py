@@ -3616,6 +3616,40 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             rows = {r.transaction_journal_id: r for r in session.exec(select(FireflySyncedSplit))}
             self.assertEqual((rows[551].linked_product_id, rows[552].linked_product_id), (self.product_id, None))
 
+    def test_ignore_restore_and_unlink_reject_excluded_journals_without_changes(self):
+        self.seed_refund_backlog()
+
+        def snapshot():
+            with Session(self.engine) as session:
+                return (
+                    sorted((r.transaction_journal_id, r.is_ignored, r.linked_product_id, r.merge_group_id)
+                           for r in session.exec(select(FireflySyncedSplit))),
+                    sorted((p.id, p.transaction_journal_id, p.merge_group_id, p.merged_into_group_id)
+                           for p in session.exec(select(PriceRecord))),
+                    sorted(g.id for g in session.exec(select(SplitMergeGroup))),
+                )
+
+        before = snapshot()
+        actions = [
+            ("/api/v1/firefly-sync/backlog/ignore", {"ignored": True}),
+            ("/api/v1/firefly-sync/backlog/ignore", {"ignored": False}),
+            ("/api/v1/firefly-sync/backlog/unlink", {}),
+        ]
+        # Sibling + return, reimbursement, linked return, ignored-then-returned, half-returned merge.
+        for path, body in actions:
+            for jids in ([551, 552], [560], [572], [581], [592]):
+                with self.subTest(path=path, body=body, jids=jids):
+                    res = self.client.post(path, json={**body, "transaction_journal_ids": jids})
+                    self.assertEqual(res.status_code, 409, res.text)
+                    self.assertIn(str(jids[-1]), res.json()["detail"])
+        self.assertEqual(snapshot(), before)
+
+        res = self.client.post("/api/v1/firefly-sync/backlog/ignore", json={"transaction_journal_ids": [551]})
+        self.assertEqual(res.status_code, 200, res.text)
+        with Session(self.engine) as session:
+            rows = {r.transaction_journal_id: r for r in session.exec(select(FireflySyncedSplit))}
+            self.assertEqual((rows[551].is_ignored, rows[552].is_ignored), (True, False))
+
     def patch_firefly_rewrite(self, groups, on_get=None, on_put=None) -> dict:
         """Serves `groups` ({tx_id: [(journal_id, description)]}) and records PUT splits by tx."""
         puts = {}

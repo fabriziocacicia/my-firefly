@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Receipt Reviews**: the Firefly Backlog's "Refund reviews" queue is renamed "Receipt reviews" and includes leftover prices.
 
+### Fixed
+- **Store Refund Accounts**: ignoring, restoring or unlinking a purchase that has just become a return is now refused, so removing the refund account later restores its product link, price and voucher merge.
+
 ## [v0.1.0] - 2026-12-07
 
 ### Added
