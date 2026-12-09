@@ -11,7 +11,13 @@ from app.models.firefly_backlog_schemas import RefundCandidate, RefundReviewCase
 from app.models.firefly_cache import FireflySyncedSplit
 from app.models.price import PriceRecord
 from app.models.product import Product, format_firefly_description
-from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal
+from app.models.receipt import (
+    PartialRefundDecision,
+    Receipt,
+    ReceiptItem,
+    ReceiptItemJournal,
+    RetiredReceiptPush,
+)
 from app.services.receipt_splits import receipt_payment_parts
 
 
@@ -25,6 +31,12 @@ class ReceiptRefunds:
     # journal -> {selectable line: expected number of payment splits}
     choices: dict[int, dict[int, int | None]] = field(default_factory=dict)
     saved_choices: dict[int, int] = field(default_factory=dict)
+    # historical refunded journal awaiting an answer -> the purchase journals it may refund
+    partial_choices: dict[int, set[int]] = field(default_factory=dict)
+    # historical refunded journal -> its applied answer: (kind, purchase journal, basis)
+    partial_answers: dict[int, tuple[str, int | None, str | None]] = field(default_factory=dict)
+    # historical purchase journal with a confirmed refund -> its kept cents plus the checkout-basis refunds
+    purchase_paid_cents: dict[int, int] = field(default_factory=dict)
 
 
 def _price_key(item: ReceiptItem | PriceRecord):
@@ -252,11 +264,90 @@ def _match_receipt(
     return matches
 
 
+def _historical_partial_refunds(session: Session, state: ReceiptRefunds, stores: dict[int, int]) -> None:
+    """Hold out the kept purchases next to an unlinked refunded split until the user says what it refunds.
+
+    Without receipt amounts, a partial refund of a linked purchase looks exactly like the full
+    return of a sibling that was never linked, so every candidate waits for the user.
+    """
+    refunded = session.exec(select(FireflySyncedSplit).where(
+        col(FireflySyncedSplit.firefly_expense_account_id).in_(stores.keys()),
+        col(FireflySyncedSplit.linked_product_id).is_(None),
+        FireflySyncedSplit.is_ignored.is_(False),
+    ).order_by(col(FireflySyncedSplit.transaction_journal_id))).all()
+    gids = {split.firefly_transaction_id for split in refunded}
+    if not gids:
+        return
+    owned = set(session.exec(select(RetiredReceiptPush.firefly_transaction_id).where(
+        col(RetiredReceiptPush.firefly_transaction_id).in_(gids))))
+    for column in (Receipt.firefly_transaction_id, Receipt.firefly_voucher_transaction_id):
+        owned.update(session.exec(select(column).where(col(column).in_(gids))))
+    kept = defaultdict(list)
+    for split, product, price in session.exec(
+        select(FireflySyncedSplit, Product, PriceRecord)
+        .join(Product, col(Product.id) == col(FireflySyncedSplit.linked_product_id))
+        .outerjoin(PriceRecord, col(PriceRecord.transaction_journal_id) == col(FireflySyncedSplit.transaction_journal_id))
+        .where(col(FireflySyncedSplit.firefly_transaction_id).in_(gids - owned),
+               FireflySyncedSplit.is_ignored.is_(False), col(FireflySyncedSplit.merge_group_id).is_(None))
+        .order_by(col(FireflySyncedSplit.transaction_journal_id))
+    ):
+        kept[split.firefly_transaction_id, split.firefly_expense_account_id].append((split, product, price))
+    decisions = {d.transaction_journal_id: d for d in session.exec(select(PartialRefundDecision).where(
+        col(PartialRefundDecision.transaction_journal_id).in_([s.transaction_journal_id for s in refunded])))}
+    pending = []
+    # Other refunds that count at checkout in a purchase's offered prices: confirmed so, or unanswered
+    # when that purchase is their only candidate.
+    at_checkout: dict[int, dict[int, int]] = defaultdict(dict)
+    for refund in refunded:
+        store = stores[refund.firefly_expense_account_id]
+        rows = kept.get((refund.firefly_transaction_id, store), [])
+        if not rows:
+            continue
+        jid = refund.transaction_journal_id
+        purchases = {split.transaction_journal_id for split, _, _ in rows}
+        # A saved answer stops applying when its purchase is no longer a candidate; it is kept, not deleted.
+        saved = decisions.get(jid)
+        if saved and saved.firefly_transaction_id == refund.firefly_transaction_id and (
+                saved.kind == "none" or (saved.kind == "refund" and saved.purchase_journal_id in purchases)):
+            state.partial_answers[jid] = (saved.kind, saved.purchase_journal_id, saved.basis)
+            if saved.kind == "refund":
+                purchase = saved.purchase_journal_id
+                kept_cents = next(s.amount_cents for s, _, _ in rows if s.transaction_journal_id == purchase)
+                state.purchase_paid_cents.setdefault(purchase, kept_cents)
+                if saved.basis == "checkout":
+                    state.purchase_paid_cents[purchase] += refund.amount_cents
+                    at_checkout[purchase][jid] = refund.amount_cents
+            continue
+        if len(purchases) == 1:
+            at_checkout[next(iter(purchases))][jid] = refund.amount_cents
+        pending.append((refund, store, rows, purchases))
+    for refund, store, rows, purchases in pending:
+        jid = refund.transaction_journal_id
+        candidates = []
+        for split, product, price in rows:
+            net_cents = split.amount_cents + sum(
+                cents for other, cents in at_checkout[split.transaction_journal_id].items() if other != jid)
+            candidates.append(RefundCandidate(
+                purchase_journal_id=split.transaction_journal_id, product_id=product.id, product_name=product.name,
+                quantity=(price.quantity if price else None) or 1, line_total=split.amount_cents / 100,
+                regular_price=price.regular_price if price else None, is_discount=price.is_discount if price else False,
+                checkout_paid_price=(net_cents + refund.amount_cents) / 100, net_paid_price=net_cents / 100,
+            ))
+        state.partial_choices[jid] = purchases
+        state.cases.append(RefundReviewCase(
+            kind="partial_refund", journal_ids=[jid], store_account_id=store,
+            purchase_date=refund.tx_date, firefly_transaction_id=refund.firefly_transaction_id,
+            description=refund.description, amount=refund.amount_cents / 100, candidates=candidates,
+        ))
+        state.suspended_journals.update(purchases)
+
+
 def receipt_refunds(session: Session) -> ReceiptRefunds:
     state = ReceiptRefunds()
     stores = dict(session.exec(select(RefundAccountMapping.liability_account_id, RefundAccountMapping.store_account_id)).all())
     if not stores:
         return state
+    _historical_partial_refunds(session, state, stores)
     groups = select(FireflySyncedSplit.firefly_transaction_id).where(
         col(FireflySyncedSplit.firefly_expense_account_id).in_(stores.keys()))
     receipts = session.exec(select(Receipt).where(

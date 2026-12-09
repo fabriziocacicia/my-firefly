@@ -10,10 +10,21 @@ const ambiguous: RefundReviewCase = {
   store_account_id: 20, purchase_date: '2026-01-21', description: 'Apples', amount: 5,
   receipt_id: 10, receipt_item_id: null, merge_group_id: null,
   candidates: [41, 42].map(id => ({
-    receipt_item_id: id, product_id: 3, product_name: 'Apples', quantity: 1,
-    line_total: 5, regular_price: 6, is_discount: true,
+    receipt_item_id: id, purchase_journal_id: null, product_id: 3, product_name: 'Apples', quantity: 1,
+    line_total: 5, regular_price: 6, is_discount: true, checkout_paid_price: null, net_paid_price: null,
   })),
   lines: [], prices: [], orphan_count: 0,
+};
+
+const partialRefund: RefundReviewCase = {
+  ...ambiguous, kind: 'partial_refund', journal_ids: [561], firefly_transaction_id: 56,
+  description: 'Olive oil refund', amount: 3, receipt_id: null,
+  candidates: [
+    { receipt_item_id: null, purchase_journal_id: 501, product_id: 3, product_name: 'Olive oil', quantity: 1,
+      line_total: 7, regular_price: null, is_discount: false, checkout_paid_price: 10, net_paid_price: 7 },
+    { receipt_item_id: null, purchase_journal_id: 502, product_id: 4, product_name: 'Bread', quantity: 2,
+      line_total: 2, regular_price: 2.5, is_discount: true, checkout_paid_price: 5, net_paid_price: 2 },
+  ],
 };
 
 const price = (id: number, paid = 5, status = 'verified', notes: string | null = 'Spesa'): OrphanPrice =>
@@ -234,5 +245,61 @@ describe('receipt reviews in the catalog', () => {
     expect(screen.getByText('No remaining lines.')).toBeTruthy();
     expect(screen.getByText('Prices without a receipt line: 2 of 2.')).toBeTruthy();
     expect(error.mock.calls.filter(args => String(args[0]).includes('same key'))).toEqual([]);
+  });
+
+  it('confirms a partial refund only once a purchase and a price are chosen, and retries a failed save', async () => {
+    const read = vi.spyOn(api.fireflySync, 'getRefundReviews')
+      .mockResolvedValueOnce({ total: 1, items: [partialRefund] })
+      .mockResolvedValue({ total: 0, items: [] });
+    const answer = vi.spyOn(api.fireflySync, 'answerPartialRefund')
+      .mockRejectedValueOnce(new Error('Choice not accepted'))
+      .mockResolvedValue(undefined);
+    const onSaved = vi.fn();
+    openQueue(onSaved);
+
+    const radios = await screen.findAllByRole('radio') as HTMLInputElement[];
+    expect(radios.map(r => r.checked)).toEqual([false, false, false, false]);
+    expect(screen.getByText(/held out of spending and price history until you choose/i)).toBeTruthy();
+    expect(screen.getByText(/Qty 1 · Kept €7\.00 · Paid at checkout €10\.00/)).toBeTruthy();
+    expect(screen.getByText(/Qty 2 · Kept €2\.00 · Paid at checkout €5\.00 · Regular €2\.50 · Discounted/)).toBeTruthy();
+    const confirm = screen.getByRole('button', { name: /confirm partial refund/i }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('radio', { name: /journal #501: olive oil/i }));
+    expect(confirm.disabled).toBe(true);
+    expect(screen.getByRole('radio', { name: /checkout price €10\.00/i })).toBeTruthy();
+    const net = screen.getByRole('radio', { name: /net price €7\.00/i }) as HTMLInputElement;
+    fireEvent.click(net);
+    expect(confirm.disabled).toBe(false);
+
+    fireEvent.click(confirm);
+    expect((await screen.findByRole('alert')).textContent).toContain('Choice not accepted');
+    expect(net.checked).toBe(true);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(confirm);
+    await screen.findByText(/nothing to review/i);
+    expect(answer.mock.calls).toEqual([
+      [561, { purchase_journal_id: 501, basis: 'net' }],
+      [561, { purchase_journal_id: 501, basis: 'net' }],
+    ]);
+    expect(screen.getByText('Partial refund saved.')).toBeTruthy();
+    expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers None of these without choosing a purchase or a price', async () => {
+    vi.spyOn(api.fireflySync, 'getRefundReviews')
+      .mockResolvedValueOnce({ total: 1, items: [partialRefund] })
+      .mockResolvedValue({ total: 0, items: [] });
+    const answer = vi.spyOn(api.fireflySync, 'answerPartialRefund').mockResolvedValue(undefined);
+    const onSaved = vi.fn();
+    openQueue(onSaved);
+
+    fireEvent.click(await screen.findByRole('button', { name: /none of these: it was a whole item returned/i }));
+    await screen.findByText(/nothing to review/i);
+    expect(answer.mock.calls).toEqual([[561, { none_of_these: true }]]);
+    expect(screen.getByText(/saved: a whole item was returned/i)).toBeTruthy();
+    expect(onSaved).toHaveBeenCalledTimes(1);
   });
 });

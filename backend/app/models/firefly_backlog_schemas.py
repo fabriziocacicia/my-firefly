@@ -1,6 +1,6 @@
 from datetime import date
 from typing import List, Literal, Optional
-from pydantic import BaseModel, Field, PositiveInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator, model_validator
 
 
 class CategoryBacklogCount(BaseModel):
@@ -167,13 +167,18 @@ class BacklogUnlinkRequest(BaseModel):
 
 
 class RefundCandidate(BaseModel):
-    receipt_item_id: int
+    # A receipt line candidate has receipt_item_id; a historical purchase candidate has purchase_journal_id.
+    receipt_item_id: int | None = None
+    purchase_journal_id: int | None = None
     product_id: int
     product_name: str
     quantity: float
     line_total: float
     regular_price: float | None
     is_discount: bool
+    # partial_refund only: the paid price each basis would record.
+    checkout_paid_price: float | None = None
+    net_paid_price: float | None = None
 
 
 class OrphanPriceLine(BaseModel):
@@ -191,7 +196,7 @@ class OrphanPrice(BaseModel):
 
 class RefundReviewCase(BaseModel):
     kind: Literal["ambiguous_receipt", "unmatched_receipt", "partial_receipt", "partial_merge", "unmatched_price",
-                  "orphan_price"]
+                  "orphan_price", "partial_refund"]
     journal_ids: list[int]
     store_account_id: int | None
     purchase_date: date | None
@@ -216,6 +221,23 @@ class RefundReviewPage(BaseModel):
 
 class RefundReviewSelection(BaseModel):
     receipt_item_id: int = Field(gt=0)
+
+
+class PartialRefundAnswer(BaseModel):
+    """Either the purchase a historical split refunds, with its price basis, or None of these."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    purchase_journal_id: PositiveInt | None = None
+    basis: Literal["checkout", "net"] | None = None
+    none_of_these: Literal[True] | None = None
+
+    @model_validator(mode="after")
+    def _one_answer(self) -> "PartialRefundAnswer":
+        given = (self.purchase_journal_id is not None, self.basis is not None, self.none_of_these is not None)
+        if given not in {(True, True, False), (False, False, True)}:
+            raise ValueError("Answer either purchase_journal_id with basis, or none_of_these alone")
+        return self
 
 
 class OrphanPriceDeletion(BaseModel):

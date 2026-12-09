@@ -14,11 +14,16 @@ from sqlmodel import Session, col, select
 
 from app.core.database import get_session
 from app.models.account_metadata import RefundAccountMapping
-from app.models.firefly_backlog_schemas import OrphanPriceDeletion, RefundReviewPage, RefundReviewSelection
+from app.models.firefly_backlog_schemas import (
+    OrphanPriceDeletion,
+    PartialRefundAnswer,
+    RefundReviewPage,
+    RefundReviewSelection,
+)
 from app.models.firefly_cache import FireflySyncJob, FireflySyncState, FireflySyncedSplit
 from app.models.price import PriceRecord
 from app.models.product import Product, format_firefly_description
-from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal
+from app.models.receipt import PartialRefundDecision, Receipt, ReceiptItem, ReceiptItemJournal
 from app.services.firefly import firefly_client
 from app.services.firefly_deletions import mirror_firefly_deletions, remove_unreferenced_attachment_files
 from app.services.refund_accounts import (
@@ -310,6 +315,27 @@ async def select_refund_receipt_line(journal_id: int, selection: RefundReviewSel
                 raise HTTPException(409, "This journal is not awaiting a choice of that receipt line")
             session.add(ReceiptItemJournal(transaction_journal_id=journal_id, receipt_item_id=line_id,
                                            firefly_transaction_id=split.firefly_transaction_id, expected_line_journals=choices[line_id]))
+        session.commit()
+        return Response(status_code=204)
+
+
+@router.put("/backlog/refund-reviews/{journal_id}/partial-refund", status_code=204)
+async def answer_partial_refund(journal_id: int, answer: PartialRefundAnswer,
+                                session: Session = Depends(get_session)):
+    async with firefly_account_sync_lock:
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        split = session.exec(select(FireflySyncedSplit).where(FireflySyncedSplit.transaction_journal_id == journal_id)).first()
+        if split is None:
+            raise HTTPException(404, "Refund journal not found")
+        refunds = receipt_refunds(session)
+        chosen = ("none", None, None) if answer.none_of_these else ("refund", answer.purchase_journal_id, answer.basis)
+        if refunds.partial_answers.get(journal_id) != chosen:
+            purchases = refunds.partial_choices.get(journal_id)
+            if purchases is None or (chosen[1] is not None and chosen[1] not in purchases):
+                raise HTTPException(409, "This journal is not awaiting that partial refund answer")
+            kind, purchase, basis = chosen
+            session.merge(PartialRefundDecision(transaction_journal_id=journal_id, firefly_transaction_id=split.firefly_transaction_id,
+                                                kind=kind, purchase_journal_id=purchase, basis=basis))
         session.commit()
         return Response(status_code=204)
 

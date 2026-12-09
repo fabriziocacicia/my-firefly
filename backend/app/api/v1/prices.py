@@ -27,7 +27,12 @@ from app.services.pricing import (
     normalize_unit_price,
     recompute_normalized_prices,
 )
-from app.services.refund_eligibility import is_visible_purchase_price, refund_merge_groups
+from app.services.refund_eligibility import (
+    PurchasePrice,
+    is_visible_purchase_price,
+    refund_adjusted_price,
+    refund_merge_groups,
+)
 from app.services.receipt_refunds import receipt_refunds
 
 router = APIRouter(prefix="/prices", tags=["Price Intelligence & History"])
@@ -41,13 +46,13 @@ def _price_record_loader_options():
 
 
 def _resolve_normalized_regular_price(
-    record: PriceRecord, product: Product
+    record: PriceRecord, product: Product, price: PurchasePrice
 ) -> Optional[float]:
-    if record.normalized_regular_price is not None:
-        return record.normalized_regular_price
-    if record.paid_price > 0 and record.normalized_unit_price is not None:
+    if price.normalized_regular_price is not None:
+        return price.normalized_regular_price
+    if price.paid_price > 0 and price.normalized_unit_price is not None:
         return round(
-            record.regular_price * (record.normalized_unit_price / record.paid_price),
+            price.regular_price * (price.normalized_unit_price / price.paid_price),
             3,
         )
     if record.quantity is None or record.quantity <= 0:
@@ -58,7 +63,7 @@ def _resolve_normalized_regular_price(
         else product.package_size
     )
     return normalize_unit_price(
-        price=record.regular_price,
+        price=price.regular_price,
         quantity=record.quantity,
         unit=record.unit or product.default_unit,
         package_size=pkg_size,
@@ -108,8 +113,16 @@ def _build_price_record_read(
     record: PriceRecord,
     store_name: str,
     meta: dict[int, tuple[Optional[str], int, list[float]]],
+    price: Optional[PurchasePrice] = None,
 ) -> PriceRecordRead:
     data = record.model_dump()
+    if price is not None:
+        data.update(
+            paid_price=price.paid_price,
+            regular_price=price.regular_price,
+            normalized_unit_price=price.normalized_unit_price,
+            normalized_regular_price=price.normalized_regular_price,
+        )
     data["product"] = record.product
     data["store_name"] = store_name
     rec_time, split_count, part_prices = meta.get(record.id or -1, (None, 0, []))
@@ -145,11 +158,12 @@ async def get_product_price_history(
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
 
+    refunds = receipt_refunds(session)
     records = session.exec(
         select(PriceRecord)
         .where(
             PriceRecord.product_id == product_id,
-            is_visible_purchase_price(receipt_refunds(session)),
+            is_visible_purchase_price(refunds),
         )
         .options(*_price_record_loader_options())
         .order_by(PriceRecord.recorded_date.asc(), PriceRecord.id.asc())
@@ -170,19 +184,20 @@ async def get_product_price_history(
             "records": [],
         }
 
-    paid_prices = [r.paid_price for r in records]
-    reg_prices = [r.regular_price for r in records]
+    prices = [refund_adjusted_price(r, refunds) for r in records]
+    paid_prices = [p.paid_price for p in prices]
+    reg_prices = [p.regular_price for p in prices]
     norm_paid_prices = [
-        r.normalized_unit_price
-        for r in records
-        if r.normalized_unit_price is not None
+        p.normalized_unit_price
+        for p in prices
+        if p.normalized_unit_price is not None
     ]
     norm_reg_prices = [
         norm_reg
-        for r in records
-        if (norm_reg := _resolve_normalized_regular_price(r, product)) is not None
+        for r, p in zip(records, prices)
+        if (norm_reg := _resolve_normalized_regular_price(r, product, p)) is not None
     ]
-    latest = records[-1]
+    latest = prices[-1]
 
     analysis = compute_deal_analysis(
         current_price=latest.paid_price,
@@ -203,8 +218,9 @@ async def get_product_price_history(
             r,
             resolved_names.get(r.firefly_account_id, f"Account #{r.firefly_account_id}"),
             meta,
+            p,
         )
-        for r in records
+        for r, p in zip(records, prices)
     ]
 
     return {
