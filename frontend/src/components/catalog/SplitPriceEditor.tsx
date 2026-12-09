@@ -142,7 +142,7 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
       return;
     }
 
-    const parsedRegular = discountChecked ? parseFloat(regularInput) : paidPrice;
+    const parsedRegular = parseFloat(regularInput);
     if (discountChecked && (!Number.isFinite(parsedRegular) || parsedRegular <= 0)) {
       setError('Enter a valid regular shelf price.');
       return;
@@ -151,11 +151,13 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
     setSaving(true);
     setError(null);
     try {
+      // Without a discount the server keeps regular equal to the stored paid price, which price
+      // history may show adjusted for a partial refund.
       const updated = await api.prices.update(priceRecordId, {
         quantity: parsedQty,
         unit: unitInput,
         is_discount: discountChecked,
-        regular_price: parsedRegular,
+        ...(discountChecked ? { regular_price: parsedRegular } : {}),
         confirm_verified: true,
       });
       setEditing(false);
