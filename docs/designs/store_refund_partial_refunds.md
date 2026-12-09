@@ -1,7 +1,8 @@
 # Spec Delta: Partial refunds and partial returns of kept purchases
 
 **Status:** Approved (2026-12-09); amended during planning the same day with the
-historical **None of these** answer (point 3)  
+historical **None of these** answer (point 3) and the moved-back historical split
+(resolved question 3)  
 **Issue:** [#53](https://github.com/fabriziocacicia/my-firefly/issues/53)  
 **Extends:** [store refund accounts and kept purchases — V1](./store_refund_accounts.md),
 promoting its deferred item “partial-amount refunds within an item”.
@@ -144,7 +145,7 @@ Each row is a backend or UI test with mocked Firefly responses and SQLite.
 | Receipt line, 1 unit, EUR 10, plus an unrelated EUR 8 line on the same receipt; the EUR 10 split becomes EUR 7 + EUR 3 to the refund account. | Pending: one `partial_refund` case, not `unmatched_receipt`, listing the EUR 10 line. Spend 8. Checkout: spend 15, 2 purchases, price 10. Net: spend 15, price 7. The EUR 8 line is counted throughout. |
 | Receipt line, 2 units, 2 splits of EUR 5; one split is redirected. | Pending: one `partial_return` case; the line is excluded. After confirming: spend 5, 1 purchase, unit price 5. If the second split is then redirected: spend 0, no price, no case, as for a V1 full return. |
 | A confirmed case followed by another incremental sync and a full sync. | Nothing changes. Confirming the same choice again returns `204`. A stale or competing choice returns `409` without change. An unknown split returns `404`. |
-| After confirmation, the refunded split is moved back to the store. | An ordinary EUR 10 purchase again, with no case. |
+| After confirmation, the refunded split is moved back to the store. | Receipt line: an ordinary EUR 10 purchase again, with no case. Historical purchase: no case; the kept EUR 7 split counts as before (spend 7, 1 purchase, its stored price) and the EUR 3 split is a new unlinked split in Unassociated, as for any new split. |
 | Historical EUR 30 linked purchase and EUR 10 unlinked purchase in one transaction; the EUR 10 split is moved to the refund account; the user answers **None of these**. | Pending: one `partial_refund` case listing the EUR 30 purchase; spend 0. After the answer: spend 30, 1 purchase, price 30, no case. The answer survives syncs and is ignored once the split returns to the store. |
 | EUR 10 item; two refunds of EUR 3 (checkout) and EUR 1 (net). | Spend 6, 1 purchase, price 9. |
 | **Must not change:** every V1 acceptance row, which covers full returns, merged voucher/card items, ambiguous line choices, settlements and the mapping lifecycle. | Same results as before. Nothing is written to Firefly. Receipts and receipt lines are unchanged in count and value, including the partially refunded ones. Manual prices and the price observations of other purchases are unchanged. A refunded split with no candidate stays `unmatched_receipt`. |
@@ -195,3 +196,8 @@ tests alongside the Receipt reviews component. From the repository root:
 2. **A historical split that may be a full return of an unlinked item** gets the
    **None of these** answer (point 3). Limiting this round to receipts only was
    rejected (decided 2026-12-09, during planning).
+3. **A historical refunded split moved back to the store** becomes an ordinary
+   unlinked split. The user can link it and merge it with the kept split in
+   Price History, or rejoin the two splits in Firefly. Re-attaching it to the
+   purchase automatically was rejected, because nothing is applied without
+   confirmation (decided 2026-12-09, during planning).
