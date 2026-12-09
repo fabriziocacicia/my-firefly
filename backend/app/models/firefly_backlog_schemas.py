@@ -1,6 +1,6 @@
 from datetime import date
 from typing import List, Literal, Optional
-from pydantic import BaseModel, Field, PositiveInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator, model_validator
 
 
 class CategoryBacklogCount(BaseModel):
@@ -221,6 +221,23 @@ class RefundReviewPage(BaseModel):
 
 class RefundReviewSelection(BaseModel):
     receipt_item_id: int = Field(gt=0)
+
+
+class PartialRefundAnswer(BaseModel):
+    """Either the purchase a historical split refunds, with its price basis, or None of these."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    purchase_journal_id: PositiveInt | None = None
+    basis: Literal["checkout", "net"] | None = None
+    none_of_these: Literal[True] | None = None
+
+    @model_validator(mode="after")
+    def _one_answer(self) -> "PartialRefundAnswer":
+        given = (self.purchase_journal_id is not None, self.basis is not None, self.none_of_these is not None)
+        if given not in {(True, True, False), (False, False, True)}:
+            raise ValueError("Answer either purchase_journal_id with basis, or none_of_these alone")
+        return self
 
 
 class OrphanPriceDeletion(BaseModel):

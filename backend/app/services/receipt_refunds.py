@@ -11,7 +11,13 @@ from app.models.firefly_backlog_schemas import RefundCandidate, RefundReviewCase
 from app.models.firefly_cache import FireflySyncedSplit
 from app.models.price import PriceRecord
 from app.models.product import Product, format_firefly_description
-from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal, RetiredReceiptPush
+from app.models.receipt import (
+    PartialRefundDecision,
+    Receipt,
+    ReceiptItem,
+    ReceiptItemJournal,
+    RetiredReceiptPush,
+)
 from app.services.receipt_splits import receipt_payment_parts
 
 
@@ -25,6 +31,10 @@ class ReceiptRefunds:
     # journal -> {selectable line: expected number of payment splits}
     choices: dict[int, dict[int, int | None]] = field(default_factory=dict)
     saved_choices: dict[int, int] = field(default_factory=dict)
+    # historical refunded journal awaiting an answer -> the purchase journals it may refund
+    partial_choices: dict[int, set[int]] = field(default_factory=dict)
+    # historical refunded journal -> its applied answer: (kind, purchase journal, basis)
+    partial_answers: dict[int, tuple[str, int | None, str | None]] = field(default_factory=dict)
 
 
 def _price_key(item: ReceiptItem | PriceRecord):
@@ -280,6 +290,8 @@ def _historical_partial_refunds(session: Session, state: ReceiptRefunds, stores:
         .order_by(col(FireflySyncedSplit.transaction_journal_id))
     ):
         kept[split.firefly_transaction_id, split.firefly_expense_account_id].append((split, product, price))
+    decisions = {d.transaction_journal_id: d for d in session.exec(select(PartialRefundDecision).where(
+        col(PartialRefundDecision.transaction_journal_id).in_([s.transaction_journal_id for s in refunded])))}
     for refund in refunded:
         store = stores[refund.firefly_expense_account_id]
         candidates = [RefundCandidate(
@@ -290,12 +302,21 @@ def _historical_partial_refunds(session: Session, state: ReceiptRefunds, stores:
         ) for split, product, price in kept.get((refund.firefly_transaction_id, store), [])]
         if not candidates:
             continue
+        jid = refund.transaction_journal_id
+        purchases = {c.purchase_journal_id for c in candidates if c.purchase_journal_id is not None}
+        # A saved answer stops applying when its purchase is no longer a candidate; it is kept, not deleted.
+        saved = decisions.get(jid)
+        if saved and saved.firefly_transaction_id == refund.firefly_transaction_id and (
+                saved.kind == "none" or (saved.kind == "refund" and saved.purchase_journal_id in purchases)):
+            state.partial_answers[jid] = (saved.kind, saved.purchase_journal_id, saved.basis)
+            continue
+        state.partial_choices[jid] = purchases
         state.cases.append(RefundReviewCase(
-            kind="partial_refund", journal_ids=[refund.transaction_journal_id], store_account_id=store,
+            kind="partial_refund", journal_ids=[jid], store_account_id=store,
             purchase_date=refund.tx_date, firefly_transaction_id=refund.firefly_transaction_id,
             description=refund.description, amount=refund.amount_cents / 100, candidates=candidates,
         ))
-        state.suspended_journals.update(c.purchase_journal_id for c in candidates if c.purchase_journal_id is not None)
+        state.suspended_journals.update(purchases)
 
 
 def receipt_refunds(session: Session) -> ReceiptRefunds:
