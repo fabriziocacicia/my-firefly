@@ -5,7 +5,7 @@ import {
   AliasScope, AttentionQueueResponse, BacklogResponse, BacklogSplitsResponse,
   BacklogStatusFilter, FireflySyncJob, TagAnalyticsResponse,
   FireflyExpenseAccount, FireflyExpenseAccountBrief, FireflyAssetAccount, FireflyRevenueAccount,
-  FireflyLiabilityAccount, RefundAccountMapping, RefundReviewPage,
+  FireflyLiabilityAccount, RefundAccountMapping, RefundReviewPage, PartialRefundAnswer,
   AccountMetadata, AccountMetadataUpdate, AssetAccountMetadataUpdate,
   VoucherRechargeRequest, VoucherRechargeResponse,
   ProductPriceHistoryResponse, ReceiptCreatePayload, ReceiptRecord, ReceiptAttachment
@@ -292,6 +292,11 @@ export const api = {
       request<void>(`/firefly-sync/backlog/refund-reviews/${journalId}`, {
         method: 'PUT',
         body: JSON.stringify({ receipt_item_id: receiptItemId }),
+      }),
+    answerPartialRefund: (journalId: number, answer: PartialRefundAnswer) =>
+      request<void>(`/firefly-sync/backlog/refund-reviews/${journalId}/partial-refund`, {
+        method: 'PUT',
+        body: JSON.stringify(answer),
       }),
     deleteOrphanPrices: (priceRecordIds: number[]) =>
       request<void>('/firefly-sync/backlog/orphan-prices/delete', {

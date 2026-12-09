@@ -471,14 +471,23 @@ export interface BacklogResponse {
 }
 
 export interface RefundCandidate {
-  receipt_item_id: number;
+  // A receipt line candidate has receipt_item_id; a historical purchase candidate has purchase_journal_id.
+  receipt_item_id: number | null;
+  purchase_journal_id: number | null;
   product_id: number;
   product_name: string;
   quantity: number;
   line_total: number;
   regular_price: number | null;
   is_discount: boolean;
+  // partial_refund only: the paid price each basis would record.
+  checkout_paid_price: number | null;
+  net_paid_price: number | null;
 }
+
+export type PartialRefundAnswer =
+  | { purchase_journal_id: number; basis: 'checkout' | 'net' }
+  | { none_of_these: true };
 
 export interface OrphanPriceLine {
   receipt_id: number;
@@ -494,7 +503,8 @@ export interface OrphanPrice {
 }
 
 export interface RefundReviewCase {
-  kind: 'ambiguous_receipt' | 'partial_receipt' | 'partial_merge' | 'unmatched_receipt' | 'unmatched_price' | 'orphan_price';
+  kind: 'ambiguous_receipt' | 'partial_receipt' | 'partial_merge' | 'unmatched_receipt' | 'unmatched_price' | 'orphan_price'
+    | 'partial_refund';
   journal_ids: number[];
   store_account_id: number | null;
   purchase_date: string | null;
