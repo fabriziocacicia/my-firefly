@@ -722,6 +722,106 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         assert_kept(30, 1, [30])
 
     @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
+    def test_historical_partial_refund_price_follows_the_basis_wherever_it_is_read(self, resolve_names):
+        resolve_names.return_value = {20: "Store"}
+        day = date(2026, 1, 21)
+        queue = "/api/v1/firefly-sync/backlog/refund-reviews"
+        per_kg = {10: 16.667, 7: 11.667}
+        # The price stored at link time is 10 when linked before the split and 7 when linked after.
+        for basis, stored, expected in [("checkout", 10, 10), ("net", 10, 7), ("checkout", 7, 10), ("net", 7, 7)]:
+            with self.subTest(basis=basis, stored=stored):
+                with Session(self.engine) as session:
+                    for model in (PartialRefundDecision, PriceRecord, FireflySyncedSplit, RefundAccountMapping):
+                        for row in session.exec(select(model)):
+                            session.delete(row)
+                    session.flush()
+                    session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+                    for jid, cents, destination, product, name in [(551, 700, 20, self.product_id, "Item 551"),
+                                                                    (552, 300, 90, None, "Refund")]:
+                        session.add(FireflySyncedSplit(
+                            transaction_journal_id=jid, firefly_transaction_id=55, tx_date=day, amount_cents=cents,
+                            description=name, normalized_description=name.lower(), firefly_source_account_id=1,
+                            firefly_expense_account_id=destination, linked_product_id=product,
+                        ))
+                    session.add(PriceRecord(
+                        product_id=self.product_id, firefly_account_id=20, recorded_date=day,
+                        transaction_journal_id=551, firefly_transaction_id=55, source_type="firefly_sync",
+                        unit="g", package_size=600, quantity=1, paid_price=stored, regular_price=stored,
+                        normalized_unit_price=per_kg[stored], normalized_regular_price=per_kg[stored],
+                        verification_status="needs_review",
+                    ))
+                    session.commit()
+
+                res = self.client.put(queue + "/552/partial-refund", json={"purchase_journal_id": 551, "basis": basis})
+                self.assertEqual(res.status_code, 204, res.text)
+
+                history = self.client.get(f"/api/v1/prices/history/{self.product_id}").json()
+                record, = history["records"]
+                self.assertEqual(
+                    (record["paid_price"], record["regular_price"], record["normalized_unit_price"],
+                     record["normalized_regular_price"]),
+                    (expected, expected, per_kg[expected], per_kg[expected]))
+                analysis = history["analysis"]
+                self.assertEqual(
+                    (analysis["current_price"], analysis["regular_price"], analysis["all_time_low"],
+                     analysis["normalized_current_price"], analysis["normalized_all_time_low"],
+                     analysis["normalized_baseline_regular_price"]),
+                    (expected, expected, expected, per_kg[expected], per_kg[expected], per_kg[expected]))
+                stats = self.client.get("/api/v1/analytics/tags").json()
+                self.assertEqual((stats["total_spend"], stats["total_purchases"]), (7, 1))
+                item, = stats["items"]
+                self.assertEqual((item["min_unit_price"], item["median_unit_price"], item["latest_unit_price"]),
+                                 (per_kg[expected],) * 3)
+
+                # Editing views and the database keep the stored observation.
+                attention, = self.client.get("/api/v1/firefly-sync/backlog/attention").json()["items"]
+                self.assertEqual((attention["paid_price"], attention["normalized_unit_price"]), (stored, per_kg[stored]))
+                drill = self.client.get("/api/v1/firefly-sync/backlog/splits",
+                                        params={"normalized_description": "item 551", "status": "linked"}).json()
+                split, = drill["unchained_stores"][0]["splits"]
+                self.assertEqual((split["price_record"]["paid_price"], split["price_record"]["normalized_unit_price"]),
+                                 (stored, per_kg[stored]))
+                with Session(self.engine) as session:
+                    saved = session.exec(select(PriceRecord)).one()
+                    self.assertEqual(
+                        (saved.paid_price, saved.regular_price, saved.normalized_unit_price, saved.normalized_regular_price),
+                        (stored, stored, per_kg[stored], per_kg[stored]))
+
+    @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
+    def test_historical_item_refunded_at_checkout_and_net_records_checkout_minus_net(self, resolve_names):
+        resolve_names.return_value = {20: "Store"}
+        day = date(2026, 1, 21)
+        with Session(self.engine) as session:
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            for jid, cents, destination, product in [(551, 600, 20, self.product_id), (552, 300, 90, None),
+                                                     (553, 100, 90, None)]:
+                session.add(FireflySyncedSplit(
+                    transaction_journal_id=jid, firefly_transaction_id=55, tx_date=day, amount_cents=cents,
+                    description="Item", normalized_description="item", firefly_source_account_id=1,
+                    firefly_expense_account_id=destination, linked_product_id=product,
+                ))
+            session.add(PriceRecord(
+                product_id=self.product_id, firefly_account_id=20, recorded_date=day,
+                transaction_journal_id=551, firefly_transaction_id=55, source_type="firefly_sync",
+                unit="pcs", quantity=1, paid_price=10, regular_price=10, normalized_unit_price=10,
+            ))
+            session.commit()
+        queue = "/api/v1/firefly-sync/backlog/refund-reviews"
+
+        def kept():
+            stats = self.client.get("/api/v1/analytics/tags").json()
+            history = self.client.get(f"/api/v1/prices/history/{self.product_id}").json()["records"]
+            return stats["total_spend"], stats["total_purchases"], [r["paid_price"] for r in history]
+
+        self.assertEqual(kept(), (0, 0, []))
+        res = self.client.put(queue + "/552/partial-refund", json={"purchase_journal_id": 551, "basis": "checkout"})
+        self.assertEqual(res.status_code, 204, res.text)
+        self.assertEqual(kept(), (0, 0, []))
+        res = self.client.put(queue + "/553/partial-refund", json={"purchase_journal_id": 551, "basis": "net"})
+        self.assertEqual(res.status_code, 204, res.text)
+        self.assertEqual(kept(), (6, 1, [9]))
+
+    @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
     def test_only_the_confirmed_liability_id_excludes_purchases_whatever_its_name(self, resolve_names):
         resolve_names.return_value = {20: "Store"}
         day = date(2026, 1, 21)

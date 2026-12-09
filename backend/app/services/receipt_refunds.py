@@ -35,6 +35,8 @@ class ReceiptRefunds:
     partial_choices: dict[int, set[int]] = field(default_factory=dict)
     # historical refunded journal -> its applied answer: (kind, purchase journal, basis)
     partial_answers: dict[int, tuple[str, int | None, str | None]] = field(default_factory=dict)
+    # historical purchase journal with a confirmed refund -> its kept cents plus the checkout-basis refunds
+    purchase_paid_cents: dict[int, int] = field(default_factory=dict)
 
 
 def _price_key(item: ReceiptItem | PriceRecord):
@@ -309,6 +311,13 @@ def _historical_partial_refunds(session: Session, state: ReceiptRefunds, stores:
         if saved and saved.firefly_transaction_id == refund.firefly_transaction_id and (
                 saved.kind == "none" or (saved.kind == "refund" and saved.purchase_journal_id in purchases)):
             state.partial_answers[jid] = (saved.kind, saved.purchase_journal_id, saved.basis)
+            if saved.kind == "refund":
+                purchase = saved.purchase_journal_id
+                kept_cents = next(s.amount_cents for s, _, _ in kept[refund.firefly_transaction_id, store]
+                                  if s.transaction_journal_id == purchase)
+                state.purchase_paid_cents.setdefault(purchase, kept_cents)
+                if saved.basis == "checkout":
+                    state.purchase_paid_cents[purchase] += refund.amount_cents
             continue
         state.partial_choices[jid] = purchases
         state.cases.append(RefundReviewCase(

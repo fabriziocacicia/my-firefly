@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+
 from sqlalchemy import ColumnElement, SQLColumnExpression, func
 from sqlmodel import Session, col, select
 
@@ -124,3 +126,26 @@ def is_visible_purchase_price(receipts: ReceiptRefunds) -> ColumnElement[bool]:
         & ((col(PriceRecord.source_type) != "receipt") | ((line_id.is_(None) | line_id.not_in(receipts.affected_lines))
                                                         & col(PriceRecord.id).not_in(receipts.legacy_price_ids)))
     )
+
+
+@dataclass(frozen=True)
+class PurchasePrice:
+    paid_price: float
+    regular_price: float
+    normalized_unit_price: float | None
+    normalized_regular_price: float | None
+
+
+def refund_adjusted_price(record: PriceRecord, receipts: ReceiptRefunds) -> PurchasePrice:
+    """The price a purchase is counted at once its confirmed partial refunds apply; the row is never changed."""
+    stored = PurchasePrice(record.paid_price, record.regular_price, record.normalized_unit_price,
+                           record.normalized_regular_price)
+    cents = receipts.purchase_paid_cents.get(record.transaction_journal_id) if record.source_type == "firefly_sync" else None
+    if cents is None or record.paid_price <= 0:
+        return stored
+    paid = round(cents / 100, 2)
+    ratio = paid / record.paid_price
+    normalized = None if record.normalized_unit_price is None else round(record.normalized_unit_price * ratio, 3)
+    if record.is_discount:
+        return PurchasePrice(paid, record.regular_price, normalized, record.normalized_regular_price)
+    return PurchasePrice(paid, paid, normalized, normalized)

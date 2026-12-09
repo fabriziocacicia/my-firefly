@@ -14,7 +14,11 @@ from app.models.product import Product
 from app.models.receipt import Receipt, ReceiptItem
 from app.models.tag import Tag, TagRead
 from app.services.receipt_refunds import receipt_refunds
-from app.services.refund_eligibility import is_excluded_purchase_split, is_visible_purchase_price
+from app.services.refund_eligibility import (
+    is_excluded_purchase_split,
+    is_visible_purchase_price,
+    refund_adjusted_price,
+)
 from app.services.taxonomy import (
     expand_tag_ids,
     expand_tags_ordered,
@@ -172,8 +176,9 @@ def get_tag_analytics(
 
     norm_prices_by_pid: dict[int, List[float]] = {pid: [] for pid in matched_ids}
     for pr in session.exec(price_query).all():
-        if pr.normalized_unit_price is not None:
-            norm_prices_by_pid[pr.product_id].append(pr.normalized_unit_price)
+        normalized = refund_adjusted_price(pr, refunds).normalized_unit_price
+        if normalized is not None:
+            norm_prices_by_pid[pr.product_id].append(normalized)
 
     items_summary: List[ItemAnalyticsSummary] = []
     total_spend_cents = 0
