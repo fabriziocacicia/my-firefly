@@ -167,13 +167,18 @@ class BacklogUnlinkRequest(BaseModel):
 
 
 class RefundCandidate(BaseModel):
-    receipt_item_id: int
+    # A receipt line candidate has receipt_item_id; a historical purchase candidate has purchase_journal_id.
+    receipt_item_id: int | None = None
+    purchase_journal_id: int | None = None
     product_id: int
     product_name: str
     quantity: float
     line_total: float
     regular_price: float | None
     is_discount: bool
+    # partial_refund only: the paid price each basis would record.
+    checkout_paid_price: float | None = None
+    net_paid_price: float | None = None
 
 
 class OrphanPriceLine(BaseModel):
@@ -191,7 +196,7 @@ class OrphanPrice(BaseModel):
 
 class RefundReviewCase(BaseModel):
     kind: Literal["ambiguous_receipt", "unmatched_receipt", "partial_receipt", "partial_merge", "unmatched_price",
-                  "orphan_price"]
+                  "orphan_price", "partial_refund"]
     journal_ids: list[int]
     store_account_id: int | None
     purchase_date: date | None

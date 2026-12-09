@@ -11,7 +11,7 @@ from app.models.firefly_backlog_schemas import RefundCandidate, RefundReviewCase
 from app.models.firefly_cache import FireflySyncedSplit
 from app.models.price import PriceRecord
 from app.models.product import Product, format_firefly_description
-from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal
+from app.models.receipt import Receipt, ReceiptItem, ReceiptItemJournal, RetiredReceiptPush
 from app.services.receipt_splits import receipt_payment_parts
 
 
@@ -252,11 +252,58 @@ def _match_receipt(
     return matches
 
 
+def _historical_partial_refunds(session: Session, state: ReceiptRefunds, stores: dict[int, int]) -> None:
+    """Hold out the kept purchases next to an unlinked refunded split until the user says what it refunds.
+
+    Without receipt amounts, a partial refund of a linked purchase looks exactly like the full
+    return of a sibling that was never linked, so every candidate waits for the user.
+    """
+    refunded = session.exec(select(FireflySyncedSplit).where(
+        col(FireflySyncedSplit.firefly_expense_account_id).in_(stores.keys()),
+        col(FireflySyncedSplit.linked_product_id).is_(None),
+        FireflySyncedSplit.is_ignored.is_(False),
+    ).order_by(col(FireflySyncedSplit.transaction_journal_id))).all()
+    gids = {split.firefly_transaction_id for split in refunded}
+    if not gids:
+        return
+    owned = set(session.exec(select(RetiredReceiptPush.firefly_transaction_id).where(
+        col(RetiredReceiptPush.firefly_transaction_id).in_(gids))))
+    for column in (Receipt.firefly_transaction_id, Receipt.firefly_voucher_transaction_id):
+        owned.update(session.exec(select(column).where(col(column).in_(gids))))
+    kept = defaultdict(list)
+    for split, product, price in session.exec(
+        select(FireflySyncedSplit, Product, PriceRecord)
+        .join(Product, col(Product.id) == col(FireflySyncedSplit.linked_product_id))
+        .outerjoin(PriceRecord, col(PriceRecord.transaction_journal_id) == col(FireflySyncedSplit.transaction_journal_id))
+        .where(col(FireflySyncedSplit.firefly_transaction_id).in_(gids - owned),
+               FireflySyncedSplit.is_ignored.is_(False), col(FireflySyncedSplit.merge_group_id).is_(None))
+        .order_by(col(FireflySyncedSplit.transaction_journal_id))
+    ):
+        kept[split.firefly_transaction_id, split.firefly_expense_account_id].append((split, product, price))
+    for refund in refunded:
+        store = stores[refund.firefly_expense_account_id]
+        candidates = [RefundCandidate(
+            purchase_journal_id=split.transaction_journal_id, product_id=product.id, product_name=product.name,
+            quantity=(price.quantity if price else None) or 1, line_total=split.amount_cents / 100,
+            regular_price=price.regular_price if price else None, is_discount=price.is_discount if price else False,
+            checkout_paid_price=(split.amount_cents + refund.amount_cents) / 100, net_paid_price=split.amount_cents / 100,
+        ) for split, product, price in kept.get((refund.firefly_transaction_id, store), [])]
+        if not candidates:
+            continue
+        state.cases.append(RefundReviewCase(
+            kind="partial_refund", journal_ids=[refund.transaction_journal_id], store_account_id=store,
+            purchase_date=refund.tx_date, firefly_transaction_id=refund.firefly_transaction_id,
+            description=refund.description, amount=refund.amount_cents / 100, candidates=candidates,
+        ))
+        state.suspended_journals.update(c.purchase_journal_id for c in candidates if c.purchase_journal_id is not None)
+
+
 def receipt_refunds(session: Session) -> ReceiptRefunds:
     state = ReceiptRefunds()
     stores = dict(session.exec(select(RefundAccountMapping.liability_account_id, RefundAccountMapping.store_account_id)).all())
     if not stores:
         return state
+    _historical_partial_refunds(session, state, stores)
     groups = select(FireflySyncedSplit.firefly_transaction_id).where(
         col(FireflySyncedSplit.firefly_expense_account_id).in_(stores.keys()))
     receipts = session.exec(select(Receipt).where(

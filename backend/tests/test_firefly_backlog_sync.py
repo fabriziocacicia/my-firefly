@@ -538,6 +538,68 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         self.assertEqual((month("01"), month("02"), prices()), ((40, 2), (0, 0), [10, 30]))
 
     @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
+    def test_historical_partial_refund_holds_the_purchase_out_until_reviewed(self, resolve_names):
+        resolve_names.return_value = {20: "Store"}
+        day = date(2026, 1, 21)
+        with Session(self.engine) as session:
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            # Linked as one EUR 10 purchase, then split in Firefly into EUR 7 kept + EUR 3 refunded.
+            for jid, euros, destination, product in [(551, 7, 20, self.product_id), (552, 3, 90, None)]:
+                session.add(FireflySyncedSplit(
+                    transaction_journal_id=jid, firefly_transaction_id=55, tx_date=day, amount_cents=euros * 100,
+                    description="Item", normalized_description="item", firefly_source_account_id=1,
+                    firefly_expense_account_id=destination, linked_product_id=product,
+                ))
+            session.add(PriceRecord(
+                product_id=self.product_id, firefly_account_id=20, recorded_date=day,
+                transaction_journal_id=551, firefly_transaction_id=55, source_type="firefly_sync",
+                unit="pcs", quantity=1, paid_price=10, regular_price=10, normalized_unit_price=10,
+            ))
+            session.commit()
+
+        case, = self.client.get("/api/v1/firefly-sync/backlog/refund-reviews").json()["items"]
+        self.assertEqual((case["kind"], case["journal_ids"], case["amount"], case["store_account_id"]),
+                         ("partial_refund", [552], 3, 20))
+        candidate, = case["candidates"]
+        self.assertEqual(
+            (candidate["purchase_journal_id"], candidate["receipt_item_id"], candidate["product_id"],
+             candidate["product_name"], candidate["line_total"], candidate["checkout_paid_price"],
+             candidate["net_paid_price"]),
+            (551, None, self.product_id, "Mele Rosse Bio", 7, 10, 7),
+        )
+        stats = self.client.get("/api/v1/analytics/tags").json()
+        self.assertEqual((stats["total_spend"], stats["total_purchases"]), (0, 0))
+        self.assertEqual(self.client.get(f"/api/v1/prices/history/{self.product_id}").json()["records"], [])
+        self.assertEqual(self.client.get("/api/v1/firefly-sync/backlog").json()["refund_review_count"], 1)
+
+    def test_historical_refund_without_a_kept_linked_purchase_raises_no_partial_case(self):
+        day = date(2026, 1, 21)
+        with Session(self.engine) as session:
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            merge = SplitMergeGroup(product_id=self.product_id)
+            session.add(merge)
+            session.flush()
+            for jid, euros, destination, product, ignored, merge_id in [
+                # V1 full return: the refunded split itself is linked.
+                (611, 7, 20, self.product_id, False, None), (612, 3, 90, self.product_id, False, None),
+                # The refunded split is ignored.
+                (621, 7, 20, self.product_id, False, None), (622, 3, 90, None, True, None),
+                # No linked purchase stays at the store.
+                (631, 7, 20, None, False, None), (632, 3, 90, None, False, None),
+                # The only purchase at the store is part of a voucher/card merge.
+                (641, 7, 20, self.product_id, False, merge.id), (642, 3, 90, None, False, None),
+            ]:
+                session.add(FireflySyncedSplit(
+                    transaction_journal_id=jid, firefly_transaction_id=jid // 10, tx_date=day,
+                    amount_cents=euros * 100, description="Item", normalized_description="item",
+                    firefly_source_account_id=1, firefly_expense_account_id=destination,
+                    linked_product_id=product, is_ignored=ignored, merge_group_id=merge_id,
+                ))
+            session.commit()
+
+        self.assertEqual(self.client.get("/api/v1/firefly-sync/backlog/refund-reviews").json()["items"], [])
+
+    @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
     def test_only_the_confirmed_liability_id_excludes_purchases_whatever_its_name(self, resolve_names):
         resolve_names.return_value = {20: "Store"}
         day = date(2026, 1, 21)
