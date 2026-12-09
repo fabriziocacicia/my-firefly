@@ -788,7 +788,7 @@ class FireflyBacklogSyncTests(unittest.TestCase):
                         (stored, stored, per_kg[stored], per_kg[stored]))
 
     @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
-    def test_historical_item_refunded_at_checkout_and_net_records_checkout_minus_net(self, resolve_names):
+    def test_historical_item_refunded_at_checkout_and_net_shows_and_records_checkout_minus_net(self, resolve_names):
         resolve_names.return_value = {20: "Store"}
         day = date(2026, 1, 21)
         with Session(self.engine) as session:
@@ -813,10 +813,18 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             history = self.client.get(f"/api/v1/prices/history/{self.product_id}").json()["records"]
             return stats["total_spend"], stats["total_purchases"], [r["paid_price"] for r in history]
 
+        def offered():
+            items = self.client.get(queue).json()["items"]
+            return {item["journal_ids"][0]: [(c["purchase_journal_id"], c["checkout_paid_price"], c["net_paid_price"])
+                                             for c in item["candidates"]] for item in items}
+
         self.assertEqual(kept(), (0, 0, []))
+        # Until answered, the other refund of the only candidate counts at checkout.
+        self.assertEqual(offered(), {552: [(551, 10, 7)], 553: [(551, 10, 9)]})
         res = self.client.put(queue + "/552/partial-refund", json={"purchase_journal_id": 551, "basis": "checkout"})
         self.assertEqual(res.status_code, 204, res.text)
         self.assertEqual(kept(), (0, 0, []))
+        self.assertEqual(offered(), {553: [(551, 10, 9)]})
         res = self.client.put(queue + "/553/partial-refund", json={"purchase_journal_id": 551, "basis": "net"})
         self.assertEqual(res.status_code, 204, res.text)
         self.assertEqual(kept(), (6, 1, [9]))
