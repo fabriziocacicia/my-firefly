@@ -1,0 +1,182 @@
+# Spec Delta: Partial refunds and partial returns of kept purchases
+
+**Status:** Approved (2026-12-09)  
+**Issue:** [#53](https://github.com/fabriziocacicia/my-firefly/issues/53)  
+**Extends:** [store refund accounts and kept purchases — V1](./store_refund_accounts.md),
+promoting its deferred item “partial-amount refunds within an item”.
+
+## Objective
+
+Keep answering “What did I spend on items I kept?” when only part of an item's
+money comes back, or only some units of a receipt line go back. Today these
+cases are either not reflected or hide the whole line behind a review case that
+can never be closed.
+
+The user decides every case. For a money refund they also decide which price
+the history keeps. A refund can be compensation for a defect, in which case the
+checkout price is still the real shelf price. Or it can be a discount paid as a
+refund, in which case the net price is the real price. No single rule fits both.
+
+## How the user records it in Firefly III
+
+- **Partial money refund:** edit the purchase and split the item's split in two
+  within the same transaction. The kept part stays at the store; the refunded
+  part goes to the store's confirmed refund account.
+- **Partial quantity return** on a receipt line pushed by the companion: the line
+  already has one split per unit
+  ([`_expand_billable_split_units`](../../backend/app/services/receipt_splits.py)).
+  The user redirects the returned units' splits to the refund account.
+  Loose-weight lines have a single split, so they use the money refund instead.
+
+## Current behavior
+
+Observed on `main` at `86e424f` (2026-12-09) with the real sync endpoint, a
+mocked Firefly response and SQLite. Store and refund account were mapped.
+
+| Scenario | Before the edit | After a full sync today |
+|---|---|---|
+| Historical purchase of EUR 10, linked to a product, split into EUR 7 kept + EUR 3 refunded. | Spend 10, 1 purchase, price 10. | Spend 7, 1 purchase. Price 10 if the link was made before the split, 7 if made after. No review case. |
+| Receipt line, 1 unit, EUR 10, split into EUR 7 + EUR 3. | Spend 10, 1 purchase, price 10. | Spend 10, price 10. One `unmatched_receipt` case for the EUR 3 split, which offers no way to resolve it. |
+| Receipt line, 2 units pushed as 2 splits of EUR 5, one split redirected. | Spend 10, 1 purchase, unit price 5. | Spend 0, 0 purchases, no price, including the kept unit. One `partial_receipt` case that waits for a second redirect that never comes. |
+
+The third row follows the V1 rule in
+[section 3](./store_refund_accounts.md#new-behavior): a line remains one review
+case while any of its splits still has a different destination.
+
+The underlying cause is that refund handling is all-or-nothing. Every read path
+can only include or exclude a purchase (`is_excluded_purchase_split`,
+`is_visible_purchase_price`); none can count a reduced amount. A historical
+purchase's price observation is computed once, when the split is linked.
+
+The approved design for partially deleted receipts in
+[#64](./firefly_deletion_mirroring.md) reduces a receipt line by rewriting it.
+That design is not built yet. It suits deletions, where Firefly says the
+purchase never happened. It does not suit returns, which happened after
+checkout. For full returns, V1 already keeps the receipt intact.
+
+## New behavior
+
+**1. Recognize two new review cases.**
+
+- **`partial_refund` (money).** This case covers a new split that goes to a
+  confirmed refund account. It is neither an original receipt split nor a
+  previously linked purchase. It must sit in the same Firefly transaction as at
+  least one purchase split that still goes to the mapped store. The candidates
+  are:
+  - For a receipt transaction: the lines whose remaining splits, plus the
+    refunded split, add up to the amount the companion sent for that line.
+  - For a historical transaction: every linked purchase split in that
+    transaction that still goes to the store.
+  - With no candidate, the split stays `unmatched_receipt`, as today.
+- **`partial_return` (units).** This case covers a receipt line pushed with one
+  split per unit, when every expected split is observed and some, but not all,
+  go to the mapped refund account. Its single candidate is that line. While a
+  split is missing or not yet synced, the line stays `partial_receipt`, as in V1.
+
+**2. Nothing is applied automatically.** Until the user confirms, the candidates
+involved are temporarily excluded from spending, counts and prices. This is the
+same rule as every other unresolved V1 case. The case counts in the backlog's
+receipt-review total. This intentionally replaces today's silent result for the
+historical row above.
+
+**3. Confirm in Firefly Backlog → Receipt reviews.**
+
+- `partial_refund`: the user picks the item and the price basis, either the
+  **checkout price** or the **net price**. Each option shows the unit price it
+  would record. No candidate is preselected, as in V1.
+- `partial_return`: the user confirms that N of M units were returned. There is
+  no price choice, because the kept units keep their unit price.
+
+**4. Count the confirmed result consistently everywhere.** This applies to
+spending, purchase counts, price history, charts, unit-price statistics and deal
+comparisons:
+
+- **Spending** is the kept amount: the item's amount minus the refunded money or
+  the returned units. It counts in the original purchase period. A later
+  reimbursement is still only a settlement, as in V1.
+- **Purchase count** is unchanged, because the item is still kept.
+- **Price:**
+  - The checkout basis records the price before the refund: the kept plus the
+    refunded amount, for the same quantity.
+  - The net basis records the kept amount for the same quantity.
+  - A partial return keeps the unit price.
+  - With several refunds on one item, the price is the checkout price minus
+    only the refunds confirmed as net.
+  - The result is the same whether the product link was made before or after
+    the split in Firefly.
+- The receipt keeps showing what was bought at checkout: its lines, quantities
+  and amounts are not changed, as for V1 full returns. Only spending and the
+  item's price observation reflect the refund. Planning decides whether that
+  observation is updated or adjusted when read.
+
+**5. Remember the decision.**
+
+- It is stored locally for each refunded split and survives incremental and
+  full syncs.
+- If the refunded split goes back to the store, the decision stops applying and
+  the item counts as an ordinary purchase again. Deleting it in Firefly is a
+  partial deletion, handled by #64.
+- If the remaining units of a partial return are redirected too, the line
+  becomes a V1 full return.
+- Repeating the active choice succeeds. A stale or competing choice is rejected
+  with `409` and changes nothing; an unknown split gives `404`.
+- Storage and API shape belong to planning. The storage needs one new
+  migration after `0017_retired_receipt_push`.
+
+## Success criteria
+
+Each row is a backend or UI test with mocked Firefly responses and SQLite.
+
+| Given / when | Expected result |
+|---|---|
+| Historical EUR 10 linked purchase; Firefly splits it into EUR 7 at the store + EUR 3 to the refund account; sync. | Pending: one `partial_refund` case listing that purchase. The purchase is excluded: spend 0, 0 purchases, no price. After confirming checkout: spend 7, 1 purchase, price 10. After confirming net, in a fresh scenario: spend 7, 1 purchase, price 7. The results are identical when the product link is made after the split. |
+| Receipt line, 1 unit, EUR 10, plus an unrelated EUR 8 line on the same receipt; the EUR 10 split becomes EUR 7 + EUR 3 to the refund account. | Pending: one `partial_refund` case, not `unmatched_receipt`, listing the EUR 10 line. Spend 8. Checkout: spend 15, 2 purchases, price 10. Net: spend 15, price 7. The EUR 8 line is counted throughout. |
+| Receipt line, 2 units, 2 splits of EUR 5; one split is redirected. | Pending: one `partial_return` case; the line is excluded. After confirming: spend 5, 1 purchase, unit price 5. If the second split is then redirected: spend 0, no price, no case, as for a V1 full return. |
+| A confirmed case followed by another incremental sync and a full sync. | Nothing changes. Confirming the same choice again returns `204`. A stale or competing choice returns `409` without change. An unknown split returns `404`. |
+| After confirmation, the refunded split is moved back to the store. | An ordinary EUR 10 purchase again, with no case. |
+| EUR 10 item; two refunds of EUR 3 (checkout) and EUR 1 (net). | Spend 6, 1 purchase, price 9. |
+| **Must not change:** every V1 acceptance row, which covers full returns, merged voucher/card items, ambiguous line choices, settlements and the mapping lifecycle. | Same results as before. Nothing is written to Firefly. Receipts and receipt lines are unchanged in count and value, including the partially refunded ones. Manual prices and the price observations of other purchases are unchanged. A refunded split with no candidate stays `unmatched_receipt`. |
+
+## Boundaries
+
+These are deltas from V1; everything else is inherited.
+
+- **Always:** require the user's confirmation for every partial case, and show
+  the price each basis would record before they choose.
+- **Ask first (granted by approving this spec):** the one new local table and
+  migration for decisions. Any other schema change, and any Firefly write-back,
+  still needs asking.
+- **Never:** pick a candidate or a price basis on the user's behalf. Never infer
+  a partial refund from the description alone, or from a transaction other than
+  the purchase's own. Never rewrite a receipt or its lines because of a return;
+  that is reserved for #64 deletions.
+
+## Verification
+
+From `backend`: `uv lock --check && uv run pytest`. The new cases extend
+`tests/test_firefly_backlog_sync.py`, `tests/test_tag_analytics.py` and the
+price history tests. From `frontend`: `bun test && bun --bun run build`, with
+tests alongside the Receipt reviews component. From the repository root:
+`python3 scripts/check_version_sync.py`.
+
+## Out of scope (deferred)
+
+- **Partial refunds of a unit paid partly by voucher and partly by card**
+  (`[Voucher]` / `[Card Remainder]` pairs). V1's `partial_merge` behavior is
+  unchanged. This is rare and needs its own rules.
+- **A refund recorded as a separate transaction or income** instead of a split.
+  It is not evidence tied to the item, just as V1 settlements are not.
+- **Following amount edits made in Firefly after a case is confirmed.** The
+  same applies to #64, where amount edits are not followed after confirmation.
+- **Changing or undoing a confirmed decision from the UI.** V1 line choices have
+  no undo either; if needed, add both together.
+- **Returning some units of a historical purchase** that has one split for
+  several units. Record it as a money refund with the checkout basis; this keeps
+  the unit price.
+- **Store proposals for `Refund …` liabilities.** This is a separate #53 item.
+
+## Resolved questions
+
+1. **While waiting for confirmation**, the item is excluded from spending and
+   prices (point 2), consistent with V1. Counting it at its full original amount
+   until confirmed was rejected (decided 2026-12-09).
