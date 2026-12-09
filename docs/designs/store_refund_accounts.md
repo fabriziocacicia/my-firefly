@@ -73,6 +73,10 @@ and `/status`; `total_cached_splits` stays the raw cache size), the drill-down
 and the price-verification queue. `POST /api/v1/firefly-sync/backlog/link` rejects
 the whole request with `409` and a text `detail` naming the excluded journals
 before creating aliases or a rewrite job; eligible siblings remain linkable.
+`POST /api/v1/firefly-sync/backlog/ignore` (ignoring or restoring) and
+`/backlog/unlink` reject excluded journals the same way before changing anything,
+so a stale backlog row cannot drop a product link, price, ignore state or voucher
+merge that removing the mapping must restore.
 
 Product propagation, tag-implication previews and batch syncs select targets
 with the same rule. A queued link or propagation job re-checks it after reading

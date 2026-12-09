@@ -372,11 +372,25 @@ def get_backlog_group_splits(
     )
 
 
+def _reject_excluded_journals(session: Session, journal_ids: List[int], action: str) -> None:
+    """409 for returns, reimbursements and merges touched by a return: their state must survive unmapping."""
+    excluded = excluded_journal_ids(session, journal_ids)
+    if excluded:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Returned or refund settlement splits cannot be {action}: journals "
+            + ", ".join(map(str, excluded)),
+        )
+
+
 @router.post("/backlog/ignore")
 def ignore_backlog_splits(
     req: BacklogIgnoreRequest,
     session: Session = Depends(get_session),
 ):
+    _reject_excluded_journals(
+        session, req.transaction_journal_ids, "ignored" if req.ignored else "restored"
+    )
     splits = fetch_splits_by_journal_ids(session, req.transaction_journal_ids)
     if req.ignored:
         group_ids = {s.merge_group_id for s in splits if s.merge_group_id is not None}
@@ -397,6 +411,7 @@ def unlink_backlog_splits(
     session: Session = Depends(get_session),
 ):
     """Unlinks cached Firefly splits back to the unassociated backlog locally without touching Firefly III."""
+    _reject_excluded_journals(session, req.transaction_journal_ids, "unlinked")
     splits = fetch_splits_by_journal_ids(session, req.transaction_journal_ids)
     group_ids = {s.merge_group_id for s in splits if s.merge_group_id is not None}
     if group_ids:
@@ -437,13 +452,7 @@ async def link_backlog_splits_to_product(
         raise HTTPException(
             status_code=404, detail="No matching cached Firefly splits found"
         )
-    excluded = excluded_journal_ids(session, req.transaction_journal_ids)
-    if excluded:
-        raise HTTPException(
-            status_code=409,
-            detail="Returned or refund settlement splits cannot be linked: journals "
-            + ", ".join(map(str, excluded)),
-        )
+    _reject_excluded_journals(session, req.transaction_journal_ids, "linked")
 
     record_scoped_aliases_for_link(
         session,
