@@ -27,6 +27,15 @@ const partialRefund: RefundReviewCase = {
   ],
 };
 
+const receiptPartialRefund: RefundReviewCase = {
+  ...partialRefund, receipt_id: 10,
+  candidates: [41, 42].map((id, index) => ({
+    receipt_item_id: id, purchase_journal_id: null, product_id: 3, product_name: 'Olive oil',
+    quantity: index + 1, line_total: 10, regular_price: null, is_discount: false,
+    checkout_paid_price: 10 / (index + 1), net_paid_price: 7 / (index + 1),
+  })),
+};
+
 const price = (id: number, paid = 5, status = 'verified', notes: string | null = 'Spesa'): OrphanPrice =>
   ({ price_record_id: id, paid_price: paid, verification_status: status, notes });
 const line: OrphanPriceLine = { receipt_id: 12, receipt_item_id: 41, paid_price: 5 };
@@ -302,4 +311,50 @@ describe('receipt reviews in the catalog', () => {
     expect(screen.getByText(/saved: a whole item was returned/i)).toBeTruthy();
     expect(onSaved).toHaveBeenCalledTimes(1);
   });
+
+  for (const basis of ['checkout', 'net'] as const) {
+    it(`confirms the selected receipt line with its ${basis} price, without a None of these answer`, async () => {
+      const read = vi.spyOn(api.fireflySync, 'getRefundReviews')
+        .mockResolvedValueOnce({ total: 1, items: [receiptPartialRefund] })
+        .mockResolvedValue({ total: 0, items: [] });
+      const answer = vi.spyOn(api.fireflySync, 'answerPartialRefund')
+        .mockRejectedValueOnce(new Error('This journal is not awaiting that receipt partial refund answer'))
+        .mockResolvedValue(undefined);
+      const onSaved = vi.fn();
+      openQueue(onSaved);
+
+      const radios = await screen.findAllByRole('radio') as HTMLInputElement[];
+      expect(radios.map(r => r.checked)).toEqual([false, false, false, false]);
+      expect(screen.queryAllByRole('button', { name: /none of these/i }).length).toBe(0);
+      expect(screen.getByText('Which receipt line was partly refunded?')).toBeTruthy();
+      expect(screen.getByText('Qty 2 · Line total €10.00')).toBeTruthy();
+      const confirm = screen.getByRole('button', { name: /confirm partial refund/i }) as HTMLButtonElement;
+      expect(confirm.disabled).toBe(true);
+
+      fireEvent.click(screen.getByRole('radio', { name: basis === 'checkout' ? /checkout price/i : /net price/i }));
+      expect(confirm.disabled).toBe(true);
+      fireEvent.click(screen.getByRole('radio', { name: /line #41: olive oil/i }));
+      expect(screen.getByRole('radio', { name: /net price €7\.00/i })).toBeTruthy();
+      const secondLine = screen.getByRole('radio', { name: /line #42: olive oil/i }) as HTMLInputElement;
+      fireEvent.click(secondLine);
+      expect(screen.getByRole('radio', { name: /checkout price €5\.00/i })).toBeTruthy();
+      expect(screen.getByRole('radio', { name: /net price €3\.50/i })).toBeTruthy();
+      expect(confirm.disabled).toBe(false);
+
+      fireEvent.click(confirm);
+      expect((await screen.findByRole('alert')).textContent).toContain('not awaiting that receipt partial refund answer');
+      expect(secondLine.checked).toBe(true);
+      expect(onSaved).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(confirm);
+      await screen.findByText(/nothing to review/i);
+      expect(answer.mock.calls).toEqual([
+        [561, { receipt_item_id: 42, basis }],
+        [561, { receipt_item_id: 42, basis }],
+      ]);
+      expect(screen.getByText('Partial refund saved.')).toBeTruthy();
+      expect(onSaved).toHaveBeenCalledTimes(1);
+    });
+  }
 });

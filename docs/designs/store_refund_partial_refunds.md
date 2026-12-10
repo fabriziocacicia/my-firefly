@@ -100,6 +100,9 @@ historical row above.
 - `partial_refund`: the user picks the item and the price basis, either the
   **checkout price** or the **net price**. Each option shows the unit price it
   would record. No candidate is preselected, as in V1.
+  Receipt candidates show their line ID, original quantity and line total;
+  historical candidates show their purchase journal ID and kept amount. The
+  receipt selector never offers **None of these**.
 - For a historical `partial_refund` only, the user can instead answer **None of
   these: it was a whole item returned**. The case closes, the candidates count
   as ordinary purchases again, and the split stays an excluded return.

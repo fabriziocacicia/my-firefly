@@ -487,6 +487,7 @@ export interface RefundCandidate {
 
 export type PartialRefundAnswer =
   | { purchase_journal_id: number; basis: 'checkout' | 'net' }
+  | { receipt_item_id: number; basis: 'checkout' | 'net' }
   | { none_of_these: true };
 
 export interface OrphanPriceLine {

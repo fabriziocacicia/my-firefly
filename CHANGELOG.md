@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Firefly III Deletion Mirroring**: receipts fully deleted in Firefly III are removed from the companion on the next sync, together with their prices and photos.
 - **Leftover Price Review**: review and remove legacy prices no longer backed by a receipt line.
 - **Partial Refunds**: when part of a linked Firefly III purchase is split off to the store's refund account, Receipt reviews asks which purchase was partly refunded and whether its price history keeps the checkout or the net price; you can also answer that a whole item was returned instead. After upgrading, existing partial refunds may appear there, and the purchases involved are left out of spending and prices until you answer.
-- **Receipt-Line Partial Refunds**: confirmed refunds reduce spending and keep either the checkout or net price in price history and comparisons, without changing the saved receipt. Later refunds on the same line account for earlier confirmations, and repeating a confirmation never deducts it twice.
+- **Receipt-Line Partial Refunds**: Receipt reviews now lets you identify the partly refunded line by its ID, quantity and original total, then choose the checkout or net unit price shown before confirming. Confirmed refunds reduce spending without changing the saved receipt; later refunds account for earlier confirmations, and repeating a confirmation never deducts it twice.
 
 ### Changed
 - **Receipt Reviews**: the Firefly Backlog's "Refund reviews" queue is renamed "Receipt reviews" and includes leftover prices.
