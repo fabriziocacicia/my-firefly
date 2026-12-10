@@ -328,6 +328,17 @@ async def answer_partial_refund(journal_id: int, answer: PartialRefundAnswer,
         if split is None:
             raise HTTPException(404, "Refund journal not found")
         refunds = receipt_refunds(session)
+        if answer.receipt_item_id is not None:
+            chosen_line = (answer.receipt_item_id, answer.basis)
+            if refunds.line_partial_answers.get(journal_id) != chosen_line:
+                if answer.receipt_item_id not in refunds.line_partial_choices.get(journal_id, set()):
+                    raise HTTPException(409, "This journal is not awaiting that receipt partial refund answer")
+                session.merge(PartialRefundDecision(
+                    transaction_journal_id=journal_id, firefly_transaction_id=split.firefly_transaction_id,
+                    kind="refund", receipt_item_id=answer.receipt_item_id, basis=answer.basis,
+                ))
+            session.commit()
+            return Response(status_code=204)
         chosen = ("none", None, None) if answer.none_of_these else ("refund", answer.purchase_journal_id, answer.basis)
         if refunds.partial_answers.get(journal_id) != chosen:
             purchases = refunds.partial_choices.get(journal_id)

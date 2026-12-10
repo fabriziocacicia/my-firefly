@@ -37,6 +37,11 @@ class ReceiptRefunds:
     partial_answers: dict[int, tuple[str, int | None, str | None]] = field(default_factory=dict)
     # historical purchase journal with a confirmed refund -> its kept cents plus the checkout-basis refunds
     purchase_paid_cents: dict[int, int] = field(default_factory=dict)
+    line_partial_choices: dict[int, set[int]] = field(default_factory=dict)
+    line_partial_answers: dict[int, tuple[int, str | None]] = field(default_factory=dict)
+    line_deducted_cents: dict[int, int] = field(default_factory=dict)
+    line_net_cents: dict[int, int] = field(default_factory=dict)
+    line_paid_prices: dict[int, float] = field(default_factory=dict)
 
 
 def _price_key(item: ReceiptItem | PriceRecord):
@@ -211,8 +216,9 @@ def _candidate_matches(receipt: Receipt, items: dict[int, ReceiptItem], splits: 
 
 
 def _partial_refunds(receipt: Receipt, splits: list[FireflySyncedSplit], proven: dict[int, ReceiptItemJournal],
-                     slots: SlotCounts, refunds: list[FireflySyncedSplit]) -> dict[int, list[int]]:
-    """Refunded split -> the lines whose kept money plus that split adds up to what was pushed for the line.
+                     slots: SlotCounts, refunds: list[FireflySyncedSplit],
+                     decisions: dict[int, PartialRefundDecision], state: ReceiptRefunds) -> dict[int, list[int]]:
+    """Refunded split -> lines whose kept money, confirmed refunds and this split add up to the pushed amount.
 
     Kept money is attributed only through proven journals: every journal pushed for the line must be
     linked and still go to the store. A line paid across the voucher and card transactions never qualifies.
@@ -235,9 +241,35 @@ def _partial_refunds(receipt: Receipt, splits: list[FireflySyncedSplit], proven:
             broken.add(link.receipt_item_id)
     missing = {iid: (next(iter(groups[iid])), pushed[iid] - cents) for iid, cents in kept.items()
                if iid not in broken and len(groups[iid]) == 1}
+    confirmed: dict[int, PartialRefundDecision] = {}
+    totals: Counter[int] = Counter()
+    refund_ids = {s.transaction_journal_id for s in refunds}
+    for jid, saved in decisions.items():
+        split = observed.get(jid)
+        iid = saved.receipt_item_id
+        if (split and jid not in proven and saved.kind == "refund" and saved.purchase_journal_id is None
+                and iid is not None and iid in missing and saved.basis in ("checkout", "net")
+                and saved.firefly_transaction_id == split.firefly_transaction_id
+                and missing[iid][0] == split.firefly_transaction_id):
+            if split.firefly_expense_account_id == receipt.firefly_account_id:
+                # The answer no longer deducts money, but still proves which line this restored split belongs to.
+                group, cents = missing[iid]
+                missing[iid] = (group, cents - split.amount_cents)
+            elif jid in refund_ids:
+                confirmed[jid] = saved
+                totals[iid] += split.amount_cents
+    for jid, saved in confirmed.items():
+        iid = saved.receipt_item_id
+        if iid is not None and totals[iid] <= missing[iid][1]:
+            state.line_partial_answers[jid] = (iid, saved.basis)
+            state.line_deducted_cents[iid] = totals[iid]
+            if saved.basis == "net":
+                state.line_net_cents[iid] = state.line_net_cents.get(iid, 0) + observed[jid].amount_cents
+    missing = {iid: (group, cents - state.line_deducted_cents.get(iid, 0))
+               for iid, (group, cents) in missing.items()}
     claims = {s.transaction_journal_id: frozenset(i for i, gap in missing.items()
                                                   if gap == (s.firefly_transaction_id, s.amount_cents))
-              for s in refunds}
+              for s in refunds if s.transaction_journal_id not in state.line_partial_answers}
     # More refunded splits completing the same lines than there are lines: none is proven.
     counts = Counter(claims.values())
     return {jid: sorted(ids) for jid, ids in claims.items() if ids and counts[ids] <= len(ids)}
@@ -246,6 +278,7 @@ def _partial_refunds(receipt: Receipt, splits: list[FireflySyncedSplit], proven:
 def _match_receipt(
     state: ReceiptRefunds, receipt: Receipt, splits: list[FireflySyncedSplit],
     links: dict[int, ReceiptItemJournal], stores: dict[int, int], purchases: set[int],
+    decisions: dict[int, PartialRefundDecision],
 ) -> dict[int, set[int]]:
     items = {i.id: i for i in receipt.items if i.id is not None}
     slots, expected = _payment_slots(receipt)
@@ -255,7 +288,10 @@ def _match_receipt(
               and p.firefly_transaction_id in (receipt.firefly_transaction_id, receipt.firefly_voucher_transaction_id)}
     refunds = _partial_refunds(receipt, splits, proven, slots, [
         s for j, s in redirected.items() if not matches[j] and j not in links and j not in purchases
-        and stores[s.firefly_expense_account_id] == receipt.firefly_account_id])
+        and stores[s.firefly_expense_account_id] == receipt.firefly_account_id], decisions, state)
+    for iid in items.keys() & state.line_deducted_cents.keys():
+        state.line_paid_prices[iid] = round(items[iid].paid_price
+                                           - state.line_net_cents.get(iid, 0) / 100 / items[iid].quantity, 4)
     for jid, split in redirected.items():
         ids = matches[jid]
         state.affected_lines.update(ids)
@@ -263,7 +299,10 @@ def _match_receipt(
             if jid in proven and stores.get(split.firefly_expense_account_id) == receipt.firefly_account_id:
                 state.saved_choices[jid] = proven[jid].receipt_item_id
             continue
+        if jid in state.line_partial_answers:
+            continue
         if jid in refunds:
+            state.line_partial_choices[jid] = set(refunds[jid])
             state.affected_lines.update(refunds[jid])
             state.cases.append(RefundReviewCase(
                 kind="partial_refund", journal_ids=[jid], store_account_id=receipt.firefly_account_id,
@@ -273,8 +312,9 @@ def _match_receipt(
                     receipt_item_id=i, product_id=items[i].product_id, product_name=items[i].product.name,
                     quantity=items[i].quantity, line_total=items[i].line_total,
                     regular_price=items[i].regular_price, is_discount=items[i].is_discount,
-                    checkout_paid_price=items[i].paid_price,
-                    net_paid_price=round(items[i].paid_price - split.amount_cents / 100 / items[i].quantity, 4),
+                    checkout_paid_price=state.line_paid_prices.get(i, items[i].paid_price),
+                    net_paid_price=round(items[i].paid_price
+                                         - (state.line_net_cents.get(i, 0) + split.amount_cents) / 100 / items[i].quantity, 4),
                 ) for i in refunds[jid] if items[i].product is not None],
             ))
             continue
@@ -417,10 +457,14 @@ def receipt_refunds(session: Session) -> ReceiptRefunds:
     # Sync fills a receipt split's product from its description, so only a price record proves a linked purchase.
     purchases = set(session.exec(select(PriceRecord.transaction_journal_id).where(
         PriceRecord.source_type == "firefly_sync", col(PriceRecord.transaction_journal_id).in_(observed))))
+    decisions = {d.transaction_journal_id: d for d in session.exec(select(PartialRefundDecision).where(
+        col(PartialRefundDecision.transaction_journal_id).in_(observed),
+        col(PartialRefundDecision.receipt_item_id).is_not(None),
+    ))}
     matches = {}
     for r in receipts:
         splits = by_group[r.firefly_transaction_id] + by_group[r.firefly_voucher_transaction_id]
-        matches.update(_match_receipt(state, r, splits, links, stores, purchases))
+        matches.update(_match_receipt(state, r, splits, links, stores, purchases, decisions))
     if state.affected_lines:
         priced = _legacy_prices(session, state, {i for ids in matches.values() for i in ids})
         state.duplicate_price_journals.update(j for j, ids in matches.items() if ids and ids <= priced)

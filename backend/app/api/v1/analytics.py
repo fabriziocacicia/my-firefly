@@ -135,7 +135,7 @@ def get_tag_analytics(
     if end_date is not None:
         ri_query = ri_query.where(Receipt.purchase_date <= end_date)
     for ri, _ in session.exec(ri_query).all():
-        spend_cents_by_pid[ri.product_id] += round(ri.line_total * 100)
+        spend_cents_by_pid[ri.product_id] += round(ri.line_total * 100) - refunds.line_deducted_cents.get(ri.id, 0)
         count_by_pid[ri.product_id] += 1
 
     # 2. Historical linked FireflySyncedSplit observations (excluding pushed receipt tx IDs and ignored splits)

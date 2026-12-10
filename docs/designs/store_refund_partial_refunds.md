@@ -143,6 +143,35 @@ comparisons:
   `0017_retired_receipt_push`; the receipt-line sale-mode snapshot requires a
   further migration (resolved question 4).
 
+### Confirmation API
+
+`PUT /api/v1/firefly-sync/backlog/refund-reviews/{journal_id}/partial-refund`
+accepts exactly one of:
+
+- `{"receipt_item_id": 123, "basis": "checkout"}` (or `"net"`) for a receipt line;
+- `{"purchase_journal_id": 456, "basis": "checkout"}` (or `"net"`) for a historical purchase;
+- `{"none_of_these": true}` for a historical purchase only.
+
+Malformed or mixed answer shapes return `422`. A missing journal returns `404`.
+The server checks current candidates under the sync lock and a database write
+transaction: a stale candidate, a competing answer or the wrong kind of target
+returns `409` without changing the saved decision. A new valid answer or an
+identical active answer returns `204`.
+
+Receipt confirmations store only the decision. Spending subtracts all active
+refunded cents from the line total. The offered and recorded unit price is the
+original line price minus the net-basis refunds divided by the original line
+quantity; editing price metadata does not rewrite that quantity or price on the
+receipt. Checkout previews already include any earlier net-basis deductions.
+Regular prices follow the adjusted paid price except on discounted observations,
+which retain their regular price.
+
+When a confirmed refund returns to the store, its deduction stops applying.
+Its saved line association remains evidence for any later refund of that line;
+it is not a new deduction. Sequential refunds are supported when the first is
+confirmed before the next arrives. Two different unconfirmed refunds arriving
+together (EUR 10 split into EUR 6 + EUR 3 + EUR 1) remain unmatched.
+
 ## Success criteria
 
 Each row is a backend or UI test with mocked Firefly responses and SQLite.
