@@ -597,6 +597,100 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
                 .where(ReceiptItemJournal.firefly_transaction_id == group_id)
             ).all())
 
+    def assert_refund_survives_sale_mode_change(self, items, refunded_line, refund_cents, net_price):
+        response = self.client.patch(f"/api/v1/products/{self.pasta_id}", json={"sale_mode": "loose_weight"})
+        self.assertEqual(response.status_code, 200, response.text)
+        response = self.client.post("/api/v1/receipts/", json={
+            "firefly_account_id": self.active_account_id, "source_account_id": 1,
+            "purchase_date": "2026-01-21", "items": items,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        receipt = response.json()
+        line = receipt["items"][refunded_line]
+        with (
+            patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", return_value=[{"id": "1"}]),
+            patch("app.api.v1.receipts.firefly_client.create_transaction",
+                  side_effect=lambda p: echoed_group(55, p)) as create,
+        ):
+            response = self.client.post(f"/api/v1/receipts/{receipt['id']}/push-to-firefly")
+            self.assertEqual(response.status_code, 200, response.text)
+        sent = create.call_args.args[0]["transactions"]
+        self.assertEqual(len(sent), len(items))
+        with Session(self.engine) as session:
+            session.add(RefundAccountMapping(liability_account_id=510, store_account_id=self.active_account_id))
+            for index, row in enumerate(sent):
+                cents = round(float(row["amount"]) * 100) - (refund_cents if index == refunded_line else 0)
+                session.add(FireflySyncedSplit(
+                    transaction_journal_id=551 + index, firefly_transaction_id=55, tx_date=date(2026, 1, 21),
+                    amount_cents=cents, description=row["description"], normalized_description=row["description"].lower(),
+                    firefly_source_account_id=1, firefly_expense_account_id=self.active_account_id,
+                ))
+            session.add(FireflySyncedSplit(
+                transaction_journal_id=559, firefly_transaction_id=55, tx_date=date(2026, 1, 21),
+                amount_cents=refund_cents, description=line["product"]["name"],
+                normalized_description=line["product"]["name"].lower(),
+                firefly_source_account_id=1, firefly_expense_account_id=510,
+            ))
+            session.commit()
+
+        queue = "/api/v1/firefly-sync/backlog/refund-reviews"
+        before = self.client.get(queue).json()
+        case, = before["items"]
+        self.assertEqual((case["kind"], case["journal_ids"]), ("partial_refund", [559]))
+        candidate, = case["candidates"]
+        self.assertEqual((candidate["receipt_item_id"], candidate["net_paid_price"]), (line["id"], net_price))
+        stats_before = self.client.get("/api/v1/analytics/tags").json()
+        self.assertEqual((stats_before["total_spend"], stats_before["total_purchases"]),
+                         (receipt["total_amount"] - line["line_total"], len(items) - 1))
+
+        response = self.client.patch(f"/api/v1/products/{self.pasta_id}", json={"sale_mode": "packaged"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.client.get(queue).json(), before)
+        stats_after = self.client.get("/api/v1/analytics/tags").json()
+        self.assertEqual((stats_after["total_spend"], stats_after["total_purchases"]),
+                         (stats_before["total_spend"], stats_before["total_purchases"]))
+        self.assertEqual(self.client.get(f"/api/v1/prices/history/{line['product_id']}").json()["records"], [])
+        stored = self.client.get(f"/api/v1/receipts/{receipt['id']}").json()
+        self.assertEqual([(i["quantity"], i["paid_price"], i["line_total"]) for i in stored["items"]],
+                         [(i["quantity"], i["paid_price"], i["line_total"]) for i in receipt["items"]])
+
+    def test_receipt_refund_survives_its_product_sale_mode_change(self):
+        self.assert_refund_survives_sale_mode_change(
+            [{"product_id": self.pasta_id, "quantity": 2, "total_price": 10}],
+            refunded_line=0, refund_cents=500, net_price=2.5,
+        )
+
+    def test_receipt_refund_survives_another_product_sale_mode_change(self):
+        self.assert_refund_survives_sale_mode_change(
+            [{"product_id": self.pasta_id, "quantity": 1.5, "total_price": 6},
+             {"product_id": self.bags_id, "quantity": 1, "paid_price": 10}],
+            refunded_line=1, refund_cents=300, net_price=7,
+        )
+
+    def test_saved_receipts_keep_their_own_sale_mode_when_pushed(self):
+        receipts = []
+        for mode, amounts in [("packaged", [500, 500]), ("loose_weight", [1000])]:
+            response = self.client.patch(f"/api/v1/products/{self.pasta_id}", json={"sale_mode": mode})
+            self.assertEqual(response.status_code, 200, response.text)
+            response = self.client.post("/api/v1/receipts/", json={
+                "firefly_account_id": self.active_account_id, "source_account_id": 1,
+                "items": [{"product_id": self.pasta_id, "quantity": 2, "paid_price": 5}],
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            receipts.append((response.json()["id"], amounts))
+
+        for receipt_id, amounts in receipts:
+            with (
+                self.subTest(receipt_id=receipt_id),
+                patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", return_value=[{"id": "1"}]),
+                patch("app.api.v1.receipts.firefly_client.create_transaction",
+                      side_effect=lambda p: echoed_group(800 + receipt_id, p)) as create,
+            ):
+                response = self.client.post(f"/api/v1/receipts/{receipt_id}/push-to-firefly")
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual([round(float(s["amount"]) * 100) for s in create.call_args.args[0]["transactions"]],
+                                 amounts)
+
     def test_push_matches_reordered_identical_splits_and_leaves_unproven_journals_for_review(self):
         line = {"product_id": self.pasta_id, "paid_price": 5}
         receipt = self.client.post("/api/v1/receipts/", json={

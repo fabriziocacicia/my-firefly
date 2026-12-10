@@ -2,7 +2,9 @@
 
 **Status:** Approved (2026-12-09); amended during planning the same day with the
 historical **None of these** answer (point 3) and the moved-back historical split
-(resolved question 3)  
+(resolved question 3); amended 2026-12-10 to preserve receipt-line sale modes
+(resolved question 4)
+
 **Issue:** [#53](https://github.com/fabriziocacicia/my-firefly/issues/53)  
 **Extends:** [store refund accounts and kept purchases — V1](./store_refund_accounts.md),
 promoting its deferred item “partial-amount refunds within an item”.
@@ -73,6 +75,11 @@ checkout. For full returns, V1 already keeps the receipt intact.
   - With no candidate, nothing changes: a receipt split stays
     `unmatched_receipt` and a historical split raises no case, as today.
 
+  Receipt lines keep the product's sale mode at receipt creation. Both payment
+  splitting and refund matching use that saved mode, not the current catalog
+  mode. Changing a product from sold by weight to packaged (or back) must not
+  change a saved receipt's split counts, cent allocation or refund candidates.
+
   In a historical transaction the companion cannot tell a partial refund from
   the full return of another item that was never linked. Both show as an
   unlinked split at the refund account next to a linked purchase. Receipts do
@@ -132,8 +139,9 @@ comparisons:
   becomes a V1 full return.
 - Repeating the active choice succeeds. A stale or competing choice is rejected
   with `409` and changes nothing; an unknown split gives `404`.
-- Storage and API shape belong to planning. The storage needs one new
-  migration after `0017_retired_receipt_push`.
+- Storage and API shape belong to planning. Decisions use the migration after
+  `0017_retired_receipt_push`; the receipt-line sale-mode snapshot requires a
+  further migration (resolved question 4).
 
 ## Success criteria
 
@@ -148,6 +156,7 @@ Each row is a backend or UI test with mocked Firefly responses and SQLite.
 | After confirmation, the refunded split is moved back to the store. | Receipt line: an ordinary EUR 10 purchase again, with no case. Historical purchase: no case; the kept EUR 7 split counts as before (spend 7, 1 purchase, its stored price) and the EUR 3 split is a new unlinked split in Unassociated, as for any new split. |
 | Historical EUR 30 linked purchase and EUR 10 unlinked purchase in one transaction; the EUR 10 split is moved to the refund account; the user answers **None of these**. | Pending: one `partial_refund` case listing the EUR 30 purchase; spend 0. After the answer: spend 30, 1 purchase, price 30, no case. The answer survives syncs and is ignored once the split returns to the store. |
 | EUR 10 item; two refunds of EUR 3 (checkout) and EUR 1 (net). | Spend 6, 1 purchase, price 9. |
+| After saving a receipt, change a product's sale mode, including a different product from the partly refunded one. | Payment splits, refund candidates and pending exclusions stay the same. Quantities, prices and receipt amounts remain unchanged. |
 | **Must not change:** every V1 acceptance row, which covers full returns, merged voucher/card items, ambiguous line choices, settlements and the mapping lifecycle. | Same results as before. Nothing is written to Firefly. Receipts and receipt lines are unchanged in count and value, including the partially refunded ones. Manual prices and the price observations of other purchases are unchanged. A refunded split with no candidate stays `unmatched_receipt`. |
 
 ## Boundaries
@@ -156,9 +165,9 @@ These are deltas from V1; everything else is inherited.
 
 - **Always:** require the user's confirmation for every partial case, and show
   the price each basis would record before they choose.
-- **Ask first (granted by approving this spec):** the one new local table and
-  migration for decisions. Any other schema change, and any Firefly write-back,
-  still needs asking.
+- **Ask first (granted):** the new local table and migration for decisions, and
+  the receipt-line sale-mode snapshot and migration approved on 2026-12-10.
+  Any other schema change, and any Firefly write-back, still needs asking.
 - **Never:** pick a candidate or a price basis on the user's behalf. Never infer
   a partial refund from the description alone, or from a transaction other than
   the purchase's own. Never rewrite a receipt or its lines because of a return;
@@ -168,7 +177,9 @@ These are deltas from V1; everything else is inherited.
 
 From `backend`: `uv lock --check && uv run pytest`. The new cases extend
 `tests/test_firefly_backlog_sync.py`, `tests/test_tag_analytics.py` and the
-price history tests. From `frontend`: `bun test && bun --bun run build`, with
+price history tests. Sale-mode regressions and migration preservation are covered
+in `tests/test_receipt_workbench.py` and `tests/test_canonical_schema_migration.py`.
+From `frontend`: `bun test && bun --bun run build`, with
 tests alongside the Receipt reviews component. From the repository root:
 `python3 scripts/check_version_sync.py`.
 
@@ -201,3 +212,11 @@ tests alongside the Receipt reviews component. From the repository root:
    Price History, or rejoin the two splits in Firefly. Re-attaching it to the
    purchase automatically was rejected, because nothing is applied without
    confirmation (decided 2026-12-09, during planning).
+4. **A saved receipt must not follow later catalog sale-mode changes.** Save
+   the mode on each receipt line at creation and use it for initial pushes,
+   retries and refund matching. Recomputing from the live product can turn a
+   money refund into a unit-return case or shift a cent onto another line.
+   Existing lines are backfilled from their current product mode: the user
+   confirmed that no earlier mode changes need recovering (2026-12-10).
+   This backfill cannot reconstruct earlier catalog changes; installations
+   with such changes need their original modes checked before upgrading.

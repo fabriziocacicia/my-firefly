@@ -30,7 +30,7 @@ def _expand_billable_split_units(billable_items: list[ReceiptItem]) -> list[Plan
     units = []
     for item in billable_items:
         total_cents = max(1, round(item.line_total * 100))
-        if item.product and item.product.sale_mode == "loose_weight":
+        if item.sale_mode == "loose_weight":
             units.append((item, total_cents, f"{item.quantity:g} {item.unit}"))
             continue
         pack_qty = max(1, int(round(item.quantity)))

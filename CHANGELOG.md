@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Store Refund Accounts**: ignoring, restoring or unlinking a purchase that has just become a return is now refused, so removing the refund account later restores its product link, price and voucher merge.
+- **Receipt Payments and Refunds**: saved receipt lines keep their original sold-by-weight or packaged mode, so later catalog changes no longer alter their Firefly payment splits or refund recognition. Existing lines inherit the current product mode when upgrading.
 
 ## [v0.1.0] - 2026-12-07
 
