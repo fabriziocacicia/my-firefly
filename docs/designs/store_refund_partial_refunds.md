@@ -106,8 +106,11 @@ historical row above.
 - For a historical `partial_refund` only, the user can instead answer **None of
   these: it was a whole item returned**. The case closes, the candidates count
   as ordinary purchases again, and the split stays an excluded return.
-- `partial_return`: the user confirms that N of M units were returned. There is
-  no price choice, because the kept units keep their unit price.
+- `partial_return`: the case shows **N of M units returned** with a single
+  **Confirm returned units** button. There is no price choice, because the kept
+  units keep their unit price. A failed save leaves the case visible for retry
+  or refresh; a successful save reloads the queue and the catalog. Refreshing
+  a stale case updates the count and the complete set of journals to confirm.
 
 **4. Count the confirmed result consistently everywhere.** This applies to
 spending, purchase counts, price history, charts, unit-price statistics and deal

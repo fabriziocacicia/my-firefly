@@ -298,6 +298,11 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify(answer),
       }),
+    confirmPartialReturn: (receiptItemId: number, journalIds: number[]) =>
+      request<void>(`/firefly-sync/backlog/refund-reviews/lines/${receiptItemId}/partial-return`, {
+        method: 'PUT',
+        body: JSON.stringify({ journal_ids: journalIds }),
+      }),
     deleteOrphanPrices: (priceRecordIds: number[]) =>
       request<void>('/firefly-sync/backlog/orphan-prices/delete', {
         method: 'POST',
