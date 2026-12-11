@@ -384,6 +384,7 @@ async def create_receipt(
         receipt_item = ReceiptItem(
             receipt_id=receipt.id,
             product_id=item.product_id,
+            sale_mode=products_map[item.product_id].sale_mode,
             quantity=item.quantity,
             unit=eff_unit,
             package_size=eff_pkg_size,

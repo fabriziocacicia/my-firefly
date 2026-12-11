@@ -2,7 +2,9 @@
 
 **Status:** Approved (2026-12-09); amended during planning the same day with the
 historical **None of these** answer (point 3) and the moved-back historical split
-(resolved question 3)  
+(resolved question 3); amended 2026-12-10 to preserve receipt-line sale modes
+(resolved question 4)
+
 **Issue:** [#53](https://github.com/fabriziocacicia/my-firefly/issues/53)  
 **Extends:** [store refund accounts and kept purchases — V1](./store_refund_accounts.md),
 promoting its deferred item “partial-amount refunds within an item”.
@@ -73,6 +75,11 @@ checkout. For full returns, V1 already keeps the receipt intact.
   - With no candidate, nothing changes: a receipt split stays
     `unmatched_receipt` and a historical split raises no case, as today.
 
+  Receipt lines keep the product's sale mode at receipt creation. Both payment
+  splitting and refund matching use that saved mode, not the current catalog
+  mode. Changing a product from sold by weight to packaged (or back) must not
+  change a saved receipt's split counts, cent allocation or refund candidates.
+
   In a historical transaction the companion cannot tell a partial refund from
   the full return of another item that was never linked. Both show as an
   unlinked split at the refund account next to a linked purchase. Receipts do
@@ -93,6 +100,9 @@ historical row above.
 - `partial_refund`: the user picks the item and the price basis, either the
   **checkout price** or the **net price**. Each option shows the unit price it
   would record. No candidate is preselected, as in V1.
+  Receipt candidates show their line ID, original quantity and line total;
+  historical candidates show their purchase journal ID and kept amount. The
+  receipt selector never offers **None of these**.
 - For a historical `partial_refund` only, the user can instead answer **None of
   these: it was a whole item returned**. The case closes, the candidates count
   as ordinary purchases again, and the split stays an excluded return.
@@ -128,12 +138,43 @@ comparisons:
 - If the refunded split goes back to the store, the decision stops applying and
   the item counts as an ordinary purchase again. Deleting it in Firefly is a
   partial deletion, handled by #64.
-- If the remaining units of a partial return are redirected too, the line
-  becomes a V1 full return.
+- If the remaining units of a partial return, or the rest of a partly refunded
+  receipt line, are redirected too, the line becomes a V1 full return and the
+  answered refund raises no new case.
 - Repeating the active choice succeeds. A stale or competing choice is rejected
   with `409` and changes nothing; an unknown split gives `404`.
-- Storage and API shape belong to planning. The storage needs one new
-  migration after `0017_retired_receipt_push`.
+- Storage and API shape belong to planning. Decisions use the migration after
+  `0017_retired_receipt_push`; the receipt-line sale-mode snapshot requires a
+  further migration (resolved question 4).
+
+### Confirmation API
+
+`PUT /api/v1/firefly-sync/backlog/refund-reviews/{journal_id}/partial-refund`
+accepts exactly one of:
+
+- `{"receipt_item_id": 123, "basis": "checkout"}` (or `"net"`) for a receipt line;
+- `{"purchase_journal_id": 456, "basis": "checkout"}` (or `"net"`) for a historical purchase;
+- `{"none_of_these": true}` for a historical purchase only.
+
+Malformed or mixed answer shapes return `422`. A missing journal returns `404`.
+The server checks current candidates under the sync lock and a database write
+transaction: a stale candidate, a competing answer or the wrong kind of target
+returns `409` without changing the saved decision. A new valid answer or an
+identical active answer returns `204`.
+
+Receipt confirmations store only the decision. Spending subtracts all active
+refunded cents from the line total. The offered and recorded unit price is the
+original line price minus the net-basis refunds divided by the original line
+quantity; editing price metadata does not rewrite that quantity or price on the
+receipt. Checkout previews already include any earlier net-basis deductions.
+Regular prices follow the adjusted paid price except on discounted observations,
+which retain their regular price.
+
+When a confirmed refund returns to the store, its deduction stops applying.
+Its saved line association remains evidence for any later refund of that line;
+it is not a new deduction. Sequential refunds are supported when the first is
+confirmed before the next arrives. Two different unconfirmed refunds arriving
+together (EUR 10 split into EUR 6 + EUR 3 + EUR 1) remain unmatched.
 
 ## Success criteria
 
@@ -142,12 +183,13 @@ Each row is a backend or UI test with mocked Firefly responses and SQLite.
 | Given / when | Expected result |
 |---|---|
 | Historical EUR 10 linked purchase; Firefly splits it into EUR 7 at the store + EUR 3 to the refund account; sync. | Pending: one `partial_refund` case listing that purchase. The purchase is excluded: spend 0, 0 purchases, no price. After confirming checkout: spend 7, 1 purchase, price 10. After confirming net, in a fresh scenario: spend 7, 1 purchase, price 7. The results are identical when the product link is made after the split. |
-| Receipt line, 1 unit, EUR 10, plus an unrelated EUR 8 line on the same receipt; the EUR 10 split becomes EUR 7 + EUR 3 to the refund account. | Pending: one `partial_refund` case, not `unmatched_receipt`, listing the EUR 10 line. Spend 8. Checkout: spend 15, 2 purchases, price 10. Net: spend 15, price 7. The EUR 8 line is counted throughout. |
+| Receipt line, 1 unit, EUR 10, plus an unrelated EUR 8 line on the same receipt; the EUR 10 split becomes EUR 7 + EUR 3 to the refund account. | Pending: one `partial_refund` case, not `unmatched_receipt`, listing the EUR 10 line. Spend 8. Checkout: spend 15, 2 purchases, price 10. Net: spend 15, price 7. The EUR 8 line is counted throughout. If the EUR 7 split is then redirected too: spend 8, 1 purchase, no case, as for a V1 full return. |
 | Receipt line, 2 units, 2 splits of EUR 5; one split is redirected. | Pending: one `partial_return` case; the line is excluded. After confirming: spend 5, 1 purchase, unit price 5. If the second split is then redirected: spend 0, no price, no case, as for a V1 full return. |
 | A confirmed case followed by another incremental sync and a full sync. | Nothing changes. Confirming the same choice again returns `204`. A stale or competing choice returns `409` without change. An unknown split returns `404`. |
 | After confirmation, the refunded split is moved back to the store. | Receipt line: an ordinary EUR 10 purchase again, with no case. Historical purchase: no case; the kept EUR 7 split counts as before (spend 7, 1 purchase, its stored price) and the EUR 3 split is a new unlinked split in Unassociated, as for any new split. |
 | Historical EUR 30 linked purchase and EUR 10 unlinked purchase in one transaction; the EUR 10 split is moved to the refund account; the user answers **None of these**. | Pending: one `partial_refund` case listing the EUR 30 purchase; spend 0. After the answer: spend 30, 1 purchase, price 30, no case. The answer survives syncs and is ignored once the split returns to the store. |
 | EUR 10 item; two refunds of EUR 3 (checkout) and EUR 1 (net). | Spend 6, 1 purchase, price 9. |
+| After saving a receipt, change a product's sale mode, including a different product from the partly refunded one. | Payment splits, refund candidates and pending exclusions stay the same. Quantities, prices and receipt amounts remain unchanged. |
 | **Must not change:** every V1 acceptance row, which covers full returns, merged voucher/card items, ambiguous line choices, settlements and the mapping lifecycle. | Same results as before. Nothing is written to Firefly. Receipts and receipt lines are unchanged in count and value, including the partially refunded ones. Manual prices and the price observations of other purchases are unchanged. A refunded split with no candidate stays `unmatched_receipt`. |
 
 ## Boundaries
@@ -156,9 +198,9 @@ These are deltas from V1; everything else is inherited.
 
 - **Always:** require the user's confirmation for every partial case, and show
   the price each basis would record before they choose.
-- **Ask first (granted by approving this spec):** the one new local table and
-  migration for decisions. Any other schema change, and any Firefly write-back,
-  still needs asking.
+- **Ask first (granted):** the new local table and migration for decisions, and
+  the receipt-line sale-mode snapshot and migration approved on 2026-12-10.
+  Any other schema change, and any Firefly write-back, still needs asking.
 - **Never:** pick a candidate or a price basis on the user's behalf. Never infer
   a partial refund from the description alone, or from a transaction other than
   the purchase's own. Never rewrite a receipt or its lines because of a return;
@@ -168,7 +210,9 @@ These are deltas from V1; everything else is inherited.
 
 From `backend`: `uv lock --check && uv run pytest`. The new cases extend
 `tests/test_firefly_backlog_sync.py`, `tests/test_tag_analytics.py` and the
-price history tests. From `frontend`: `bun test && bun --bun run build`, with
+price history tests. Sale-mode regressions and migration preservation are covered
+in `tests/test_receipt_workbench.py` and `tests/test_canonical_schema_migration.py`.
+From `frontend`: `bun test && bun --bun run build`, with
 tests alongside the Receipt reviews component. From the repository root:
 `python3 scripts/check_version_sync.py`.
 
@@ -201,3 +245,11 @@ tests alongside the Receipt reviews component. From the repository root:
    Price History, or rejoin the two splits in Firefly. Re-attaching it to the
    purchase automatically was rejected, because nothing is applied without
    confirmation (decided 2026-12-09, during planning).
+4. **A saved receipt must not follow later catalog sale-mode changes.** Save
+   the mode on each receipt line at creation and use it for initial pushes,
+   retries and refund matching. Recomputing from the live product can turn a
+   money refund into a unit-return case or shift a cent onto another line.
+   Existing lines are backfilled from their current product mode: the user
+   confirmed that no earlier mode changes need recovering (2026-12-10).
+   This backfill cannot reconstruct earlier catalog changes; installations
+   with such changes need their original modes checked before upgrading.

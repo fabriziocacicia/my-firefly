@@ -224,19 +224,21 @@ class RefundReviewSelection(BaseModel):
 
 
 class PartialRefundAnswer(BaseModel):
-    """Either the purchase a historical split refunds, with its price basis, or None of these."""
+    """One receipt line or historical purchase with its basis, or historical None of these."""
 
     model_config = ConfigDict(extra="forbid")
 
     purchase_journal_id: PositiveInt | None = None
+    receipt_item_id: PositiveInt | None = None
     basis: Literal["checkout", "net"] | None = None
     none_of_these: Literal[True] | None = None
 
     @model_validator(mode="after")
     def _one_answer(self) -> "PartialRefundAnswer":
-        given = (self.purchase_journal_id is not None, self.basis is not None, self.none_of_these is not None)
-        if given not in {(True, True, False), (False, False, True)}:
-            raise ValueError("Answer either purchase_journal_id with basis, or none_of_these alone")
+        given = (self.purchase_journal_id is not None, self.receipt_item_id is not None,
+                 self.basis is not None, self.none_of_these is not None)
+        if given not in {(True, False, True, False), (False, True, True, False), (False, False, False, True)}:
+            raise ValueError("Answer either purchase_journal_id or receipt_item_id with basis, or none_of_these alone")
         return self
 
 

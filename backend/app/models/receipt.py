@@ -46,6 +46,7 @@ class ReceiptItemBase(SQLModel):
 
 class ReceiptItem(ReceiptItemBase, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
+    sale_mode: str = Field(default="packaged", sa_column_kwargs={"server_default": "packaged"})
 
     receipt: Optional[Receipt] = Relationship(back_populates="items")
     product: Optional[Product] = Relationship()

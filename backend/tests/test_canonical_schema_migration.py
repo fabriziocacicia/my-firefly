@@ -70,6 +70,46 @@ def _insert_legacy_receipt_with_identical_lines(conn) -> None:
 
 
 class CanonicalSchemaMigrationTests(unittest.TestCase):
+    def test_receipt_sale_mode_migration_preserves_existing_lines_and_journals(self):
+        journals_sql = "SELECT * FROM receipt_item_journal ORDER BY transaction_journal_id"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            url = f"sqlite:///{Path(tmpdir) / 'receipt_modes.db'}"
+            cfg = _alembic_config(url)
+            command.upgrade(cfg, "0018_partial_refund_decision")
+            engine = create_engine(url)
+            try:
+                with engine.begin() as conn:
+                    _insert_legacy_receipt_with_identical_lines(conn)
+                    conn.execute(text(
+                        "INSERT INTO product (id, name, sale_mode, pack_count, unit_size, default_unit, "
+                        "package_size, created_at) VALUES "
+                        "(2, 'Bananas', 'loose_weight', 1, 1, 'kg', 1, CURRENT_TIMESTAMP)"
+                    ))
+                    conn.execute(text("UPDATE receiptitem SET product_id = 2, quantity = 1.5 WHERE id = 2"))
+                    conn.execute(text(
+                        "INSERT INTO receipt_item_journal (transaction_journal_id, receipt_item_id, "
+                        "firefly_transaction_id, expected_line_journals, created_at) "
+                        "VALUES (101, 2, 10, 1, CURRENT_TIMESTAMP)"
+                    ))
+                    before = (conn.execute(text(RECEIPT_SNAPSHOT_SQL)).all(), conn.execute(text(journals_sql)).all())
+                command.upgrade(cfg, "head")
+                self.assertIn("sale_mode", {c["name"] for c in inspect(engine).get_columns("receiptitem")})
+                with engine.begin() as conn:
+                    self.assertEqual(conn.execute(text("SELECT sale_mode FROM receiptitem ORDER BY id")).scalars().all(),
+                                     ["packaged", "loose_weight"])
+                    conn.execute(text("UPDATE product SET sale_mode = 'packaged' WHERE id = 2"))
+                    self.assertEqual(conn.execute(text("SELECT sale_mode FROM receiptitem WHERE id = 2")).scalar_one(),
+                                     "loose_weight")
+                    self.assertEqual((conn.execute(text(RECEIPT_SNAPSHOT_SQL)).all(),
+                                      conn.execute(text(journals_sql)).all()), before)
+                command.downgrade(cfg, "0018_partial_refund_decision")
+                self.assertNotIn("sale_mode", {c["name"] for c in inspect(engine).get_columns("receiptitem")})
+                with engine.connect() as conn:
+                    self.assertEqual((conn.execute(text(RECEIPT_SNAPSHOT_SQL)).all(),
+                                      conn.execute(text(journals_sql)).all()), before)
+            finally:
+                engine.dispose()
+
     def test_retired_push_migration_leaves_existing_receipts_alone(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             url = f"sqlite:///{Path(tmpdir) / 'retired.db'}"
