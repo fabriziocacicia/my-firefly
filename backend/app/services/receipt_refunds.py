@@ -292,6 +292,9 @@ def _match_receipt(
     for iid in items.keys() & state.line_deducted_cents.keys():
         state.line_paid_prices[iid] = round(items[iid].paid_price
                                            - state.line_net_cents.get(iid, 0) / 100 / items[iid].quantity, 4)
+    # Lines whose every proven journal went to a refund account: a V1 full return.
+    returned = {p.receipt_item_id for p in proven.values()} - {
+        p.receipt_item_id for j, p in proven.items() if j not in redirected}
     for jid, split in redirected.items():
         ids = matches[jid]
         state.affected_lines.update(ids)
@@ -317,6 +320,11 @@ def _match_receipt(
                                          - (state.line_net_cents.get(i, 0) + split.amount_cents) / 100 / items[i].quantity, 4),
                 ) for i in refunds[jid] if items[i].product is not None],
             ))
+            continue
+        saved = decisions.get(jid)
+        if (not ids and saved and saved.receipt_item_id in returned
+                and stores[split.firefly_expense_account_id] == receipt.firefly_account_id):
+            # A refund answered for a line later returned in full is part of that return.
             continue
         candidates = []
         for i in sorted(ids):

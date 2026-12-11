@@ -1195,10 +1195,30 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             kept.firefly_expense_account_id = 90
             session.commit()
         self.assertEqual(self.client.put(queue + "/553/partial-refund", json=payload).status_code, 409)
+        # The whole line is now a V1 full return; the answered refund raises no new case.
+        self.assertEqual(self.client.get(queue).json()["items"], [])
         stats = self.client.get("/api/v1/analytics/tags").json()
         self.assertEqual((stats["total_spend"], stats["total_purchases"]), (8, 1))
+
+        def queue_after(jid, account):
+            with Session(self.engine) as session:
+                split = session.exec(select(FireflySyncedSplit).where(
+                    FireflySyncedSplit.transaction_journal_id == jid)).one()
+                if account is None:
+                    session.delete(split)
+                else:
+                    split.firefly_expense_account_id = account
+                session.commit()
+            return [(c["kind"], c["journal_ids"]) for c in self.client.get(queue).json()["items"]]
+
         with Session(self.engine) as session:
             self.assertIsNotNone(session.get(PartialRefundDecision, 553))
+            session.add(RefundAccountMapping(liability_account_id=91, store_account_id=21))
+            session.commit()
+        # Another store's refund, or a deleted purchase journal (#64), leaves the refund unexplained as in V1.
+        self.assertEqual(queue_after(553, 91), [("unmatched_receipt", [553])])
+        self.assertEqual(queue_after(553, 90), [])
+        self.assertEqual(queue_after(551, None), [("unmatched_receipt", [553])])
 
     def test_receipt_later_refund_counts_a_previously_confirmed_split_moved_back_to_the_store(self):
         lines, _ = self.seed_receipt_partial_refund()

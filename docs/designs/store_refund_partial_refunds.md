@@ -138,8 +138,9 @@ comparisons:
 - If the refunded split goes back to the store, the decision stops applying and
   the item counts as an ordinary purchase again. Deleting it in Firefly is a
   partial deletion, handled by #64.
-- If the remaining units of a partial return are redirected too, the line
-  becomes a V1 full return.
+- If the remaining units of a partial return, or the rest of a partly refunded
+  receipt line, are redirected too, the line becomes a V1 full return and the
+  answered refund raises no new case.
 - Repeating the active choice succeeds. A stale or competing choice is rejected
   with `409` and changes nothing; an unknown split gives `404`.
 - Storage and API shape belong to planning. Decisions use the migration after
@@ -182,7 +183,7 @@ Each row is a backend or UI test with mocked Firefly responses and SQLite.
 | Given / when | Expected result |
 |---|---|
 | Historical EUR 10 linked purchase; Firefly splits it into EUR 7 at the store + EUR 3 to the refund account; sync. | Pending: one `partial_refund` case listing that purchase. The purchase is excluded: spend 0, 0 purchases, no price. After confirming checkout: spend 7, 1 purchase, price 10. After confirming net, in a fresh scenario: spend 7, 1 purchase, price 7. The results are identical when the product link is made after the split. |
-| Receipt line, 1 unit, EUR 10, plus an unrelated EUR 8 line on the same receipt; the EUR 10 split becomes EUR 7 + EUR 3 to the refund account. | Pending: one `partial_refund` case, not `unmatched_receipt`, listing the EUR 10 line. Spend 8. Checkout: spend 15, 2 purchases, price 10. Net: spend 15, price 7. The EUR 8 line is counted throughout. |
+| Receipt line, 1 unit, EUR 10, plus an unrelated EUR 8 line on the same receipt; the EUR 10 split becomes EUR 7 + EUR 3 to the refund account. | Pending: one `partial_refund` case, not `unmatched_receipt`, listing the EUR 10 line. Spend 8. Checkout: spend 15, 2 purchases, price 10. Net: spend 15, price 7. The EUR 8 line is counted throughout. If the EUR 7 split is then redirected too: spend 8, 1 purchase, no case, as for a V1 full return. |
 | Receipt line, 2 units, 2 splits of EUR 5; one split is redirected. | Pending: one `partial_return` case; the line is excluded. After confirming: spend 5, 1 purchase, unit price 5. If the second split is then redirected: spend 0, no price, no case, as for a V1 full return. |
 | A confirmed case followed by another incremental sync and a full sync. | Nothing changes. Confirming the same choice again returns `204`. A stale or competing choice returns `409` without change. An unknown split returns `404`. |
 | After confirmation, the refunded split is moved back to the store. | Receipt line: an ordinary EUR 10 purchase again, with no case. Historical purchase: no case; the kept EUR 7 split counts as before (spend 7, 1 purchase, its stored price) and the EUR 3 split is a new unlinked split in Unassociated, as for any new split. |
