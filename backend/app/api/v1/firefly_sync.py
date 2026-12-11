@@ -17,6 +17,7 @@ from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_backlog_schemas import (
     OrphanPriceDeletion,
     PartialRefundAnswer,
+    PartialReturnAnswer,
     RefundReviewPage,
     RefundReviewSelection,
 )
@@ -347,6 +348,29 @@ async def answer_partial_refund(journal_id: int, answer: PartialRefundAnswer,
             kind, purchase, basis = chosen
             session.merge(PartialRefundDecision(transaction_journal_id=journal_id, firefly_transaction_id=split.firefly_transaction_id,
                                                 kind=kind, purchase_journal_id=purchase, basis=basis))
+        session.commit()
+        return Response(status_code=204)
+
+
+@router.put("/backlog/refund-reviews/lines/{receipt_item_id}/partial-return", status_code=204)
+async def confirm_partial_return(receipt_item_id: int, answer: PartialReturnAnswer,
+                                 session: Session = Depends(get_session)):
+    async with firefly_account_sync_lock:
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        if session.get(ReceiptItem, receipt_item_id) is None:
+            raise HTTPException(404, "Receipt line not found")
+        splits = fetch_splits_by_journal_ids(session, answer.journal_ids)
+        if len(splits) != len(answer.journal_ids):
+            raise HTTPException(404, "Return journal not found")
+        refunds = receipt_refunds(session)
+        if refunds.unit_returns.get(receipt_item_id) != set(answer.journal_ids):
+            raise HTTPException(409, "This line is not awaiting that set of returned units")
+        for split in splits:
+            if split.transaction_journal_id not in refunds.confirmed_return_journals:
+                session.merge(PartialRefundDecision(
+                    transaction_journal_id=split.transaction_journal_id, firefly_transaction_id=split.firefly_transaction_id,
+                    kind="return", receipt_item_id=receipt_item_id,
+                ))
         session.commit()
         return Response(status_code=204)
 

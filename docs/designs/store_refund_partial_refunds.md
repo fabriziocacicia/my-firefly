@@ -176,6 +176,22 @@ it is not a new deduction. Sequential refunds are supported when the first is
 confirmed before the next arrives. Two different unconfirmed refunds arriving
 together (EUR 10 split into EUR 6 + EUR 3 + EUR 1) remain unmatched.
 
+For a `partial_return`, the case includes the receipt line, `returned_units`,
+`total_units`, the sorted `journal_ids` of the returned units and their combined
+amount. All original journals must be linked, observed in their payment groups
+and still account for one whole split per unit. A missing journal or a unit
+split between voucher and card is not enough evidence.
+
+`PUT /api/v1/firefly-sync/backlog/refund-reviews/lines/{receipt_item_id}/partial-return`
+accepts `{"journal_ids": [551, 553]}` with no price basis. Send the **entire
+current set**, including previously confirmed units; order does not matter.
+A confirmation or identical retry returns `204`; a stale or different set
+returns `409`, an unknown line or journal `404`, and malformed input (including
+empty or duplicate IDs) `422`. If more units are returned but some are kept,
+the line is held out again until the enlarged set is confirmed. Spending deducts
+the actual returned cents; the kept units retain their original price. Once
+every unit is returned the full-return rule applies, with no case to confirm.
+
 ## Success criteria
 
 Each row is a backend or UI test with mocked Firefly responses and SQLite.

@@ -196,7 +196,7 @@ class OrphanPrice(BaseModel):
 
 class RefundReviewCase(BaseModel):
     kind: Literal["ambiguous_receipt", "unmatched_receipt", "partial_receipt", "partial_merge", "unmatched_price",
-                  "orphan_price", "partial_refund"]
+                  "orphan_price", "partial_refund", "partial_return"]
     journal_ids: list[int]
     store_account_id: int | None
     purchase_date: date | None
@@ -206,6 +206,8 @@ class RefundReviewCase(BaseModel):
     receipt_id: int | None = None
     receipt_item_id: int | None = None
     merge_group_id: int | None = None
+    returned_units: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    total_units: int | None = Field(default=None, exclude_if=lambda value: value is None)
     candidates: list[RefundCandidate] = Field(default_factory=list)
     # orphan_price only: the store, day and product group's unpriced lines and unlinked prices,
     # and how many of those prices are surplus.
@@ -240,6 +242,19 @@ class PartialRefundAnswer(BaseModel):
         if given not in {(True, False, True, False), (False, True, True, False), (False, False, False, True)}:
             raise ValueError("Answer either purchase_journal_id or receipt_item_id with basis, or none_of_these alone")
         return self
+
+
+class PartialReturnAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    journal_ids: list[PositiveInt] = Field(min_length=1)
+
+    @field_validator("journal_ids")
+    @classmethod
+    def _distinct(cls, ids: list[int]) -> list[int]:
+        if len(set(ids)) != len(ids):
+            raise ValueError("journal_ids must not repeat a returned unit")
+        return ids
 
 
 class OrphanPriceDeletion(BaseModel):
