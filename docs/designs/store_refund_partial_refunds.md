@@ -194,8 +194,11 @@ A confirmation or identical retry returns `204`; a stale or different set
 returns `409`, an unknown line or journal `404`, and malformed input (including
 empty or duplicate IDs) `422`. If more units are returned but some are kept,
 the line is held out again until the enlarged set is confirmed. Spending deducts
-the actual returned cents; the kept units retain their original price. Once
-every unit is returned the full-return rule applies, with no case to confirm.
+the returned units' share of the line total, the same basis the line is counted
+at, so each kept unit still counts at its unit price. A basket discount stays
+outside per-product spending, as in V1, while the case shows the refunded amount
+from Firefly. Once every unit is returned the full-return rule applies, with no
+case to confirm.
 
 ## Success criteria
 

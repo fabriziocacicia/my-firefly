@@ -384,7 +384,8 @@ def _match_receipt(
             )
             if members <= state.confirmed_return_journals:
                 state.affected_lines.remove(iid)
-                state.line_deducted_cents[iid] = cents
+                # Spending counts the line at its line total, so returned units leave at the same unit price.
+                state.line_deducted_cents[iid] = round(round(item.line_total * 100) * len(members) / item.quantity)
             else:
                 state.cases.append(RefundReviewCase(
                     kind="partial_return", journal_ids=sorted(members), store_account_id=receipt.firefly_account_id,

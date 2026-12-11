@@ -1076,12 +1076,15 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         self.assertEqual(self.client.get(queue).json()["items"], [])
         assert_counted(10, [5])
 
-    def test_partial_return_requires_reconfirmation_of_an_enlarged_set_and_deducts_actual_cents(self):
+    def test_partial_return_requires_reconfirmation_of_an_enlarged_set_and_deducts_units_at_line_price(self):
+        # 3 units at EUR 5 with a EUR 1 basket coupon: pushed as 4.67 + 4.67 + 4.66, counted at the line's 15.
         iid = self.seed_receipt_unit_return(3, total=14)
         queue = "/api/v1/firefly-sync/backlog/refund-reviews"
         answer = f"{queue}/lines/{iid}/partial-return"
+        case, = self.client.get(queue).json()["items"]
+        self.assertEqual(case["amount"], 4.67)
         self.assertEqual(self.client.put(answer, json={"journal_ids": [551]}).status_code, 204)
-        self.assertEqual(self.client.get("/api/v1/analytics/tags").json()["total_spend"], 10.33)
+        self.assertEqual(self.client.get("/api/v1/analytics/tags").json()["total_spend"], 10)
         with Session(self.engine) as session:
             first_answer = session.get(PartialRefundDecision, 551).model_dump()
             third = session.exec(select(FireflySyncedSplit).where(FireflySyncedSplit.transaction_journal_id == 553)).one()
@@ -1094,7 +1097,7 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         self.assertEqual(self.client.put(answer, json={"journal_ids": [553]}).status_code, 409)
         self.assertEqual(self.client.put(answer, json={"journal_ids": [553, 551]}).status_code, 204)
         self.assertEqual(self.client.get(queue).json()["items"], [])
-        self.assertEqual(self.client.get("/api/v1/analytics/tags").json()["total_spend"], 5.67)
+        self.assertEqual(self.client.get("/api/v1/analytics/tags").json()["total_spend"], 5)
         with Session(self.engine) as session:
             self.assertEqual(session.get(PartialRefundDecision, 551).model_dump(), first_answer)
 
