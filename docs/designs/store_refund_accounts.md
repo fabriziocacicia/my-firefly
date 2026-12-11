@@ -142,7 +142,10 @@ the local line ID, product, quantity, line total and discount information.
 `partial_receipt` and `partial_merge` await more evidence; `unmatched_receipt`
 means the cached split cannot be attributed. `unmatched_price` means the old
 price observations cannot be distinguished and are retained. None offers a
-line selector.
+line selector. Partial money refunds (`partial_refund`) and returns of some
+units of a receipt line (`partial_return`) appear in the same queue, count in
+`refund_review_count` like every other case, and have their own answers; see
+[partial refunds and partial returns](./store_refund_partial_refunds.md#confirmation-api).
 
 In the catalog, **Firefly Backlog → Receipt reviews** opens the paginated queue
 for all stores, independently of the ordinary backlog filters. No candidate is
@@ -201,10 +204,11 @@ Frontend from `frontend`: `bun test` and `bun run build`.
   journals follow Firefly, which is authoritative for them.
 - **Deferred:** a general liabilities dashboard or other liability roles,
   several refund accounts per store or one shared by several stores, refund
-  aging or settlement matching, partial-amount refunds within an item, and
-  tracking shelf prices for returned goods, and hiding cached reimbursements
-  after their mapping is removed. None is needed to measure kept
-  purchases.
+  aging or settlement matching, tracking shelf prices for returned goods, and
+  hiding cached reimbursements after their mapping is removed. None is needed
+  to measure kept purchases. Partial-amount refunds within an item, deferred
+  here at first, are implemented by
+  [partial refunds and partial returns](./store_refund_partial_refunds.md).
 
 **Sync decision (Firefly III 6.7.9):** Read all pages of a newly confirmed
 [account's transactions](https://github.com/firefly-iii/firefly-iii/blob/v6.7.9/routes/api.php#L336)
