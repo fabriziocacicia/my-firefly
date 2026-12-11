@@ -723,6 +723,44 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         self.assertEqual(self.client.get(queue).json()["items"], [])
         assert_kept(30, 1, [30])
 
+        destination = 90
+
+        def handler(req):
+            self.assertEqual(req.method, "GET")
+            group = self.group(55, (551, "withdrawal", 1, 20), (552, "transfer", 1, destination))
+            for split, amount in zip(group["attributes"]["transactions"], ("30", "10"), strict=True):
+                split.update(date=day.isoformat(), amount=amount)
+            if req.url.path == "/api/v1/transactions/55":
+                return httpx.Response(200, json={"data": group})
+            return httpx.Response(200, json={"data": [group], "meta": {"pagination": {
+                "current_page": 1, "total_pages": 1, "total": 2}}})
+
+        self.use_firefly_transport(handler)
+        sync = "/api/v1/firefly-sync/transactions"
+        for mode in ("full", "incremental"):
+            if mode == "incremental":
+                with Session(self.engine) as session:
+                    state = session.get(FireflySyncState, 1)
+                    state.last_full_sync_at = datetime.now(timezone.utc) - timedelta(hours=1)
+                    state.last_incremental_sync_at = None
+                    session.commit()
+            self.assertEqual(self.client.post(sync, params={"mode": mode}).json()["status"], "synced")
+            self.assertEqual(self.client.get(queue).json()["items"], [])
+            assert_kept(30, 1, [30])
+        # Back at the store, the answer stops applying: the EUR 10 split is a new unlinked split.
+        destination = 20
+        self.assertEqual(self.client.post(sync, params={"mode": "full"}).json()["status"], "synced")
+        self.assertEqual(self.client.get(queue).json()["items"], [])
+        assert_kept(30, 1, [30])
+        self.assertEqual(self.client.get("/api/v1/firefly-sync/backlog").json()["total_unassociated"], 1)
+        self.assertEqual(self.client.put(queue + "/552/partial-refund", json={"none_of_these": True}).status_code, 409)
+        with Session(self.engine) as session:
+            self.assertEqual(session.get(PartialRefundDecision, 552).kind, "none")
+        destination = 90
+        self.assertEqual(self.client.post(sync, params={"mode": "full"}).json()["status"], "synced")
+        self.assertEqual(self.client.get(queue).json()["items"], [])
+        assert_kept(30, 1, [30])
+
     @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
     def test_historical_partial_refund_price_follows_the_basis_wherever_it_is_read(self, resolve_names):
         resolve_names.return_value = {20: "Store"}
@@ -1024,6 +1062,12 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             history = self.client.get(f"/api/v1/prices/history/{self.product_id}").json()["records"]
             self.assertEqual([r["paid_price"] for r in history], prices)
 
+        def snapshot():
+            with Session(self.engine) as session:
+                return [[row.model_dump() for row in session.exec(select(model).order_by(model.id))]
+                        for model in (Receipt, ReceiptItem, PriceRecord)]
+
+        stored = snapshot()
         case, = self.client.get(queue).json()["items"]
         self.assertEqual(case["kind"], "partial_return")
         self.assertEqual((case["receipt_item_id"], case["journal_ids"], case["returned_units"], case["total_units"],
@@ -1066,6 +1110,13 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             self.assertEqual(self.client.get(queue).json()["items"], [])
             self.assertEqual(self.client.put(answer, json=payload).status_code, 204)
             assert_counted(5, [5])
+        # While the answer is active, a competing set or an unknown journal changes nothing.
+        for competing in ([552], [551, 552]):
+            self.assertEqual(self.client.put(answer, json={"journal_ids": competing}).status_code, 409, competing)
+        self.assertEqual(self.client.put(answer, json={"journal_ids": [551, 999]}).status_code, 404)
+        with Session(self.engine) as session:
+            self.assertEqual([d.transaction_journal_id for d in session.exec(select(PartialRefundDecision))], [551])
+        assert_counted(5, [5])
         destinations[1] = 90
         self.assertEqual(self.client.post(sync, params={"mode": "full"}).json()["status"], "synced")
         self.assertEqual(self.client.get(queue).json()["items"], [])
@@ -1075,6 +1126,7 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         self.assertEqual(self.client.post(sync, params={"mode": "full"}).json()["status"], "synced")
         self.assertEqual(self.client.get(queue).json()["items"], [])
         assert_counted(10, [5])
+        self.assertEqual(snapshot(), stored)
 
     def test_partial_return_requires_reconfirmation_of_an_enlarged_set_and_deducts_units_at_line_price(self):
         # 3 units at EUR 5 with a EUR 1 basket coupon: pushed as 4.67 + 4.67 + 4.66, counted at the line's 15.
