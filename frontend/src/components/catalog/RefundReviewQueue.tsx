@@ -4,6 +4,7 @@ import { api } from '../../api/client';
 import type { RefundReviewCase, RefundReviewPage, StoreFilterOption } from '../../types';
 import { OrphanPriceReview } from './OrphanPriceReview';
 import { PartialRefundReview } from './PartialRefundReview';
+import { PartialReturnReview } from './PartialReturnReview';
 
 const pageSize = 50;
 const button = 'rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50';
@@ -15,6 +16,7 @@ const reasons: Record<RefundReviewCase['kind'], string> = {
   unmatched_price: 'The original price observations remain visible because they cannot be traced to a single receipt line.',
   orphan_price: 'This store, day and product has more prices than receipt lines, usually because a Firefly III transaction was deleted. Choose the leftover prices to remove from the price history.',
   partial_refund: 'Part of a purchase in this Firefly III transaction went to the store\'s refund account. The purchases below are held out of spending and price history until you choose which one was partly refunded and which price to keep.',
+  partial_return: 'Some units of this receipt line went to the store\'s refund account. The line is held out of spending and price history until you confirm. The kept units keep their unit price.',
 };
 
 function ReviewItem({ item, store, onSaved, onFailed }: {
@@ -60,6 +62,7 @@ function ReviewItem({ item, store, onSaved, onFailed }: {
       {item.kind === 'orphan_price' && <OrphanPriceReview item={item} onDeleted={() => onSaved('Prices deleted.')} onFailed={onFailed} />}
       {item.kind === 'partial_refund' && item.journal_ids.length === 1 && item.candidates.length > 0
         && <PartialRefundReview item={item} onSaved={onSaved} />}
+      {item.kind === 'partial_return' && <PartialReturnReview item={item} onSaved={onSaved} />}
       {canChoose && (
         <fieldset disabled={saving} className="space-y-2">
           <legend className="font-semibold text-slate-800">Which line was returned?</legend>

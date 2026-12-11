@@ -86,8 +86,9 @@ local cache and price history are updated, so a return confirmed mid-job is
 never linked or priced. Other targets in the job continue normally.
 `BacklogResponse.refund_review_count` counts merged purchases in `needs_review`,
 partly redirected receipt lines and redirected receipt journals without a proven
-line link that still require review, and legacy prices whose owner cannot be
-distinguished. This count is separate from the ordinary purchase queue. Removing the mapping restores
+line link that still require review, unconfirmed partial money refunds and unit
+returns, and legacy prices whose owner cannot be distinguished. This count is
+separate from the ordinary purchase queue. Removing the mapping restores
 every row to its previous tab and state.
 
 **Known V1 limit (accepted 2026-12-02):** reimbursements fetched by the history
@@ -136,13 +137,28 @@ are unchanged unless the user links one manually; **Ignore** clears it.
 ### Refund review API
 
 `GET /api/v1/firefly-sync/backlog/refund-reviews?limit=50&offset=0` returns
-`{total, items}`. Only `ambiguous_receipt` offers `candidates`. Each such case
-identifies the journal, Firefly group, receipt and store; each candidate gives
-the local line ID, product, quantity, line total and discount information.
-`partial_receipt` and `partial_merge` await more evidence; `unmatched_receipt`
-means the cached split cannot be attributed. `unmatched_price` means the old
-price observations cannot be distinguished and are retained. None offers a
-line selector.
+`{total, items}`. Receipt candidates give the local line ID, product, quantity,
+line total and discount information. The cases differ in what can be confirmed:
+
+- `ambiguous_receipt` identifies the journal, Firefly group, receipt and store,
+  and offers candidate receipt lines. The user selects the returned line.
+- `partial_refund` offers `candidates` for either receipt lines
+  (`receipt_item_id`) or historical purchases (`purchase_journal_id`), with
+  checkout and net unit-price previews. The user selects a candidate and a
+  price basis. Only historical cases also offer **None of these: it was a whole
+  item returned**.
+- `partial_return` has a single receipt-line candidate and reports
+  `returned_units`, `total_units` and the returned `journal_ids`. The user
+  confirms the entire current journal set with **Confirm returned units**;
+  there is no line selector or price-basis choice.
+- `partial_receipt` and `partial_merge` await more evidence;
+  `unmatched_receipt` means the cached split cannot be attributed;
+  `unmatched_price` means the old price observations cannot be distinguished
+  and are retained. These four kinds offer no line selector.
+
+Partial cases count in `refund_review_count` like every other case. Their
+confirmation endpoints, answer shapes and migrations are documented in
+[partial refunds and partial returns](./store_refund_partial_refunds.md#confirmation-api).
 
 In the catalog, **Firefly Backlog → Receipt reviews** opens the paginated queue
 for all stores, independently of the ordinary backlog filters. No candidate is
@@ -151,13 +167,14 @@ identical. Confirming a line refreshes the queue, backlog counts and catalog.
 If the server rejects the choice, retry or refresh the reviews to see which
 lines are still available.
 
-`PUT /api/v1/firefly-sync/backlog/refund-reviews/{journal_id}` with
-`{"receipt_item_id": 42}` records a choice locally. The server checks the
+For `ambiguous_receipt`, `PUT /api/v1/firefly-sync/backlog/refund-reviews/{journal_id}`
+with `{"receipt_item_id": 42}` records a choice locally. The server checks the
 current mapping, group and available lines in the same SQLite transaction as
 the write. Repeating the same active choice returns `204`; a foreign line,
 stale case or competing choice returns `409` without changing the first
 choice. An unknown journal returns `404`. Sync never writes this choice back
-to Firefly. No migration beyond `0017_retired_receipt_push` is needed.
+to Firefly. This V1 line-selection endpoint needs no migration beyond
+`0017_retired_receipt_push`; partial cases use the separate endpoints above.
 
 For legacy matches, compare the payment splits that receipt entry would emit
 with the observed group, purchase date, product evidence and amount in cents.
@@ -201,10 +218,11 @@ Frontend from `frontend`: `bun test` and `bun run build`.
   journals follow Firefly, which is authoritative for them.
 - **Deferred:** a general liabilities dashboard or other liability roles,
   several refund accounts per store or one shared by several stores, refund
-  aging or settlement matching, partial-amount refunds within an item, and
-  tracking shelf prices for returned goods, and hiding cached reimbursements
-  after their mapping is removed. None is needed to measure kept
-  purchases.
+  aging or settlement matching, tracking shelf prices for returned goods, and
+  hiding cached reimbursements after their mapping is removed. None is needed
+  to measure kept purchases. Partial-amount refunds within an item, deferred
+  here at first, are implemented by
+  [partial refunds and partial returns](./store_refund_partial_refunds.md).
 
 **Sync decision (Firefly III 6.7.9):** Read all pages of a newly confirmed
 [account's transactions](https://github.com/firefly-iii/firefly-iii/blob/v6.7.9/routes/api.php#L336)

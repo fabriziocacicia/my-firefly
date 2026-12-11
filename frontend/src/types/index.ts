@@ -505,7 +505,7 @@ export interface OrphanPrice {
 
 export interface RefundReviewCase {
   kind: 'ambiguous_receipt' | 'partial_receipt' | 'partial_merge' | 'unmatched_receipt' | 'unmatched_price' | 'orphan_price'
-    | 'partial_refund';
+    | 'partial_refund' | 'partial_return';
   journal_ids: number[];
   store_account_id: number | null;
   purchase_date: string | null;
@@ -515,6 +515,8 @@ export interface RefundReviewCase {
   receipt_id: number | null;
   receipt_item_id: number | null;
   merge_group_id: number | null;
+  returned_units?: number;
+  total_units?: number;
   candidates: RefundCandidate[];
   lines: OrphanPriceLine[];
   prices: OrphanPrice[];

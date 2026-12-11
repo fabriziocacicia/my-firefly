@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Leftover Price Review**: review and remove legacy prices no longer backed by a receipt line.
 - **Partial Refunds**: when part of a linked Firefly III purchase is split off to the store's refund account, Receipt reviews asks which purchase was partly refunded and whether its price history keeps the checkout or the net price; you can also answer that a whole item was returned instead. After upgrading, existing partial refunds may appear there, and the purchases involved are left out of spending and prices until you answer.
 - **Receipt-Line Partial Refunds**: Receipt reviews now lets you identify the partly refunded line by its ID, quantity and original total, then choose the checkout or net unit price shown before confirming. Confirmed refunds reduce spending without changing the saved receipt; later refunds account for earlier confirmations, and repeating a confirmation never deducts it twice.
+- **Partial Unit Returns**: Receipt reviews shows how many units of a line were returned, with a single confirmation button and no price choice. Only the returned units are deducted from spending, at their receipt price; the kept units retain their original price.
 
 ### Changed
 - **Receipt Reviews**: the Firefly Backlog's "Refund reviews" queue is renamed "Receipt reviews" and includes leftover prices.
