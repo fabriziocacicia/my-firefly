@@ -7,15 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.0] - 2026-12-13
+
 ### Added
 - **Firefly III Deletion Mirroring**: receipts fully deleted in Firefly III are removed from the companion on the next sync, together with their prices and photos.
 - **Leftover Price Review**: review and remove legacy prices no longer backed by a receipt line.
 - **Partial Refunds**: when part of a linked Firefly III purchase is split off to the store's refund account, Receipt reviews asks which purchase was partly refunded and whether its price history keeps the checkout or the net price; you can also answer that a whole item was returned instead. After upgrading, existing partial refunds may appear there, and the purchases involved are left out of spending and prices until you answer.
 - **Receipt-Line Partial Refunds**: Receipt reviews now lets you identify the partly refunded line by its ID, quantity and original total, then choose the checkout or net unit price shown before confirming. Confirmed refunds reduce spending without changing the saved receipt; later refunds account for earlier confirmations, and repeating a confirmation never deducts it twice.
 - **Music Orders & Music Store Classification**: classify Beatport, Traxsource, Qobuz, and Bandcamp expense accounts as Music Stores (isolating them from the grocery Firefly Backlog), enter single- or multi-track purchases from the dedicated Music Orders page (with bulk receipt pre-fill from pasted email or .rtf/.txt/.eml files for Beatport and Traxsource), and recognize existing DJ/Track orders from Firefly III without modifying historical transactions.
+- **Partial Unit Returns**: Receipt reviews shows how many units of a line were returned, with a single confirmation button and no price choice. Only the returned units are deducted from spending, at their receipt price; the kept units retain their original price.
 
 ### Changed
 - **Receipt Reviews**: the Firefly Backlog's "Refund reviews" queue is renamed "Receipt reviews" and includes leftover prices.
+- **Tag Analytics**: Total Spend now says it excludes receipt-wide discounts such as coupons, which explains why it can be higher than the amount paid in Firefly III.
 
 ### Fixed
 - **Store Refund Accounts**: ignoring, restoring or unlinking a purchase that has just become a return is now refused, so removing the refund account later restores its product link, price and voucher merge.

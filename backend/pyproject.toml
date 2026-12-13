@@ -1,6 +1,6 @@
 [project]
 name = "firefly-companion-backend"
-version = "0.1.0"
+version = "0.2.0"
 description = "Companion backend for Firefly III"
 requires-python = ">=3.13,<3.14"
 dependencies = [

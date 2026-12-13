@@ -36,6 +36,12 @@ const receiptPartialRefund: RefundReviewCase = {
   })),
 };
 
+const partialReturn: RefundReviewCase = {
+  ...ambiguous, kind: 'partial_return', journal_ids: [551, 553], receipt_item_id: 41,
+  amount: 10, returned_units: 2, total_units: 3,
+  candidates: [{ ...ambiguous.candidates[0], quantity: 3, line_total: 15 }],
+};
+
 const price = (id: number, paid = 5, status = 'verified', notes: string | null = 'Spesa'): OrphanPrice =>
   ({ price_record_id: id, paid_price: paid, verification_status: status, notes });
 const line: OrphanPriceLine = { receipt_id: 12, receipt_item_id: 41, paid_price: 5 };
@@ -310,6 +316,73 @@ describe('receipt reviews in the catalog', () => {
     expect(answer.mock.calls).toEqual([[561, { none_of_these: true }]]);
     expect(screen.getByText(/saved: a whole item was returned/i)).toBeTruthy();
     expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it('confirms exactly the returned units without a price choice, retaining the case on failure', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ total: 1, items: [partialReturn] }))
+      .mockResolvedValueOnce(Response.json({ detail: 'This line is not awaiting that set of returned units' }, { status: 409 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json({ total: 0, items: [] }));
+    const onSaved = vi.fn();
+    const onCountChange = vi.fn();
+    openQueue(onSaved, onCountChange);
+
+    expect(await screen.findByText('2 of 3 units returned')).toBeTruthy();
+    expect(screen.getByText(/kept units keep their unit price/i)).toBeTruthy();
+    expect(screen.getByText('Line #41')).toBeTruthy();
+    expect(screen.queryAllByRole('radio')).toHaveLength(0);
+    expect(screen.queryAllByRole('button', { name: /none of these|confirm partial refund/i })).toHaveLength(0);
+    const confirm = screen.getByRole('button', { name: 'Confirm returned units' }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(false);
+    fireEvent.click(confirm);
+    expect((await screen.findByRole('alert')).textContent).toContain('not awaiting that set of returned units');
+    expect(screen.getByText('2 of 3 units returned')).toBeTruthy();
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(confirm);
+    const saving = screen.getByRole('button', { name: 'Saving...' }) as HTMLButtonElement;
+    expect(saving.disabled).toBe(true);
+    fireEvent.click(saving);
+    await screen.findByText(/nothing to review/i);
+    const writes = fetch.mock.calls.filter(([, options]) => options?.method === 'PUT');
+    expect(writes.map(([path, options]) => [path, JSON.parse(String(options?.body))])).toEqual([
+      ['/api/v1/firefly-sync/backlog/refund-reviews/lines/41/partial-return', { journal_ids: [551, 553] }],
+      ['/api/v1/firefly-sync/backlog/refund-reviews/lines/41/partial-return', { journal_ids: [551, 553] }],
+    ]);
+    expect(screen.getByText('Returned units saved.')).toBeTruthy();
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onCountChange.mock.calls.at(-1)).toEqual([0]);
+    expect(document.activeElement === screen.getByRole('button', { name: /refresh reviews/i })).toBe(true);
+  });
+
+  it('uses the refreshed full set of returned units and retries only reads after a successful save', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ total: 1, items: [
+        { ...partialReturn, journal_ids: [551], returned_units: 1, amount: 5 },
+      ] }))
+      .mockResolvedValueOnce(Response.json({ detail: 'The set of returned units changed' }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ total: 1, items: [partialReturn] }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json({ detail: 'Refresh unavailable' }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ total: 0, items: [] }));
+    openQueue();
+    expect(await screen.findByText('1 of 3 units returned')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm returned units' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('set of returned units changed');
+    fireEvent.click(screen.getByRole('button', { name: /refresh reviews/i }));
+    await screen.findByText('2 of 3 units returned');
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm returned units' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Refresh unavailable');
+    expect(screen.getByText('Returned units saved.')).toBeTruthy();
+    expect(screen.queryAllByRole('button', { name: 'Confirm returned units' })).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: /refresh reviews/i }));
+    await screen.findByText(/nothing to review/i);
+    expect(fetch.mock.calls.filter(([, options]) => options?.method === 'PUT')
+      .map(([, options]) => JSON.parse(String(options?.body)))).toEqual([
+      { journal_ids: [551] }, { journal_ids: [551, 553] },
+    ]);
   });
 
   for (const basis of ['checkout', 'net'] as const) {

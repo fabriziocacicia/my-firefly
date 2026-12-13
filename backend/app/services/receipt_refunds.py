@@ -39,6 +39,9 @@ class ReceiptRefunds:
     purchase_paid_cents: dict[int, int] = field(default_factory=dict)
     line_partial_choices: dict[int, set[int]] = field(default_factory=dict)
     line_partial_answers: dict[int, tuple[int, str | None]] = field(default_factory=dict)
+    # Line -> complete set of currently returned units; only new journals need a decision.
+    unit_returns: dict[int, set[int]] = field(default_factory=dict)
+    confirmed_return_journals: set[int] = field(default_factory=set)
     line_deducted_cents: dict[int, int] = field(default_factory=dict)
     line_net_cents: dict[int, int] = field(default_factory=dict)
     line_paid_prices: dict[int, float] = field(default_factory=dict)
@@ -215,7 +218,7 @@ def _candidate_matches(receipt: Receipt, items: dict[int, ReceiptItem], splits: 
     return matches
 
 
-def _partial_refunds(receipt: Receipt, splits: list[FireflySyncedSplit], proven: dict[int, ReceiptItemJournal],
+def _partial_refunds(receipt: Receipt, observed: dict[int, FireflySyncedSplit], proven: dict[int, ReceiptItemJournal],
                      slots: SlotCounts, refunds: list[FireflySyncedSplit],
                      decisions: dict[int, PartialRefundDecision], state: ReceiptRefunds) -> dict[int, list[int]]:
     """Refunded split -> lines whose kept money, confirmed refunds and this split add up to the pushed amount.
@@ -227,7 +230,6 @@ def _partial_refunds(receipt: Receipt, splits: list[FireflySyncedSplit], proven:
     for (group, cents, iid), count in slots.items():
         pushed[iid] += cents * count
         groups[iid].add(group)
-    observed = {s.transaction_journal_id: s for s in splits}
     linked = Counter(link.receipt_item_id for link in proven.values())
     kept, broken = Counter(), set()
     for jid, link in proven.items():
@@ -275,6 +277,32 @@ def _partial_refunds(receipt: Receipt, splits: list[FireflySyncedSplit], proven:
     return {jid: sorted(ids) for jid, ids in claims.items() if ids and counts[ids] <= len(ids)}
 
 
+def _has_unit_return_evidence(item: ReceiptItem, links: dict[int, ReceiptItemJournal], observed: dict[int, FireflySyncedSplit],
+                              members: set[int], store: int, stores: dict[int, int], slots: SlotCounts) -> bool:
+    """Every original unit is accounted for, unchanged except for its destination."""
+    count = len(links)
+    if item.sale_mode != "packaged" or count != item.quantity or not members < links.keys():
+        return False
+    amounts: SlotCounts = Counter()
+    for jid, link in links.items():
+        split = observed.get(jid)
+        if (link.expected_line_journals != count or split is None or split.firefly_source_account_id in stores
+                or split.firefly_transaction_id != link.firefly_transaction_id):
+            return False
+        destination = split.firefly_expense_account_id
+        if destination is None or (destination != store and stores.get(destination) != store):
+            return False
+        amounts[split.firefly_transaction_id, split.amount_cents, link.receipt_item_id] += 1
+    return all(n <= slots[key] for key, n in amounts.items())
+
+
+def _receipt_candidate(item: ReceiptItem, product: Product, *, checkout: float | None = None,
+                       net: float | None = None) -> RefundCandidate:
+    return RefundCandidate(receipt_item_id=item.id, product_id=item.product_id, product_name=product.name,
+                           quantity=item.quantity, line_total=item.line_total, regular_price=item.regular_price,
+                           is_discount=item.is_discount, checkout_paid_price=checkout, net_paid_price=net)
+
+
 def _match_receipt(
     state: ReceiptRefunds, receipt: Receipt, splits: list[FireflySyncedSplit],
     links: dict[int, ReceiptItemJournal], stores: dict[int, int], purchases: set[int],
@@ -283,10 +311,11 @@ def _match_receipt(
     items = {i.id: i for i in receipt.items if i.id is not None}
     slots, expected = _payment_slots(receipt)
     matches = _candidate_matches(receipt, items, splits, links, stores, slots, expected)
+    observed = {s.transaction_journal_id: s for s in splits}
     redirected = {s.transaction_journal_id: s for s in splits if s.firefly_expense_account_id in stores}
     proven = {j: p for j, p in links.items() if p.receipt_item_id in items
               and p.firefly_transaction_id in (receipt.firefly_transaction_id, receipt.firefly_voucher_transaction_id)}
-    refunds = _partial_refunds(receipt, splits, proven, slots, [
+    refunds = _partial_refunds(receipt, observed, proven, slots, [
         s for j, s in redirected.items() if not matches[j] and j not in links and j not in purchases
         and stores[s.firefly_expense_account_id] == receipt.firefly_account_id], decisions, state)
     for iid in items.keys() & state.line_deducted_cents.keys():
@@ -311,18 +340,15 @@ def _match_receipt(
                 kind="partial_refund", journal_ids=[jid], store_account_id=receipt.firefly_account_id,
                 purchase_date=receipt.purchase_date, receipt_id=receipt.id,
                 firefly_transaction_id=split.firefly_transaction_id, description=split.description,
-                amount=split.amount_cents / 100, candidates=[RefundCandidate(
-                    receipt_item_id=i, product_id=items[i].product_id, product_name=items[i].product.name,
-                    quantity=items[i].quantity, line_total=items[i].line_total,
-                    regular_price=items[i].regular_price, is_discount=items[i].is_discount,
-                    checkout_paid_price=state.line_paid_prices.get(i, items[i].paid_price),
-                    net_paid_price=round(items[i].paid_price
-                                         - (state.line_net_cents.get(i, 0) + split.amount_cents) / 100 / items[i].quantity, 4),
+                amount=split.amount_cents / 100, candidates=[_receipt_candidate(
+                    items[i], items[i].product, checkout=state.line_paid_prices.get(i, items[i].paid_price),
+                    net=round(items[i].paid_price
+                              - (state.line_net_cents.get(i, 0) + split.amount_cents) / 100 / items[i].quantity, 4),
                 ) for i in refunds[jid] if items[i].product is not None],
             ))
             continue
         saved = decisions.get(jid)
-        if (not ids and saved and saved.receipt_item_id in returned
+        if (not ids and saved and saved.kind == "refund" and saved.receipt_item_id in returned
                 and stores[split.firefly_expense_account_id] == receipt.firefly_account_id):
             # A refund answered for a line later returned in full is part of that return.
             continue
@@ -330,11 +356,7 @@ def _match_receipt(
         for i in sorted(ids):
             item = items[i]
             if item.product is not None:
-                candidates.append(RefundCandidate(
-                    receipt_item_id=i, product_id=item.product_id, product_name=item.product.name,
-                    quantity=item.quantity, line_total=item.line_total, regular_price=item.regular_price,
-                    is_discount=item.is_discount,
-                ))
+                candidates.append(_receipt_candidate(item, item.product))
         state.cases.append(RefundReviewCase(
             kind="ambiguous_receipt" if ids else "unmatched_receipt", journal_ids=[jid],
             store_account_id=receipt.firefly_account_id, purchase_date=receipt.purchase_date,
@@ -344,16 +366,40 @@ def _match_receipt(
         if ids:
             counts = {expected[iid] for iid in ids}
             state.choices[jid] = {iid: expected[iid] if len(counts) == 1 else None for iid in ids}
+    line_links: dict[int, dict[int, ReceiptItemJournal]] = defaultdict(dict)
+    for jid, link in proven.items():
+        line_links[link.receipt_item_id][jid] = link
     for iid in items.keys() & state.affected_lines:
         members = {jid for jid in redirected if matches[jid] == {iid}}
         if not members:
             continue
-        known_counts = {p.expected_line_journals for p in proven.values() if p.receipt_item_id == iid}
+        item = items[iid]
+        if item.product is not None and _has_unit_return_evidence(
+                item, line_links[iid], observed, members, receipt.firefly_account_id, stores, slots):
+            cents = sum(redirected[j].amount_cents for j in members)
+            state.unit_returns[iid] = members
+            state.confirmed_return_journals.update(
+                j for j in members if (saved := decisions.get(j)) is not None and saved.kind == "return"
+                and saved.receipt_item_id == iid and saved.firefly_transaction_id == redirected[j].firefly_transaction_id
+            )
+            if members <= state.confirmed_return_journals:
+                state.affected_lines.remove(iid)
+                # Spending counts the line at its line total, so returned units leave at the same unit price.
+                state.line_deducted_cents[iid] = round(round(item.line_total * 100) * len(members) / item.quantity)
+            else:
+                state.cases.append(RefundReviewCase(
+                    kind="partial_return", journal_ids=sorted(members), store_account_id=receipt.firefly_account_id,
+                    purchase_date=receipt.purchase_date, receipt_id=receipt.id, receipt_item_id=iid,
+                    description=item.product.name, amount=cents / 100, candidates=[_receipt_candidate(item, item.product)],
+                    returned_units=len(members), total_units=len(line_links[iid]),
+                ))
+            continue
+        known_counts = {p.expected_line_journals for p in line_links[iid].values()}
         if not known_counts:
             known_counts.add(expected[iid])
         target_count = next(iter(known_counts)) if len(known_counts) == 1 else None
         if (len(members) != target_count or len({redirected[j].firefly_expense_account_id for j in members}) != 1
-                or any(j not in members for j, p in proven.items() if p.receipt_item_id == iid)):
+                or not line_links[iid].keys() <= members):
             state.cases.append(RefundReviewCase(
                 kind="partial_receipt", journal_ids=sorted(members), store_account_id=receipt.firefly_account_id,
                 purchase_date=receipt.purchase_date, receipt_id=receipt.id, receipt_item_id=iid,
@@ -473,7 +519,7 @@ def receipt_refunds(session: Session) -> ReceiptRefunds:
     for r in receipts:
         splits = by_group[r.firefly_transaction_id] + by_group[r.firefly_voucher_transaction_id]
         matches.update(_match_receipt(state, r, splits, links, stores, purchases, decisions))
-    if state.affected_lines:
+    if state.affected_lines or state.unit_returns:
         priced = _legacy_prices(session, state, {i for ids in matches.values() for i in ids})
         state.duplicate_price_journals.update(j for j, ids in matches.items() if ids and ids <= priced)
     return state
