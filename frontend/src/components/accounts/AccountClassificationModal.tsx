@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, HelpCircle, User, X } from 'lucide-react';
+import { AlertCircle, HelpCircle, Music, User, X } from 'lucide-react';
 import { api } from '../../api/client';
-import { Company, FireflyExpenseAccount } from '../../types';
+import { Company, FireflyExpenseAccount, MusicStoreProvider } from '../../types';
 import { BusinessTypesTagInput } from '../common/BusinessTypesTagInput';
 import { CategoryCombobox } from '../common/CategoryCombobox';
 import { CompanyCombobox, CompanySelection } from '../common/CompanyCombobox';
 import {
   EffectiveAccountRole,
+  MUSIC_STORE_PROVIDER_OPTIONS,
   normalizeRole,
   ROLE_META,
   ROLE_ORDER,
@@ -63,6 +64,11 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
   const [modalBusinessTypes, setModalBusinessTypes] = useState<string[]>(() =>
     getInitialBusinessTypes(account, initialRole, companies)
   );
+  const [modalMusicProvider, setModalMusicProvider] = useState<MusicStoreProvider | ''>(
+    initialRole === 'music_store' && account.music_store_provider
+      ? account.music_store_provider
+      : ''
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -104,6 +110,7 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
       let companyId: number | null = null;
       let category: string | null = null;
       let businessTypes: string[] = [];
+      let musicStoreProvider: MusicStoreProvider | null = null;
 
       if (modalRole === 'chain') {
         if (
@@ -145,6 +152,13 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
       } else if (modalRole === 'ecommerce' || modalRole === 'service') {
         category = modalCategory?.trim() || null;
         businessTypes = [];
+      } else if (modalRole === 'music_store') {
+        if (!modalMusicProvider) {
+          setError('Please select a music store provider.');
+          setSaving(false);
+          return;
+        }
+        musicStoreProvider = modalMusicProvider;
       }
 
       await api.accounts.updateMetadata(account.id, {
@@ -152,6 +166,7 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
         company_id: companyId,
         category,
         business_types: businessTypes,
+        music_store_provider: musicStoreProvider,
       });
 
       await onSaved();
@@ -333,6 +348,41 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
                 Category tag indicating what this{' '}
                 {modalRole === 'ecommerce' ? 'online shop' : 'service'} provides.
               </p>
+            </div>
+          )}
+
+          {modalRole === 'music_store' && (
+            <div className="space-y-2.5 pt-2">
+              <div>
+                <label
+                  htmlFor="music-store-provider"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  Music Store Provider *
+                </label>
+                <select
+                  id="music-store-provider"
+                  value={modalMusicProvider}
+                  onChange={(e) => setModalMusicProvider(e.target.value as MusicStoreProvider | '')}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+                >
+                  <option value="">Select store provider...</option>
+                  {MUSIC_STORE_PROVIDER_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="p-3 bg-rose-50/70 border border-rose-200/80 rounded-xl text-xs text-rose-900 flex items-start gap-2">
+                <Music className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>
+                  {modalMusicProvider
+                    ? MUSIC_STORE_PROVIDER_OPTIONS.find((o) => o.value === modalMusicProvider)
+                        ?.importModeHint
+                    : 'Music store accounts appear in Music Orders and are excluded from the grocery Firefly Backlog.'}
+                </span>
+              </div>
             </div>
           )}
 

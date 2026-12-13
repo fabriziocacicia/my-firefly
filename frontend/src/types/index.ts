@@ -1,5 +1,7 @@
 export type AppTab = 'stores' | 'accounts-and-chains' | 'catalog' | 'workflows' | 'workbench';
 
+export type MusicStoreProvider = 'beatport' | 'traxsource' | 'qobuz' | 'bandcamp';
+
 export type AccountRole =
   | 'unclassified'
   | 'person'
@@ -8,6 +10,7 @@ export type AccountRole =
   | 'physical_store'
   | 'ecommerce'
   | 'service'
+  | 'music_store'
   | 'independent';
 
 export interface AccountMetadata {
@@ -20,6 +23,7 @@ export interface AccountMetadata {
   effective_business_types?: string[];
   company_id?: number | null;
   company_name?: string | null;
+  music_store_provider?: MusicStoreProvider | null;
   notes?: string | null;
   created_at?: string;
   updated_at?: string;
@@ -30,6 +34,7 @@ export interface AccountMetadataUpdate {
   category?: string | null;
   business_types?: string[];
   company_id?: number | null;
+  music_store_provider?: MusicStoreProvider | null;
   notes?: string | null;
 }
 
@@ -204,6 +209,7 @@ export interface FireflyExpenseAccount {
   effective_business_types?: string[];
   company_id?: number | null;
   company_name?: string | null;
+  music_store_provider?: MusicStoreProvider | null;
 }
 
 export const COMMON_BUSINESS_TYPES = [
