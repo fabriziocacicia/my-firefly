@@ -1,7 +1,8 @@
-from datetime import date, datetime, timezone
-from typing import List, Optional
+from datetime import date, datetime, time as dt_time, timezone
+from typing import List, Literal, Optional
 
 import sqlalchemy as sa
+from pydantic import BaseModel, field_validator
 from sqlmodel import Field, Relationship, SQLModel
 
 
@@ -56,3 +57,122 @@ class MusicOrderTrack(SQLModel, table=True):
     amount_cents: int
 
     order: Optional[MusicOrder] = Relationship(back_populates="tracks")
+
+
+class MusicStoreInfo(BaseModel):
+    id: int
+    name: str
+    provider: str
+    supports_bulk_import: bool
+    import_hint: str
+
+
+class MusicOrderTrackInput(BaseModel):
+    track_name: str
+    artist: Optional[str] = None
+    title: Optional[str] = None
+    audio_format: Optional[str] = None
+    item_kind: Literal["track", "album"] = "track"
+    amount_cents: int = Field(gt=0)
+
+    @field_validator("track_name")
+    @classmethod
+    def _validate_track_name(cls, value: str) -> str:
+        clean = value.strip()
+        if not clean:
+            raise ValueError("track_name must not be blank")
+        return clean
+
+    @field_validator("artist", "title", "audio_format")
+    @classmethod
+    def _strip_optional(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        clean = value.strip()
+        return clean or None
+
+
+class MusicOrderTrackRead(BaseModel):
+    id: Optional[int] = None
+    transaction_journal_id: Optional[int] = None
+    position: int
+    track_name: str
+    artist: Optional[str] = None
+    title: Optional[str] = None
+    audio_format: Optional[str] = None
+    item_kind: str
+    amount_cents: int
+
+
+class MusicOrderParseResponse(BaseModel):
+    store_account_id: int
+    provider: str
+    purchase_date: date
+    purchase_time: Optional[str] = None
+    external_order_id: Optional[str] = None
+    group_title: Optional[str] = None
+    total_cents: int
+    tracks: List[MusicOrderTrackRead]
+    warnings: List[str] = []
+    duplicate_warning: Optional[str] = None
+
+
+class MusicOrderCreateRequest(BaseModel):
+    store_account_id: int
+    source_account_id: int
+    purchase_date: date
+    purchase_time: Optional[str] = None
+    group_title: Optional[str] = None
+    external_order_id: Optional[str] = None
+    notes: Optional[str] = None
+    tracks: List[MusicOrderTrackInput] = Field(min_length=1)
+
+    @field_validator("purchase_time")
+    @classmethod
+    def _validate_purchase_time(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        clean = value.strip()
+        if not clean:
+            return None
+        if len(clean) != 5 or clean[2] != ":":
+            raise ValueError("purchase_time must use HH:MM format")
+        try:
+            dt_time.fromisoformat(clean)
+        except ValueError as exc:
+            raise ValueError("purchase_time must be a valid HH:MM time") from exc
+        return clean
+
+    @field_validator("external_order_id", "notes")
+    @classmethod
+    def _strip_optional_text(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        clean = value.strip()
+        return clean or None
+
+
+class MusicOrderUpdateRequest(BaseModel):
+    is_excluded: Optional[bool] = None
+    notes: Optional[str] = None
+
+
+class MusicOrderRead(BaseModel):
+    id: int
+    firefly_transaction_id: int
+    store_account_id: int
+    store_name: str
+    store_provider: str
+    source_account_id: Optional[int] = None
+    source_account_name: Optional[str] = None
+    purchase_date: date
+    purchase_time: Optional[str] = None
+    group_title: Optional[str] = None
+    total_cents: int
+    external_order_id: Optional[str] = None
+    origin: str
+    is_excluded: bool
+    notes: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+    tracks: List[MusicOrderTrackRead]
