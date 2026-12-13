@@ -12,12 +12,15 @@ from sqlalchemy import inspect
 from app.api.router import api_router
 from app.core.config import settings
 from app.core.database import create_db_and_tables, engine, auto_migrate_sqlite_columns
+from app.core.logging_config import configure_logging
 from app.core.version import APP_VERSION
 from app.services.firefly import firefly_client
 from app.services.firefly_sync_jobs import (
     mark_interrupted_sync_jobs_failed,
     shutdown_firefly_sync_jobs,
 )
+
+configure_logging(settings.LOG_LEVEL)
 
 
 def run_db_migrations(target_engine=engine) -> None:
