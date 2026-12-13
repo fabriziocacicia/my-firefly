@@ -1,7 +1,7 @@
 # Spec: Music Store Classification, Order Entry & Historical Track Recognition — V1
 
 *   **Author:** Fabrizio & Antigravity
-*   **Status:** Proposed
+*   **Status:** Accepted (Implemented)
 *   **Date:** 2026-12-11
 *   **Issue:** [#40](https://github.com/fabriziocacicia/my-firefly/issues/40) — *feat: massive import of bought tracks*
 *   **Intent:** [issue-40-music-tracks-import.md](../intent/issue-40-music-tracks-import.md)

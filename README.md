@@ -14,7 +14,7 @@ A companion web application for **Firefly III** to track SKU-level product price
 
 2. **Accounts & Chains (Classification, Multi-Types, Sector Tagging & Asset Accounts)**:
    - Instant live lookup and autocomplete across all Firefly III expense accounts without upfront manual mapping.
-   - Classify accounts by role (`Local Business`, `Chain Branch`, `E-Commerce`, `Service`, `Person`, `Unclassified`).
+   - Classify accounts by role (`Local Business`, `Chain Branch`, `E-Commerce`, `Service`, `Music Store`, `Person`, `Unclassified`).
    - Multi-type business modeling (`business_types` array, e.g. `[Bar/Cafe, Tobacconist]`) with automatic retail chain branch inheritance.
    - Sector category tagging (`category`) with zero-maintenance dynamic garbage collection (disappears automatically when unused).
    - **Refund Accounts**: Link a Firefly liability to a single store expense account. Each selector is a searchable combobox that lists only free accounts and matches by name or Firefly ID; the liability selector lists only liabilities whose name starts with "Refund" (case-insensitive). From an existing association, change the store, remove the link, or retry an incomplete history import without creating the association again.
@@ -36,6 +36,11 @@ A companion web application for **Firefly III** to track SKU-level product price
    - **Buoni Pasto / Meal Voucher Splitter**: Auto-calculates voucher limits + card remainders and pushes **both balanced transactions** to Firefly III in 1-click.
    - **Recurring Family Plan Generator**: 1-click generation of monthly Spotify Family or iCloud 2TB splits with dynamic month labels.
 
+5. **Music Orders (Track Purchases & Historical Recognition)**:
+   - Bind expense accounts for **Beatport**, **Traxsource**, **Qobuz**, and **Bandcamp** to the `Music Store` role so their transactions stay isolated from the grocery `Firefly Backlog`.
+   - Enter single- or multi-track purchases on the dedicated `Music Orders` page using a unified track-by-track editor (with equal or proportional cent-accurate EUR distribution), plus optional bulk receipt pre-fill (copy-paste or `.rtf`/`.txt`/`.eml` upload) for Beatport and Traxsource.
+   - Sync existing `DJ` + `Track` orders from Firefly III idempotently in read-only mode and manage exclusions locally alongside newly created orders.
+
 ---
 
 ## 📂 Project Structure
@@ -44,10 +49,10 @@ A companion web application for **Firefly III** to track SKU-level product price
 my-firefly/
 ├── backend/                  # Python 3.13 + FastAPI + SQLModel
 │   ├── app/
-│   │   ├── api/v1/           # REST endpoints (companies, products, prices, firefly, firefly_sync, analytics, workflows, receipts, accounts, asset_accounts, categories)
+│   │   ├── api/v1/           # REST endpoints (companies, products, prices, firefly, firefly_sync, analytics, workflows, receipts, accounts, asset_accounts, categories, music_orders)
 │   │   ├── core/             # Configuration, version loading & SQLite connection
-│   │   ├── models/           # SQLModel domain models (Company, AccountMetadata, AssetAccountMetadata, Product, Price, SplitMergeGroup, Tag, TagImplication, ItemFireflyAlias, FireflySyncedSplit, FireflySyncJob, Receipt)
-│   │   ├── services/         # Firefly III client, backlog & async Firefly sync job workers, taxonomy DAG, voucher math & price normalization
+│   │   ├── models/           # SQLModel domain models (Company, AccountMetadata, AssetAccountMetadata, Product, Price, SplitMergeGroup, Tag, TagImplication, ItemFireflyAlias, FireflySyncedSplit, FireflySyncJob, Receipt, MusicOrder)
+│   │   ├── services/         # Firefly III client, backlog & async Firefly sync job workers, taxonomy DAG, voucher math, price normalization & music parsers
 │   │   └── main.py           # FastAPI entrypoint
 │   ├── pyproject.toml
 │   ├── uv.lock
@@ -55,10 +60,10 @@ my-firefly/
 ├── frontend/                 # TypeScript + React + Vite + Tailwind CSS
 │   ├── src/
 │   │   ├── api/client.ts     # Typed API client
-│   │   ├── components/       # UI components (workbench, accounts, catalog, common, charts)
+│   │   ├── components/       # UI components (workbench, accounts, catalog, common, charts, music)
 │   │   ├── context/          # React contexts (ReceiptWorkbenchContext)
 │   │   ├── hooks/            # Custom hooks (useFireflySyncJobs SSE client, usePortalDropdown)
-│   │   ├── pages/            # ReceiptWorkbenchPage, AccountsAndChainsPage, CatalogPage, WorkflowsPage
+│   │   ├── pages/            # ReceiptWorkbenchPage, AccountsAndChainsPage, CatalogPage, WorkflowsPage, MusicOrdersPage
 │   │   └── types/            # TypeScript interfaces
 │   ├── package.json
 │   ├── bun.lock
