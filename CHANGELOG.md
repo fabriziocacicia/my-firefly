@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Receipt Reviews**: the Firefly Backlog's "Refund reviews" queue is renamed "Receipt reviews" and includes leftover prices.
+- **Tag Analytics**: Total Spend now says it excludes receipt-wide discounts such as coupons, which explains why it can be higher than the amount paid in Firefly III.
 
 ### Fixed
 - **Store Refund Accounts**: ignoring, restoring or unlinking a purchase that has just become a return is now refused, so removing the refund account later restores its product link, price and voucher merge.
