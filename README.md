@@ -136,6 +136,7 @@ The application uses unified (lockstep) SemVer across backend and frontend, star
 4. Open your browser:
    - **Frontend UI**: [http://localhost:5173](http://localhost:5173)
    - **Interactive API Docs (Swagger)**: [http://localhost:8000/docs](http://localhost:8000/docs)
+5. Read the backend logs with `docker logs firefly_companion_backend`. The companion's own lines carry a timestamp, level and logger name. Their minimum level comes from `LOG_LEVEL` in `.env` (default `INFO`; also `DEBUG`, `WARNING`, `ERROR`, `CRITICAL`) and takes effect after `docker compose up -d`.
 
 ---
 

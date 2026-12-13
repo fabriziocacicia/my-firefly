@@ -13,6 +13,7 @@ services:
       - DATABASE_URL=sqlite:////app/data/companion.db
       - STORAGE_DIR=/app/data/receipts
       - CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://localhost:8000
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
     volumes:
       - ./data:/app/data
       - ./backend/app:/app/app:ro
