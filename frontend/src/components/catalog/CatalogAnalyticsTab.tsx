@@ -165,6 +165,9 @@ export const CatalogAnalyticsTab: React.FC<CatalogAnalyticsTabProps> = ({
             <strong className="text-2xl font-bold text-slate-900 mt-1 block">
               €{data.total_spend.toFixed(2)}
             </strong>
+            <span className="text-[11px] text-slate-500 mt-1 block">
+              Excludes receipt-wide discounts
+            </span>
           </div>
           <div className="bg-white rounded-xl border border-slate-200 p-4">
             <span className="text-xs font-semibold text-slate-500 block">
