@@ -12,6 +12,7 @@ from app.models.music_order import (
     MusicOrderCreateRequest,
     MusicOrderParseResponse,
     MusicOrderRead,
+    MusicOrderSyncResponse,
     MusicOrderTrack,
     MusicOrderTrackInput,
     MusicOrderTrackRead,
@@ -19,7 +20,12 @@ from app.models.music_order import (
     MusicStoreInfo,
 )
 from app.services.firefly import firefly_client
-from app.services.firefly_transaction_utils import parse_id
+from app.services.firefly_transaction_utils import (
+    parse_amount_cents,
+    parse_id,
+    parse_transaction_date,
+    parse_transaction_time,
+)
 from app.services.music_parsers import MusicReceiptParseError, parse_music_receipt
 
 ROME_TZ = ZoneInfo("Europe/Rome")
@@ -426,3 +432,212 @@ async def update_music_order(
 
     names = await firefly_client.resolve_expense_account_names({order.store_account_id})
     return _to_order_read(order, names)
+
+
+def _extract_track_name_and_kind(raw_description: str) -> tuple[str, str]:
+    clean = raw_description.strip()
+    lower = clean.lower()
+    if lower.startswith("acquisto album:"):
+        return clean[len("acquisto album:") :].strip() or clean, "album"
+    if lower.startswith("acquisto traccia:"):
+        return clean[len("acquisto traccia:") :].strip() or clean, "track"
+    return clean, "track"
+
+
+def _split_has_dj_track_tags(split: dict[str, Any]) -> bool:
+    tags = {str(tag).strip().lower() for tag in (split.get("tags") or []) if tag}
+    return "dj" in tags and "track" in tags
+
+
+async def sync_historical_music_orders(session: Session) -> MusicOrderSyncResponse:
+    """Import existing DJ+Track orders from configured music_store accounts without touching Firefly."""
+    metas = session.exec(
+        select(AccountMetadata).where(
+            AccountMetadata.role == AccountRole.MUSIC_STORE,
+            AccountMetadata.music_store_provider.is_not(None),
+        )
+    ).all()
+    if not metas:
+        return MusicOrderSyncResponse(
+            stores_scanned=0,
+            created=0,
+            updated=0,
+            unchanged=0,
+            skipped_non_track=0,
+        )
+
+    created = 0
+    updated = 0
+    unchanged = 0
+    skipped_non_track = 0
+
+    for meta in metas:
+        store_account_id = meta.firefly_account_id
+        store_provider = meta.music_store_provider or ""
+        try:
+            raw_groups = await firefly_client.get_all_transactions_for_account(
+                store_account_id
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Failed to fetch Firefly history for store #{store_account_id}: {exc}",
+            ) from exc
+
+        grouped: dict[int, tuple[Optional[str], dict[int, dict[str, Any]]]] = {}
+        for group in raw_groups:
+            tx_id = parse_id(group.get("id")) if isinstance(group, dict) else None
+            attrs = group.get("attributes") if isinstance(group, dict) else None
+            splits = attrs.get("transactions") if isinstance(attrs, dict) else None
+            if not tx_id or not isinstance(splits, list):
+                continue
+            raw_title = attrs.get("group_title") if isinstance(attrs, dict) else None
+            clean_title = raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else None
+            prev_title, journal_map = grouped.get(tx_id, (None, {}))
+            if prev_title is None and clean_title is not None:
+                prev_title = clean_title
+            for split in splits:
+                if not isinstance(split, dict):
+                    continue
+                jid = parse_id(split.get("transaction_journal_id"))
+                if jid and jid not in journal_map:
+                    journal_map[jid] = split
+            grouped[tx_id] = (prev_title, journal_map)
+
+        for tx_id, (group_title, journal_map) in grouped.items():
+            withdrawal_splits = [
+                sp
+                for sp in journal_map.values()
+                if str(sp.get("type", "")).lower() == "withdrawal"
+                and parse_id(sp.get("destination_id")) == store_account_id
+            ]
+            if not withdrawal_splits:
+                continue
+
+            if not any(_split_has_dj_track_tags(sp) for sp in withdrawal_splits):
+                skipped_non_track += 1
+                continue
+
+            first_split = withdrawal_splits[0]
+            try:
+                purchase_date = parse_transaction_date(first_split.get("date"))
+            except RuntimeError:
+                continue
+            raw_time = parse_transaction_time(first_split.get("date"))
+            purchase_time = raw_time[:5] if raw_time else None
+            source_account_id = parse_id(first_split.get("source_id"))
+            raw_source_name = first_split.get("source_name")
+            source_account_name = (
+                raw_source_name.strip()
+                if isinstance(raw_source_name, str) and raw_source_name.strip()
+                else None
+            )
+
+            track_rows: list[tuple[Optional[int], int, str, str, int]] = []
+            for idx, sp in enumerate(withdrawal_splits):
+                jid = parse_id(sp.get("transaction_journal_id"))
+                track_name, item_kind = _extract_track_name_and_kind(
+                    str(sp.get("description") or "")
+                )
+                amount_cents = parse_amount_cents(sp.get("amount"))
+                track_rows.append((jid, idx, track_name, item_kind, amount_cents))
+
+            total_cents = sum(row[4] for row in track_rows)
+            existing = session.exec(
+                select(MusicOrder)
+                .where(MusicOrder.firefly_transaction_id == tx_id)
+                .options(selectinload(MusicOrder.tracks))
+            ).first()
+
+            if existing:
+                if existing.origin != "firefly_import":
+                    unchanged += 1
+                    continue
+                existing_tracks = sorted(
+                    existing.tracks, key=lambda t: (t.position, t.id or 0)
+                )
+                existing_sig = [
+                    (t.transaction_journal_id, t.position, t.track_name, t.item_kind, t.amount_cents)
+                    for t in existing_tracks
+                ]
+                same_header = (
+                    existing.store_account_id == store_account_id
+                    and existing.store_provider == store_provider
+                    and existing.source_account_id == source_account_id
+                    and existing.source_account_name == source_account_name
+                    and existing.purchase_date == purchase_date
+                    and existing.purchase_time == purchase_time
+                    and existing.group_title == group_title
+                    and existing.total_cents == total_cents
+                )
+                if same_header and existing_sig == track_rows:
+                    unchanged += 1
+                    continue
+
+                existing.store_account_id = store_account_id
+                existing.store_provider = store_provider
+                existing.source_account_id = source_account_id
+                existing.source_account_name = source_account_name
+                existing.purchase_date = purchase_date
+                existing.purchase_time = purchase_time
+                existing.group_title = group_title
+                existing.total_cents = total_cents
+                existing.updated_at = datetime.now(timezone.utc)
+                session.add(existing)
+                for old_track in existing_tracks:
+                    session.delete(old_track)
+                session.flush()
+                session.expire(existing, ["tracks"])
+                for jid, pos, track_name, item_kind, amount_cents in track_rows:
+                    session.add(
+                        MusicOrderTrack(
+                            music_order_id=existing.id,
+                            transaction_journal_id=jid,
+                            position=pos,
+                            track_name=track_name,
+                            item_kind=item_kind,
+                            amount_cents=amount_cents,
+                        )
+                    )
+                updated += 1
+                continue
+
+            now = datetime.now(timezone.utc)
+            new_order = MusicOrder(
+                firefly_transaction_id=tx_id,
+                store_account_id=store_account_id,
+                store_provider=store_provider,
+                source_account_id=source_account_id,
+                source_account_name=source_account_name,
+                purchase_date=purchase_date,
+                purchase_time=purchase_time,
+                group_title=group_title,
+                total_cents=total_cents,
+                origin="firefly_import",
+                is_excluded=False,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(new_order)
+            session.flush()
+            for jid, pos, track_name, item_kind, amount_cents in track_rows:
+                session.add(
+                    MusicOrderTrack(
+                        music_order_id=new_order.id,
+                        transaction_journal_id=jid,
+                        position=pos,
+                        track_name=track_name,
+                        item_kind=item_kind,
+                        amount_cents=amount_cents,
+                    )
+                )
+            created += 1
+
+    session.commit()
+    return MusicOrderSyncResponse(
+        stores_scanned=len(metas),
+        created=created,
+        updated=updated,
+        unchanged=unchanged,
+        skipped_non_track=skipped_non_track,
+    )

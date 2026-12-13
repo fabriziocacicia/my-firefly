@@ -1,6 +1,6 @@
 from datetime import date
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
@@ -11,7 +11,11 @@ from app.core.database import configure_sqlite_pragmas, get_session
 from app.main import app
 from app.models.account_metadata import AccountMetadata, AccountRole
 from app.models.company import Company
+from app.models.firefly_cache import FireflySyncedSplit
 from app.models.music_order import MusicOrder, MusicOrderTrack
+from app.models.price import PriceRecord
+from app.models.product import Product
+from app.services.firefly_deletions import FireflyDeletions, mirror_firefly_deletions
 
 
 class MusicStoreClassificationAndSchemaTests(unittest.TestCase):
@@ -625,6 +629,310 @@ Total (EUR): \'802.20\
             self.client.patch("/api/v1/music-orders/999999", json={"is_excluded": True}).status_code,
             404,
         )
+
+    @patch("app.services.music_orders.firefly_client.update_transaction")
+    @patch("app.services.music_orders.firefly_client.create_transaction")
+    @patch("app.services.music_orders.firefly_client.resolve_expense_account_names")
+    @patch("app.services.music_orders.firefly_client.get_all_transactions_for_account")
+    def test_historical_sync_imports_idempotently_without_mutating_firefly(
+        self, mock_get_txs, mock_resolve, mock_create, mock_update
+    ):
+        mock_resolve.return_value = {
+            6291814: "Beatport",
+            6291813: "Bandcamp",
+            6291812: "Traxsource",
+            6291815: "Qobuz",
+        }
+        # Pre-seed an existing companion order (4101) that sync must never overwrite
+        with Session(self.engine) as session:
+            comp_order = MusicOrder(
+                firefly_transaction_id=4101,
+                store_account_id=6291814,
+                store_provider="beatport",
+                purchase_date=date(2026, 11, 2),
+                total_cents=200,
+                origin="companion",
+            )
+            session.add(comp_order)
+            session.commit()
+            session.refresh(comp_order)
+            session.add(
+                MusicOrderTrack(
+                    music_order_id=comp_order.id,
+                    position=0,
+                    track_name="Companion Kept Track",
+                    amount_cents=200,
+                )
+            )
+            session.commit()
+
+        async def get_txs_for_account(account_id: int):
+            if account_id == 6291814:  # Beatport
+                return [
+                    {
+                        "id": "3777",
+                        "attributes": {
+                            "group_title": "Acquisto tracce",
+                            "transactions": [
+                                {
+                                    "transaction_journal_id": "6614",
+                                    "type": "withdrawal",
+                                    "date": "2026-11-01T01:03:00+01:00",
+                                    "amount": "1.83",
+                                    "description": "Acquisto Traccia: Gabe - Naquele Pique",
+                                    "source_id": "217",
+                                    "source_name": "Trade Republic",
+                                    "destination_id": "6291814",
+                                    "category_name": "Music",
+                                    "tags": ["DJ", "Track"],
+                                },
+                                {
+                                    "transaction_journal_id": "6613",
+                                    "type": "withdrawal",
+                                    "date": "2026-11-01T01:03:00+01:00",
+                                    "amount": "1.83",
+                                    "description": "Acquisto Traccia: Paul Kalkbrenner - No Goodbye",
+                                    "source_id": "217",
+                                    "source_name": "Trade Republic",
+                                    "destination_id": "6291814",
+                                    "category_name": "",
+                                    "tags": ["DJ", "Track"],
+                                },
+                            ],
+                        },
+                    },
+                    {
+                        "id": "3999",
+                        "attributes": {
+                            "group_title": "WAV Upgrade",
+                            "transactions": [
+                                {
+                                    "transaction_journal_id": "6999",
+                                    "type": "withdrawal",
+                                    "date": "2026-11-01T02:00:00+01:00",
+                                    "amount": "0.75",
+                                    "description": "WAV Upgrade Fee",
+                                    "source_id": "217",
+                                    "source_name": "Trade Republic",
+                                    "destination_id": "6291814",
+                                    "category_name": "Music",
+                                    "tags": ["DJ", "Upgrade"],
+                                }
+                            ],
+                        },
+                    },
+                    {
+                        "id": "4101",
+                        "attributes": {
+                            "group_title": None,
+                            "transactions": [
+                                {
+                                    "transaction_journal_id": "7101",
+                                    "type": "withdrawal",
+                                    "date": "2026-11-02T12:00:00+01:00",
+                                    "amount": "2.00",
+                                    "description": "Acquisto Traccia: Firefly Copy",
+                                    "source_id": "217",
+                                    "source_name": "Trade Republic",
+                                    "destination_id": "6291814",
+                                    "category_name": "Music",
+                                    "tags": ["DJ", "Track"],
+                                }
+                            ],
+                        },
+                    },
+                ]
+            if account_id == 6291813:  # Bandcamp
+                return [
+                    {
+                        "id": "3664",
+                        "attributes": {
+                            "group_title": None,
+                            "transactions": [
+                                {
+                                    "transaction_journal_id": "6400",
+                                    "type": "withdrawal",
+                                    "date": "2026-10-07T00:18:00+02:00",
+                                    "amount": "2.93",
+                                    "description": "Acquisto Album: Get Funky HT #010, by AAT",
+                                    "source_id": "217",
+                                    "source_name": "Trade Republic",
+                                    "destination_id": "6291813",
+                                    "category_name": "Music",
+                                    "tags": ["dj", "track"],
+                                }
+                            ],
+                        },
+                    }
+                ]
+            return []
+
+        mock_get_txs.side_effect = get_txs_for_account
+
+        res = self.client.post("/api/v1/music-orders/sync")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(
+            res.json(),
+            {
+                "stores_scanned": 4,
+                "created": 2,
+                "updated": 0,
+                "unchanged": 1,
+                "skipped_non_track": 1,
+            },
+        )
+        mock_create.assert_not_called()
+        mock_update.assert_not_called()
+
+        orders = {o["firefly_transaction_id"]: o for o in self.client.get("/api/v1/music-orders").json()}
+        self.assertEqual(set(orders.keys()), {3777, 3664, 4101})
+
+        # Beatport #3777 imported with both tracks even though one split lacked category_name
+        bp = orders[3777]
+        self.assertEqual(bp["origin"], "firefly_import")
+        self.assertEqual(bp["total_cents"], 366)
+        self.assertEqual(bp["purchase_time"], "01:03")
+        self.assertEqual([t["track_name"] for t in bp["tracks"]], [
+            "Gabe - Naquele Pique",
+            "Paul Kalkbrenner - No Goodbye",
+        ])
+
+        # Bandcamp #3664 imported with item_kind="album"
+        bc = orders[3664]
+        self.assertEqual(bc["tracks"][0]["item_kind"], "album")
+        self.assertEqual(bc["tracks"][0]["track_name"], "Get Funky HT #010, by AAT")
+
+        # Companion #4101 kept intact
+        self.assertEqual(orders[4101]["tracks"][0]["track_name"], "Companion Kept Track")
+
+        # Toggle is_excluded and notes on #3664, then re-run sync -> idempotent & preserves local edits
+        self.client.patch(
+            f"/api/v1/music-orders/{bc['id']}",
+            json={"is_excluded": True, "notes": "Full EP"},
+        )
+        res2 = self.client.post("/api/v1/music-orders/sync")
+        self.assertEqual(res2.status_code, 200)
+        self.assertEqual(res2.json()["created"], 0)
+        self.assertEqual(res2.json()["updated"], 0)
+        self.assertEqual(res2.json()["unchanged"], 3)
+
+        orders2 = {o["firefly_transaction_id"]: o for o in self.client.get("/api/v1/music-orders").json()}
+        self.assertTrue(orders2[3664]["is_excluded"])
+        self.assertEqual(orders2[3664]["notes"], "Full EP")
+
+    def test_music_store_splits_are_excluded_from_grocery_backlog_and_attention(self):
+        with Session(self.engine) as session:
+            prod = Product(name="Milk", sale_mode="packaged", pack_count=1, unit_size=1.0, default_unit="l", package_size=1.0)
+            session.add(prod)
+            session.commit()
+            session.refresh(prod)
+
+            session.add_all(
+                [
+                    FireflySyncedSplit(
+                        transaction_journal_id=8001,
+                        firefly_transaction_id=801,
+                        tx_type="withdrawal",
+                        tx_date=date(2026, 11, 1),
+                        amount_cents=183,
+                        description="Acquisto Traccia: Beatport Track",
+                        normalized_description="acquisto traccia: beatport track",
+                        firefly_expense_account_id=6291814,
+                        firefly_expense_account_name="Beatport",
+                        firefly_category_name="Music",
+                    ),
+                    FireflySyncedSplit(
+                        transaction_journal_id=8002,
+                        firefly_transaction_id=802,
+                        tx_type="withdrawal",
+                        tx_date=date(2026, 11, 1),
+                        amount_cents=250,
+                        description="Fresh Milk 1L",
+                        normalized_description="fresh milk 1l",
+                        firefly_expense_account_id=50,
+                        firefly_expense_account_name="Conad",
+                        firefly_category_name="Groceries",
+                    ),
+                    PriceRecord(
+                        product_id=prod.id,
+                        firefly_account_id=6291814,
+                        recorded_date=date(2026, 11, 1),
+                        regular_price=1.83,
+                        paid_price=1.83,
+                        source_type="firefly_sync",
+                        firefly_transaction_id=801,
+                        transaction_journal_id=8001,
+                        verification_status="missing",
+                    ),
+                    PriceRecord(
+                        product_id=prod.id,
+                        firefly_account_id=50,
+                        recorded_date=date(2026, 11, 1),
+                        regular_price=2.50,
+                        paid_price=2.50,
+                        source_type="firefly_sync",
+                        firefly_transaction_id=802,
+                        transaction_journal_id=8002,
+                        verification_status="missing",
+                    ),
+                ]
+            )
+            session.commit()
+
+        backlog = self.client.get("/api/v1/firefly-sync/backlog").json()
+        self.assertEqual(backlog["total_unassociated"], 1)
+        self.assertEqual([g["sample_description"] for g in backlog["groups"]], ["Fresh Milk 1L"])
+
+        splits = self.client.get(
+            "/api/v1/firefly-sync/backlog/splits",
+            params={"normalized_description": "acquisto traccia: beatport track", "category_name": "Music"},
+        ).json()
+        self.assertEqual(splits["chains"], [])
+        self.assertEqual(splits["unchained_stores"], [])
+
+        attention = self.client.get("/api/v1/firefly-sync/backlog/attention").json()
+        self.assertEqual(attention["missing_count"], 1)
+        self.assertEqual([item["firefly_account_id"] for item in attention["items"]], [50])
+
+        status = self.client.get("/api/v1/firefly-sync/status").json()
+        self.assertEqual(status["unassociated_count"], 1)
+        self.assertEqual(status["needs_attention_count"], 1)
+
+    def test_mirror_firefly_deletions_removes_deleted_music_orders(self):
+        with Session(self.engine) as session:
+            o1 = MusicOrder(
+                firefly_transaction_id=7777,
+                store_account_id=6291814,
+                store_provider="beatport",
+                purchase_date=date(2026, 11, 1),
+                total_cents=183,
+            )
+            o2 = MusicOrder(
+                firefly_transaction_id=7778,
+                store_account_id=6291814,
+                store_provider="beatport",
+                purchase_date=date(2026, 11, 2),
+                total_cents=183,
+            )
+            session.add_all([o1, o2])
+            session.commit()
+            session.refresh(o1)
+            session.refresh(o2)
+            session.add_all(
+                [
+                    MusicOrderTrack(music_order_id=o1.id, transaction_journal_id=9001, position=0, track_name="Del", amount_cents=183),
+                    MusicOrderTrack(music_order_id=o2.id, transaction_journal_id=9002, position=0, track_name="Keep", amount_cents=183),
+                ]
+            )
+            session.commit()
+
+            mirror_firefly_deletions(session, FireflyDeletions(groups={7777}, journals={9001}))
+            session.commit()
+
+            remaining_orders = session.exec(select(MusicOrder)).all()
+            remaining_tracks = session.exec(select(MusicOrderTrack)).all()
+            self.assertEqual([o.firefly_transaction_id for o in remaining_orders], [7778])
+            self.assertEqual([t.track_name for t in remaining_tracks], ["Keep"])
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ from sqlmodel import Session, col, select
 
 from app.core.config import settings
 from app.models.firefly_cache import FireflySyncedSplit
+from app.models.music_order import MusicOrder
 from app.models.price import PriceRecord
 from app.models.receipt import Receipt, ReceiptAttachment, ReceiptItemJournal, RetiredReceiptPush
 from app.services.firefly_backlog import chunked
@@ -111,6 +112,17 @@ def mirror_firefly_deletions(session: Session, deleted: FireflyDeletions) -> set
     }
     # Without their retired pushes, cached copies would become standalone purchases.
     forget_deleted_journals(session, deleted.journals | retired_journals)
+    for batch in chunked(sorted(user_deleted)):
+        for music_order in session.exec(
+            select(MusicOrder)
+            .where(col(MusicOrder.firefly_transaction_id).in_(batch))
+            .options(selectinload(MusicOrder.tracks))
+        ):
+            for track in list(music_order.tracks):
+                session.delete(track)
+            session.flush()
+            session.expire(music_order, ["tracks"])
+            session.delete(music_order)
     if not receipts:
         return set()
 

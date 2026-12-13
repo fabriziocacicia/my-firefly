@@ -45,6 +45,7 @@ from app.services.firefly_backlog import (
     excluded_journal_ids,
     fetch_prices_by_journal_ids,
     fetch_splits_by_journal_ids,
+    is_music_store_split,
     query_attention_queue,
     query_backlog,
     query_backlog_group_splits,
@@ -102,7 +103,7 @@ class DismissAllSyncJobsResponse(BaseModel):
 def get_sync_status(session: Session = Depends(get_session)):
     state = session.get(FireflySyncState, 1)
     refunds = receipt_refunds(session)
-    purchase = ~is_excluded_purchase_split(refunds)
+    purchase = ~is_excluded_purchase_split(refunds) & ~is_music_store_split()
     counts = session.exec(
         select(
             func.count(FireflySyncedSplit.id),

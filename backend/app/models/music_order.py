@@ -176,3 +176,11 @@ class MusicOrderRead(BaseModel):
     created_at: datetime
     updated_at: datetime
     tracks: List[MusicOrderTrackRead]
+
+
+class MusicOrderSyncResponse(BaseModel):
+    stores_scanned: int
+    created: int
+    updated: int
+    unchanged: int
+    skipped_non_track: int

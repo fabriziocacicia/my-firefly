@@ -8,6 +8,7 @@ from app.models.music_order import (
     MusicOrderCreateRequest,
     MusicOrderParseResponse,
     MusicOrderRead,
+    MusicOrderSyncResponse,
     MusicOrderUpdateRequest,
     MusicStoreInfo,
 )
@@ -68,6 +69,11 @@ async def list_music_orders(
         provider=provider,
         include_excluded=include_excluded,
     )
+
+
+@router.post("/sync", response_model=MusicOrderSyncResponse)
+async def sync_music_orders(session: Session = Depends(get_session)):
+    return await music_orders_service.sync_historical_music_orders(session)
 
 
 @router.patch("/{order_id}", response_model=MusicOrderRead)
