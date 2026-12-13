@@ -1,6 +1,7 @@
+import asyncio
 from datetime import date
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
@@ -16,6 +17,7 @@ from app.models.music_order import MusicOrder, MusicOrderTrack
 from app.models.price import PriceRecord
 from app.models.product import Product
 from app.services.firefly_deletions import FireflyDeletions, mirror_firefly_deletions
+from app.services.refund_accounts import read_sync_journals
 
 
 class MusicStoreClassificationAndSchemaTests(unittest.TestCase):
@@ -624,6 +626,22 @@ Total (EUR): \'802.20\
         self.assertFalse(patch_res.json()["is_excluded"])
         self.assertEqual(patch_res.json()["notes"], "Included again")
 
+        # Omitting notes preserves existing notes
+        patch_omit = self.client.patch(
+            f"/api/v1/music-orders/{o2_id}",
+            json={"is_excluded": True},
+        )
+        self.assertEqual(patch_omit.status_code, 200)
+        self.assertEqual(patch_omit.json()["notes"], "Included again")
+
+        # Sending notes: null clears notes
+        patch_clear = self.client.patch(
+            f"/api/v1/music-orders/{o2_id}",
+            json={"notes": None},
+        )
+        self.assertEqual(patch_clear.status_code, 200)
+        self.assertIsNone(patch_clear.json()["notes"])
+
         # 404 on unknown order
         self.assertEqual(
             self.client.patch("/api/v1/music-orders/999999", json={"is_excluded": True}).status_code,
@@ -933,6 +951,172 @@ Total (EUR): \'802.20\
             remaining_tracks = session.exec(select(MusicOrderTrack)).all()
             self.assertEqual([o.firefly_transaction_id for o in remaining_orders], [7778])
             self.assertEqual([t.track_name for t in remaining_tracks], ["Keep"])
+
+    def test_full_sync_read_detects_deleted_uncached_music_order(self):
+        with Session(self.engine) as session:
+            order = MusicOrder(
+                firefly_transaction_id=9123,
+                store_account_id=6291814,
+                store_provider="beatport",
+                purchase_date=date(2026, 11, 5),
+                total_cents=183,
+            )
+            session.add(order)
+            session.commit()
+
+            mock_client = MagicMock()
+            mock_client.get_all_transactions = AsyncMock(return_value=[])
+            mock_client.get_all_complete_transactions_for_account = AsyncMock(return_value=[])
+            mock_client.get_transaction_by_id = AsyncMock(return_value=None)
+
+            _, deleted = asyncio.run(
+                read_sync_journals(
+                    mock_client,
+                    session,
+                    full=True,
+                    start=None,
+                    cursor=None,
+                    mappings=[],
+                )
+            )
+            self.assertIn(9123, deleted.groups)
+            mirror_firefly_deletions(session, deleted)
+            session.commit()
+            self.assertEqual(session.exec(select(MusicOrder)).all(), [])
+
+    def test_parse_endpoint_enforces_extension_and_size_limits(self):
+        bad_ext = self.client.post(
+            "/api/v1/music-orders/parse",
+            data={"store_account_id": "6291814"},
+            files={"file": ("receipt.pdf", b"%PDF-1.4", "application/pdf")},
+        )
+        self.assertEqual(bad_ext.status_code, 400)
+
+        oversized_file = self.client.post(
+            "/api/v1/music-orders/parse",
+            data={"store_account_id": "6291814"},
+            files={"file": ("huge.txt", b"x" * (2 * 1024 * 1024 + 5), "text/plain")},
+        )
+        self.assertEqual(oversized_file.status_code, 413)
+
+        oversized_text = self.client.post(
+            "/api/v1/music-orders/parse",
+            data={"store_account_id": "6291814", "raw_text": "a" * 500_005},
+        )
+        self.assertEqual(oversized_text.status_code, 413)
+
+    @patch("app.services.music_orders.firefly_client.create_transaction")
+    def test_create_multi_track_with_empty_group_title_omits_title_in_both_firefly_and_db(
+        self, mock_create
+    ):
+        mock_create.return_value = {
+            "data": {
+                "id": "5501",
+                "attributes": {
+                    "transactions": [
+                        {"transaction_journal_id": "550101", "source_name": "Revolut"},
+                        {"transaction_journal_id": "550102", "source_name": "Revolut"},
+                    ]
+                },
+            }
+        }
+        res = self.client.post(
+            "/api/v1/music-orders",
+            json={
+                "store_account_id": 6291814,
+                "source_account_id": 217,
+                "purchase_date": "2026-11-01",
+                "group_title": "",
+                "tracks": [
+                    {"track_name": "Artist 1 - Track 1", "amount_cents": 150},
+                    {"track_name": "Artist 2 - Track 2", "amount_cents": 150},
+                ],
+            },
+        )
+        self.assertEqual(res.status_code, 201)
+        self.assertIsNone(res.json()["group_title"])
+        posted_payload = mock_create.call_args.args[0]
+        self.assertNotIn("group_title", posted_payload)
+
+    @patch("app.services.music_orders.firefly_client.resolve_expense_account_names")
+    @patch("app.services.music_orders.firefly_client.get_all_transactions_for_account")
+    def test_historical_sync_updates_changed_order_and_skips_malformed_amount(
+        self, mock_get_txs, mock_resolve
+    ):
+        with Session(self.engine) as session:
+            existing = MusicOrder(
+                firefly_transaction_id=6101,
+                store_account_id=6291814,
+                store_provider="beatport",
+                purchase_date=date(2026, 11, 1),
+                total_cents=183,
+                origin="firefly_import",
+            )
+            session.add(existing)
+            session.commit()
+            session.refresh(existing)
+            session.add(
+                MusicOrderTrack(
+                    music_order_id=existing.id,
+                    transaction_journal_id=610101,
+                    position=0,
+                    track_name="Old Name",
+                    item_kind="track",
+                    amount_cents=183,
+                )
+            )
+            session.commit()
+
+        mock_resolve.return_value = {6291814: "Beatport"}
+        beatport_txs = [
+            {
+                "id": "6101",
+                "attributes": {
+                    "group_title": None,
+                    "transactions": [
+                        {
+                            "transaction_journal_id": "610101",
+                            "type": "withdrawal",
+                            "date": "2026-11-01T10:00:00+01:00",
+                            "description": "Acquisto Traccia: Updated Name",
+                            "amount": "2.00",
+                            "source_id": "217",
+                            "source_name": "Revolut",
+                            "destination_id": "6291814",
+                            "tags": ["DJ", "Track"],
+                        }
+                    ],
+                },
+            },
+            {
+                "id": "6102",
+                "attributes": {
+                    "group_title": None,
+                    "transactions": [
+                        {
+                            "transaction_journal_id": "610201",
+                            "type": "withdrawal",
+                            "date": "2026-11-02T10:00:00+01:00",
+                            "description": "Acquisto Traccia: Bad Amount",
+                            "amount": "not-a-number",
+                            "source_id": "217",
+                            "source_name": "Revolut",
+                            "destination_id": "6291814",
+                            "tags": ["DJ", "Track"],
+                        }
+                    ],
+                },
+            },
+        ]
+        mock_get_txs.side_effect = lambda account_id: beatport_txs if account_id == 6291814 else []
+
+        res = self.client.post("/api/v1/music-orders/sync")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["updated"], 1)
+        orders = self.client.get("/api/v1/music-orders").json()
+        self.assertEqual(len(orders), 1)
+        self.assertEqual(orders[0]["total_cents"], 200)
+        self.assertEqual(orders[0]["tracks"][0]["track_name"], "Updated Name")
 
 
 if __name__ == "__main__":

@@ -150,8 +150,8 @@ describe('MusicOrdersPage unified manual form', () => {
     expect(posts[0].body.tracks).toEqual([
       {
         track_name: 'Artist - Song',
-        artist: null,
-        title: null,
+        artist: 'Artist',
+        title: 'Song',
         audio_format: null,
         item_kind: 'track',
         amount_cents: 244,
@@ -177,5 +177,42 @@ describe('MusicOrdersPage unified manual form', () => {
     await waitFor(() => expect(posts).toHaveLength(2));
     expect(posts[1].body.group_title).toBe('Acquisto tracce');
     expect(posts[1].body.tracks.map((t: any) => t.amount_cents)).toEqual([151, 150]);
+  });
+
+  it('rejects proportional split when a track has a blank price and prefers non-voucher default asset', async () => {
+    const voucherFirstAssets: FireflyAssetAccount[] = [
+      {
+        id: 99,
+        name: 'Ticket Restaurant',
+        current_balance: '100.00',
+        active: true,
+        asset_type: 'meal_voucher',
+        is_exact_multiple: true,
+        balance_discrepancy: 0,
+      },
+      ...ASSETS,
+    ];
+    spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const path = String(url);
+      if (path === '/api/v1/music-orders/stores') return Response.json(STORES);
+      if (path === '/api/v1/firefly/asset-accounts') return Response.json(voucherFirstAssets);
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    render(<MusicOrdersPage />);
+    const sourceSelect = (await screen.findByLabelText(/source asset account/i)) as HTMLSelectElement;
+    expect(sourceSelect.value).toBe('217');
+
+    fireEvent.click(screen.getByRole('button', { name: /add track/i }));
+    const priceInputs = screen.getAllByLabelText(/price \(€\)/i) as HTMLInputElement[];
+    fireEvent.change(priceInputs[0], { target: { value: '1.50' } });
+
+    fireEvent.change(screen.getByLabelText(/distribute total/i), { target: { value: '5.00' } });
+    fireEvent.click(screen.getByRole('button', { name: /split proportionally/i }));
+
+    expect(
+      await screen.findByText(/enter a positive price on every track before splitting proportionally/i)
+    ).toBeTruthy();
+    expect(priceInputs[1].value).toBe('');
   });
 });

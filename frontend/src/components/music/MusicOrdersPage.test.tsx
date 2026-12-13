@@ -224,6 +224,8 @@ describe('MusicOrdersPage bulk import and history tab', () => {
     fireEvent.click(screen.getByRole('button', { name: /create transaction in firefly/i }));
     await waitFor(() => expect(createBodies).toHaveLength(1));
     expect(createBodies[0].tracks[0].track_name).toBe('Artist 1 - Track 1 (Edited)');
+    expect(createBodies[0].tracks[0].artist).toBe('Artist 1');
+    expect(createBodies[0].tracks[0].title).toBe('Track 1 (Edited)');
 
     // Switch to Traxsource and test .rtf file upload pre-fill
     fireEvent.change(storeSelect, { target: { value: '6291812' } });
@@ -303,6 +305,109 @@ describe('MusicOrdersPage bulk import and history tab', () => {
       target: { value: '6291815' },
     });
     await waitFor(() => expect(screen.queryByText(/#3777/)).toBeNull());
+    expect(screen.getByText(/#4101/)).toBeTruthy();
+  });
+
+  it('ignores stale bulk parse result if user switches store while request is pending', async () => {
+    let resolvePendingParse!: (value: Response) => void;
+    spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      const path = String(url);
+      const method = init?.method ?? 'GET';
+      if (path === '/api/v1/music-orders/stores') return Response.json(ALL_STORES);
+      if (path === '/api/v1/firefly/asset-accounts') return Response.json(ASSETS);
+      if (path === '/api/v1/music-orders/parse' && method === 'POST') {
+        return new Promise<Response>((resolve) => {
+          resolvePendingParse = resolve;
+        });
+      }
+      throw new Error(`Unexpected ${method} ${path}`);
+    });
+
+    render(<MusicOrdersPage />);
+    expect(await screen.findByText(/bulk import from receipt/i)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText(/paste confirmation email text/i), {
+      target: { value: 'Receipt Beatport ...' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /parse & fill form/i }));
+
+    // Switch store to Qobuz before parse finishes
+    const storeSelect = screen.getByLabelText(/music store/i) as HTMLSelectElement;
+    fireEvent.change(storeSelect, { target: { value: '6291815' } });
+
+    resolvePendingParse(
+      Response.json({
+        store_account_id: 6291814,
+        provider: 'beatport',
+        purchase_date: '2026-11-01',
+        purchase_time: '01:03',
+        external_order_id: '62683259',
+        group_title: 'Acquisto tracce',
+        total_cents: 366,
+        tracks: [
+          {
+            position: 0,
+            track_name: 'Stale Beatport Track',
+            artist: 'Stale',
+            title: 'Beatport Track',
+            audio_format: 'FLAC',
+            item_kind: 'track',
+            amount_cents: 366,
+          },
+        ],
+        warnings: [],
+        duplicate_warning: null,
+      })
+    );
+
+    await waitFor(() => {
+      const trackInputs = screen.getAllByPlaceholderText(/artist - track title/i) as HTMLInputElement[];
+      expect(trackInputs[0].value).toBe('');
+    });
+  });
+
+  it('discards stale out-of-order responses when changing history filters rapidly', async () => {
+    let resolveFirst!: (value: Response) => void;
+    let resolveSecond!: (value: Response) => void;
+    let listCallCount = 0;
+
+    spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const path = String(url);
+      if (path === '/api/v1/music-orders/stores') return Response.json(ALL_STORES);
+      if (path === '/api/v1/firefly/asset-accounts') return Response.json(ASSETS);
+      if (path.startsWith('/api/v1/music-orders')) {
+        listCallCount += 1;
+        if (listCallCount === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        if (listCallCount === 2) {
+          return new Promise<Response>((resolve) => {
+            resolveSecond = resolve;
+          });
+        }
+      }
+      throw new Error(`Unexpected GET ${path}`);
+    });
+
+    render(<MusicOrdersPage />);
+    fireEvent.click(await screen.findByRole('button', { name: /orders history/i }));
+
+    await waitFor(() => expect(listCallCount).toBe(1));
+    fireEvent.change(screen.getByLabelText(/filter by store/i), {
+      target: { value: '6291815' },
+    });
+    await waitFor(() => expect(listCallCount).toBe(2));
+
+    // Resolve newer filter request first (Qobuz only: #4101)
+    resolveSecond(Response.json([SAMPLE_ORDERS[1]]));
+    expect(await screen.findByText(/#4101/)).toBeTruthy();
+
+    // Resolve older unfiltered request afterwards (contains #3777) -> must be ignored
+    resolveFirst(Response.json(SAMPLE_ORDERS));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText(/#3777/)).toBeNull();
     expect(screen.getByText(/#4101/)).toBeTruthy();
   });
 });

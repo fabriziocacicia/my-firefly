@@ -1,10 +1,13 @@
 from datetime import date, datetime, time as dt_time, timezone
+import logging
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
+from fastapi.concurrency import run_in_threadpool
+import httpx
 from sqlalchemy.orm import selectinload
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from app.models.account_metadata import AccountMetadata, AccountRole
 from app.models.music_order import (
@@ -20,6 +23,7 @@ from app.models.music_order import (
     MusicStoreInfo,
 )
 from app.services.firefly import firefly_client
+from app.services.firefly_backlog import chunked
 from app.services.firefly_transaction_utils import (
     parse_amount_cents,
     parse_id,
@@ -27,6 +31,9 @@ from app.services.firefly_transaction_utils import (
     parse_transaction_time,
 )
 from app.services.music_parsers import MusicReceiptParseError, parse_music_receipt
+from app.services.refund_accounts import firefly_account_sync_lock
+
+logger = logging.getLogger(__name__)
 
 ROME_TZ = ZoneInfo("Europe/Rome")
 BULK_IMPORT_PROVIDERS = frozenset({"beatport", "traxsource"})
@@ -151,7 +158,7 @@ def find_duplicate_warning(
     return None
 
 
-def parse_store_receipt(
+async def parse_store_receipt(
     session: Session,
     *,
     store_account_id: int,
@@ -168,7 +175,8 @@ def parse_store_receipt(
         )
 
     try:
-        parsed = parse_music_receipt(
+        parsed = await run_in_threadpool(
+            parse_music_receipt,
             provider,
             raw_text=raw_text,
             file_bytes=file_bytes,
@@ -297,7 +305,6 @@ async def create_music_order(
 ) -> MusicOrderRead:
     meta = _require_music_store_meta(session, payload.store_account_id)
     provider = meta.music_store_provider or ""
-    resolved_title = _resolve_group_title(payload.group_title, len(payload.tracks))
     total_cents = sum(t.amount_cents for t in payload.tracks)
 
     firefly_payload = build_firefly_music_payload(
@@ -305,14 +312,15 @@ async def create_music_order(
         source_account_id=payload.source_account_id,
         purchase_date=payload.purchase_date,
         purchase_time=payload.purchase_time,
-        group_title=resolved_title,
+        group_title=payload.group_title,
         notes=payload.notes,
         tracks=payload.tracks,
     )
+    resolved_title = firefly_payload.get("group_title")
 
     try:
         response = await firefly_client.create_transaction(firefly_payload)
-    except Exception as exc:
+    except (httpx.HTTPError, RuntimeError) as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Failed to post music order to Firefly III: {exc}",
@@ -422,9 +430,12 @@ async def update_music_order(
 
     if payload.is_excluded is not None:
         order.is_excluded = payload.is_excluded
-    if payload.notes is not None:
-        clean_notes = payload.notes.strip()
-        order.notes = clean_notes or None
+    if "notes" in payload.model_fields_set:
+        if payload.notes is None:
+            order.notes = None
+        else:
+            clean_notes = payload.notes.strip()
+            order.notes = clean_notes or None
     order.updated_at = datetime.now(timezone.utc)
     session.add(order)
     session.commit()
@@ -451,6 +462,11 @@ def _split_has_dj_track_tags(split: dict[str, Any]) -> bool:
 
 async def sync_historical_music_orders(session: Session) -> MusicOrderSyncResponse:
     """Import existing DJ+Track orders from configured music_store accounts without touching Firefly."""
+    async with firefly_account_sync_lock:
+        return await _sync_historical_music_orders_locked(session)
+
+
+async def _sync_historical_music_orders_locked(session: Session) -> MusicOrderSyncResponse:
     metas = session.exec(
         select(AccountMetadata).where(
             AccountMetadata.role == AccountRole.MUSIC_STORE,
@@ -478,7 +494,7 @@ async def sync_historical_music_orders(session: Session) -> MusicOrderSyncRespon
             raw_groups = await firefly_client.get_all_transactions_for_account(
                 store_account_id
             )
-        except Exception as exc:
+        except (httpx.HTTPError, RuntimeError) as exc:
             raise HTTPException(
                 status_code=502,
                 detail=f"Failed to fetch Firefly history for store #{store_account_id}: {exc}",
@@ -504,6 +520,15 @@ async def sync_historical_music_orders(session: Session) -> MusicOrderSyncRespon
                     journal_map[jid] = split
             grouped[tx_id] = (prev_title, journal_map)
 
+        existing_by_tx_id: dict[int, MusicOrder] = {}
+        for batch in chunked(sorted(grouped.keys())):
+            for existing_order in session.exec(
+                select(MusicOrder)
+                .where(col(MusicOrder.firefly_transaction_id).in_(batch))
+                .options(selectinload(MusicOrder.tracks))
+            ):
+                existing_by_tx_id[existing_order.firefly_transaction_id] = existing_order
+
         for tx_id, (group_title, journal_map) in grouped.items():
             withdrawal_splits = [
                 sp
@@ -522,6 +547,7 @@ async def sync_historical_music_orders(session: Session) -> MusicOrderSyncRespon
             try:
                 purchase_date = parse_transaction_date(first_split.get("date"))
             except RuntimeError:
+                logger.warning("Skipping Firefly music order #%s: invalid date %r", tx_id, first_split.get("date"))
                 continue
             raw_time = parse_transaction_time(first_split.get("date"))
             purchase_time = raw_time[:5] if raw_time else None
@@ -534,20 +560,20 @@ async def sync_historical_music_orders(session: Session) -> MusicOrderSyncRespon
             )
 
             track_rows: list[tuple[Optional[int], int, str, str, int]] = []
-            for idx, sp in enumerate(withdrawal_splits):
-                jid = parse_id(sp.get("transaction_journal_id"))
-                track_name, item_kind = _extract_track_name_and_kind(
-                    str(sp.get("description") or "")
-                )
-                amount_cents = parse_amount_cents(sp.get("amount"))
-                track_rows.append((jid, idx, track_name, item_kind, amount_cents))
+            try:
+                for idx, sp in enumerate(withdrawal_splits):
+                    jid = parse_id(sp.get("transaction_journal_id"))
+                    track_name, item_kind = _extract_track_name_and_kind(
+                        str(sp.get("description") or "")
+                    )
+                    amount_cents = parse_amount_cents(sp.get("amount"))
+                    track_rows.append((jid, idx, track_name, item_kind, amount_cents))
+            except RuntimeError as exc:
+                logger.warning("Skipping Firefly music order #%s: %s", tx_id, exc)
+                continue
 
             total_cents = sum(row[4] for row in track_rows)
-            existing = session.exec(
-                select(MusicOrder)
-                .where(MusicOrder.firefly_transaction_id == tx_id)
-                .options(selectinload(MusicOrder.tracks))
-            ).first()
+            existing = existing_by_tx_id.get(tx_id)
 
             if existing:
                 if existing.origin != "firefly_import":

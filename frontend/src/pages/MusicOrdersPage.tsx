@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -49,6 +49,12 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
   const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
   const [parseWarnings, setParseWarnings] = useState<string[]>([]);
   const [historyRefreshToken, setHistoryRefreshToken] = useState(0);
+  const [formResetToken, setFormResetToken] = useState(0);
+  const selectedStoreIdRef = useRef<number | ''>(selectedStoreId);
+
+  useEffect(() => {
+    selectedStoreIdRef.current = selectedStoreId;
+  }, [selectedStoreId]);
 
   useEffect(() => {
     let active = true;
@@ -61,15 +67,20 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
         setStores(storeRows);
         setAssetAccounts(assets);
         if (storeRows.length > 0) {
-          setSelectedStoreId((prev) =>
-            prev && storeRows.some((s) => s.id === prev) ? prev : storeRows[0].id
-          );
+          setSelectedStoreId((prev) => {
+            const next =
+              prev && storeRows.some((s) => s.id === prev) ? prev : storeRows[0].id;
+            selectedStoreIdRef.current = next;
+            return next;
+          });
         }
         if (assets.length > 0) {
+          const preferredAsset =
+            assets.find((a) => a.asset_type !== 'meal_voucher') ?? assets[0];
           setDraft((prev) =>
             prev.source_account_id
               ? prev
-              : { ...prev, source_account_id: assets[0].id }
+              : { ...prev, source_account_id: preferredAsset.id }
           );
         }
       })
@@ -92,6 +103,9 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
   );
 
   const handleReceiptParsed = (parsed: MusicOrderParseResponse) => {
+    if (parsed.store_account_id !== selectedStoreIdRef.current) {
+      return;
+    }
     setDraft((prev) => applyParsedReceiptToDraft(prev, parsed));
     setDuplicateWarning(parsed.duplicate_warning ?? null);
     setParseWarnings(parsed.warnings ?? []);
@@ -101,7 +115,7 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedStore) return;
+    if (submitting || !selectedStore) return;
     setSubmitError(null);
     setCreatedOrder(null);
 
@@ -149,6 +163,7 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
       setDuplicateWarning(null);
       setParseWarnings([]);
       setHistoryRefreshToken((n) => n + 1);
+      setFormResetToken((n) => n + 1);
       setDraft(createInitialDraft(draft.source_account_id));
     } catch (err: any) {
       setSubmitError(err?.message || 'Failed to create music order in Firefly III.');
@@ -251,7 +266,9 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
                   id="music-store-select"
                   value={selectedStoreId}
                   onChange={(e) => {
-                    setSelectedStoreId(Number(e.target.value));
+                    const nextStoreId = Number(e.target.value);
+                    selectedStoreIdRef.current = nextStoreId;
+                    setSelectedStoreId(nextStoreId);
                     setSubmitError(null);
                     setCreatedOrder(null);
                     setDuplicateWarning(null);
@@ -326,6 +343,7 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
             onSubmit={handleSubmitOrder}
             submitting={submitting}
             error={submitError}
+            resetToken={formResetToken}
           />
         </div>
       ) : (

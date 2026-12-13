@@ -41,7 +41,28 @@ export function createEmptyTrack(): DraftMusicTrack {
 }
 
 export function todayIsoDate(): string {
-  return new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function parseArtistTitleFromTrackName(trackName: string): {
+  artist: string | null;
+  title: string | null;
+} {
+  const clean = trackName.trim();
+  const sepIdx = clean.indexOf(' - ');
+  if (sepIdx <= 0) {
+    return { artist: null, title: null };
+  }
+  const artist = clean.slice(0, sepIdx).trim();
+  const title = clean.slice(sepIdx + 3).trim();
+  if (!artist || !title) {
+    return { artist: null, title: null };
+  }
+  return { artist, title };
 }
 
 export function createInitialDraft(sourceAccountId: number | '' = ''): MusicOrderDraft {

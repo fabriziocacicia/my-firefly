@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -36,20 +36,46 @@ export const MusicOrdersHistoryTab: React.FC<MusicOrdersHistoryTabProps> = ({
   const [syncing, setSyncing] = useState(false);
   const [syncResult, setSyncResult] = useState<MusicOrderSyncResponse | null>(null);
   const [updatingId, setUpdatingId] = useState<number | null>(null);
+  const requestIdRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   const loadOrders = useCallback(async () => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const requestId = ++requestIdRef.current;
+
     setLoading(true);
     setError(null);
     try {
       const data = await api.musicOrders.list({
         store_account_id: storeFilter === 'all' ? undefined : Number(storeFilter),
         include_excluded: includeExcluded,
+        signal: controller.signal,
       });
+      if (controller.signal.aborted || requestId !== requestIdRef.current) {
+        return;
+      }
       setOrders(data);
     } catch (err: any) {
+      if (
+        controller.signal.aborted ||
+        err?.name === 'AbortError' ||
+        requestId !== requestIdRef.current
+      ) {
+        return;
+      }
       setError(err?.message || 'Failed to load music orders.');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted && requestId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   }, [storeFilter, includeExcluded]);
 

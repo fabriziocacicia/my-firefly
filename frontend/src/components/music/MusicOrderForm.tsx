@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Calculator, Plus, Send, Trash2 } from 'lucide-react';
 import type { FireflyAssetAccount, MusicStoreInfo, MusicTrackKind } from '../../types';
 import {
@@ -7,6 +7,7 @@ import {
   formatEurCents,
   formatPriceInput,
   MusicOrderDraft,
+  parseArtistTitleFromTrackName,
   parseEurToCents,
   syncAutoGroupTitle,
 } from './musicOrderUtils';
@@ -19,6 +20,7 @@ interface MusicOrderFormProps {
   onSubmit: (e: React.FormEvent) => void;
   submitting: boolean;
   error: string | null;
+  resetToken?: number;
 }
 
 export const MusicOrderForm: React.FC<MusicOrderFormProps> = ({
@@ -29,9 +31,16 @@ export const MusicOrderForm: React.FC<MusicOrderFormProps> = ({
   onSubmit,
   submitting,
   error,
+  resetToken,
 }) => {
   const [distributeTotalInput, setDistributeTotalInput] = useState('');
   const [distributionError, setDistributionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (resetToken === undefined) return;
+    setDistributeTotalInput('');
+    setDistributionError(null);
+  }, [resetToken]);
 
   const totalCents = useMemo(() => {
     return draft.tracks.reduce((sum, track) => {
@@ -83,13 +92,19 @@ export const MusicOrderForm: React.FC<MusicOrderFormProps> = ({
       return;
     }
 
-    const weights =
-      mode === 'equal'
-        ? draft.tracks.map(() => 1)
-        : draft.tracks.map((t) => {
-            const c = parseEurToCents(t.price_input);
-            return c !== null && c > 0 ? c : 0;
-          });
+    let weights: number[];
+    if (mode === 'equal') {
+      weights = draft.tracks.map(() => 1);
+    } else {
+      const rawWeights = draft.tracks.map((t) => parseEurToCents(t.price_input));
+      if (rawWeights.some((c) => c === null || c <= 0)) {
+        setDistributionError(
+          'Enter a positive price on every track before splitting proportionally, or use Split Equally.'
+        );
+        return;
+      }
+      weights = rawWeights as number[];
+    }
 
     const allocated = allocateCents(targetCents, weights);
     const nextTracks = draft.tracks.map((t, idx) => ({
@@ -335,9 +350,11 @@ export const MusicOrderForm: React.FC<MusicOrderFormProps> = ({
                   required
                   value={track.track_name}
                   placeholder="Artist - Track Title"
-                  onChange={(e) =>
-                    handleTrackChange(idx, { track_name: e.target.value })
-                  }
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    const { artist, title } = parseArtistTitleFromTrackName(value);
+                    handleTrackChange(idx, { track_name: value, artist, title });
+                  }}
                   className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
                 />
               </div>

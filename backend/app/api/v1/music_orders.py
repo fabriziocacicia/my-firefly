@@ -1,6 +1,6 @@
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlmodel import Session
 
 from app.core.database import get_session
@@ -16,6 +16,10 @@ from app.services import music_orders as music_orders_service
 
 router = APIRouter(prefix="/music-orders", tags=["Music Orders"])
 
+MAX_RECEIPT_UPLOAD_BYTES = 2 * 1024 * 1024  # 2 MB
+MAX_RECEIPT_TEXT_CHARS = 500_000
+ALLOWED_RECEIPT_EXTENSIONS = frozenset({".rtf", ".txt", ".eml"})
+
 
 @router.get("/stores", response_model=List[MusicStoreInfo])
 async def get_music_stores(session: Session = Depends(get_session)):
@@ -29,15 +33,34 @@ async def parse_music_order_receipt(
     file: Optional[UploadFile] = File(default=None),
     session: Session = Depends(get_session),
 ):
+    if raw_text is not None and len(raw_text) > MAX_RECEIPT_TEXT_CHARS:
+        raise HTTPException(
+            status_code=413,
+            detail="Receipt text exceeds maximum allowed length.",
+        )
+
     file_bytes: Optional[bytes] = None
     filename: Optional[str] = None
     if file is not None:
-        read_bytes = await file.read()
+        filename = file.filename
+        if filename and "." in filename:
+            ext = f".{filename.rsplit('.', 1)[-1].lower()}"
+            if ext not in ALLOWED_RECEIPT_EXTENSIONS:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Unsupported receipt file type. Upload a .rtf, .txt, or .eml file.",
+                )
+
+        read_bytes = await file.read(MAX_RECEIPT_UPLOAD_BYTES + 1)
+        if len(read_bytes) > MAX_RECEIPT_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Receipt file exceeds the 2 MB size limit.",
+            )
         if read_bytes:
             file_bytes = read_bytes
-            filename = file.filename
 
-    return music_orders_service.parse_store_receipt(
+    return await music_orders_service.parse_store_receipt(
         session,
         store_account_id=store_account_id,
         raw_text=raw_text if raw_text and raw_text.strip() else None,

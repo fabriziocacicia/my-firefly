@@ -1,11 +1,11 @@
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import email
 from email import policy
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 import re
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 ROME_TZ = ZoneInfo("Europe/Rome")
@@ -38,8 +38,8 @@ _RTF_SKIP_DESTINATIONS = frozenset(
 _AUDIO_FORMATS = frozenset({"FLAC", "WAV", "AIFF", "MP3", "ALAC", "AAC"})
 
 _TZ_ALIASES = {
-    "CET": ROME_TZ,
-    "CEST": ROME_TZ,
+    "CET": timezone(timedelta(hours=1)),
+    "CEST": timezone(timedelta(hours=2)),
     "UTC": timezone.utc,
     "GMT": timezone.utc,
 }
@@ -103,7 +103,7 @@ def allocate_cents_proportionally(
 
 class _HTMLTextExtractor(HTMLParser):
     _BLOCK_TAGS = frozenset(
-        {"p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6"}
+        {"p", "div", "br", "tr", "td", "th", "li", "h1", "h2", "h3", "h4", "h5", "h6"}
     )
 
     def __init__(self) -> None:
@@ -142,6 +142,7 @@ def rtf_to_text(raw: str) -> str:
     skip = False
     skip_chars = 0
     expect_dest = False
+    pending_high_surrogate: Optional[int] = None
     i = 0
     n = len(raw)
 
@@ -150,10 +151,15 @@ def rtf_to_text(raw: str) -> str:
             out.append(hex_buf.decode("cp1252", errors="replace"))
             hex_buf.clear()
 
+    def clear_surrogate() -> None:
+        nonlocal pending_high_surrogate
+        pending_high_surrogate = None
+
     while i < n:
         ch = raw[i]
 
         if ch == "{":
+            clear_surrogate()
             flush_hex()
             stack.append((uc, skip))
             expect_dest = True
@@ -161,6 +167,7 @@ def rtf_to_text(raw: str) -> str:
             continue
 
         if ch == "}":
+            clear_surrogate()
             flush_hex()
             if stack:
                 uc, skip = stack.pop()
@@ -177,6 +184,7 @@ def rtf_to_text(raw: str) -> str:
 
             if nxt in ("\\", "{", "}"):
                 expect_dest = False
+                clear_surrogate()
                 if skip_chars > 0:
                     skip_chars -= 1
                 elif not skip:
@@ -186,6 +194,7 @@ def rtf_to_text(raw: str) -> str:
                 continue
 
             if nxt == "*":
+                clear_surrogate()
                 flush_hex()
                 if expect_dest:
                     skip = True
@@ -195,6 +204,7 @@ def rtf_to_text(raw: str) -> str:
 
             if nxt == "'":
                 expect_dest = False
+                clear_surrogate()
                 hex_digits = raw[i + 1 : i + 3]
                 if len(hex_digits) == 2:
                     try:
@@ -211,6 +221,7 @@ def rtf_to_text(raw: str) -> str:
                 continue
 
             if nxt in ("\r", "\n"):
+                clear_surrogate()
                 flush_hex()
                 expect_dest = False
                 if not skip:
@@ -222,6 +233,7 @@ def rtf_to_text(raw: str) -> str:
                 continue
 
             if nxt == "~":
+                clear_surrogate()
                 flush_hex()
                 expect_dest = False
                 if skip_chars > 0:
@@ -232,6 +244,7 @@ def rtf_to_text(raw: str) -> str:
                 continue
 
             if nxt == "_":
+                clear_surrogate()
                 flush_hex()
                 expect_dest = False
                 if skip_chars > 0:
@@ -260,6 +273,7 @@ def rtf_to_text(raw: str) -> str:
             expect_dest = False
 
             if was_expecting_dest and word in _RTF_SKIP_DESTINATIONS:
+                clear_surrogate()
                 skip = True
                 i = k
                 continue
@@ -273,11 +287,30 @@ def rtf_to_text(raw: str) -> str:
                 flush_hex()
                 code = param if param >= 0 else param + 65536
                 if not skip:
-                    out.append("\n" if code in (8232, 8233) else chr(code))
+                    if 0xD800 <= code <= 0xDBFF:
+                        pending_high_surrogate = code
+                    elif 0xDC00 <= code <= 0xDFFF:
+                        if pending_high_surrogate is not None:
+                            combined = (
+                                0x10000
+                                + ((pending_high_surrogate - 0xD800) << 10)
+                                + (code - 0xDC00)
+                            )
+                            out.append(chr(combined))
+                            pending_high_surrogate = None
+                    else:
+                        clear_surrogate()
+                        if code in (8232, 8233):
+                            out.append("\n")
+                        elif 0 <= code <= 0x10FFFF:
+                            out.append(chr(code))
+                else:
+                    clear_surrogate()
                 skip_chars = uc
                 i = k
                 continue
 
+            clear_surrogate()
             if word in ("par", "line", "cell", "row"):
                 flush_hex()
                 if not skip:
@@ -300,9 +333,11 @@ def rtf_to_text(raw: str) -> str:
             i += 1
             continue
 
+        clear_surrogate()
         if not skip:
             flush_hex()
-            out.append(ch)
+            if not (0xD800 <= ord(ch) <= 0xDFFF):
+                out.append(ch)
         i += 1
 
     flush_hex()
@@ -323,6 +358,21 @@ def _decode_bytes(data: bytes) -> str:
         return data.decode("cp1252", errors="replace")
 
 
+def _safe_part_text(part) -> Optional[str]:
+    content: Any = None
+    try:
+        content = part.get_content()
+    except (LookupError, KeyError, ValueError, TypeError):
+        raw_payload = part.get_payload(decode=True)
+        if isinstance(raw_payload, bytes):
+            return _decode_bytes(raw_payload)
+        return str(raw_payload) if raw_payload is not None else None
+
+    if isinstance(content, bytes):
+        return _decode_bytes(content)
+    return str(content) if content is not None else None
+
+
 def _extract_eml_text(data: bytes) -> str:
     msg = email.message_from_bytes(data, policy=policy.default)
     parts: list[str] = []
@@ -338,22 +388,22 @@ def _extract_eml_text(data: bytes) -> str:
                 continue
             ctype = part.get_content_type()
             if ctype == "text/plain" and plain_body is None:
-                plain_body = part.get_content()
+                plain_body = _safe_part_text(part)
             elif ctype == "text/html" and html_body is None:
-                html_body = part.get_content()
+                html_body = _safe_part_text(part)
     else:
         ctype = msg.get_content_type()
-        content = msg.get_content()
+        content = _safe_part_text(msg)
         if ctype == "text/html":
             html_body = content
         else:
             plain_body = content
 
     if plain_body is not None:
-        parts.append(str(plain_body))
+        parts.append(plain_body)
     elif html_body is not None:
         extractor = _HTMLTextExtractor()
-        extractor.feed(str(html_body))
+        extractor.feed(html_body)
         parts.append(extractor.get_text())
 
     return _normalize_text("\n".join(parts))
@@ -400,13 +450,16 @@ def _parse_email_date_header(text: str) -> Optional[tuple[date, str]]:
         raw_val,
     )
     if macos_match:
-        dt = datetime.strptime(
-            f"{macos_match.group(1)} {macos_match.group(2)}", "%d %B %Y %H:%M:%S"
-        )
-        tz_token = (macos_match.group(3) or "").upper()
-        tz = _TZ_ALIASES.get(tz_token, ROME_TZ)
-        local_dt = dt.replace(tzinfo=tz).astimezone(ROME_TZ)
-        return local_dt.date(), local_dt.strftime("%H:%M")
+        try:
+            dt = datetime.strptime(
+                f"{macos_match.group(1)} {macos_match.group(2)}", "%d %B %Y %H:%M:%S"
+            )
+            tz_token = (macos_match.group(3) or "").upper()
+            tz = _TZ_ALIASES.get(tz_token, ROME_TZ)
+            local_dt = dt.replace(tzinfo=tz).astimezone(ROME_TZ)
+            return local_dt.date(), local_dt.strftime("%H:%M")
+        except ValueError:
+            pass
 
     try:
         parsed = parsedate_to_datetime(raw_val)
@@ -486,7 +539,7 @@ def parse_traxsource_receipt(text: str) -> ParsedMusicOrder:
     i = 0
     while i < len(track_lines):
         price_match = re.match(r"^\$\s*([0-9]+(?:[.,][0-9]{2})?)$", track_lines[i])
-        if price_match and i >= 2:
+        if price_match and i >= 1:
             weight = _parse_money_to_cents(price_match.group(1))
             track_name, artist, title = _strip_traxsource_label(track_lines[i - 1])
             extracted.append((track_name, artist, title, weight))
@@ -529,18 +582,27 @@ def _parse_beatport_datetime(text: str) -> tuple[date, Optional[str]]:
         re.IGNORECASE,
     )
     if match:
-        utc_dt = datetime.strptime(
-            re.sub(r"\s+", " ", match.group(1).strip().upper()),
-            "%m/%d/%Y %I:%M:%S %p",
-        ).replace(tzinfo=timezone.utc)
-        local_dt = utc_dt.astimezone(ROME_TZ)
-        return local_dt.date(), local_dt.strftime("%H:%M")
+        try:
+            utc_dt = datetime.strptime(
+                re.sub(r"\s+", " ", match.group(1).strip().upper()),
+                "%m/%d/%Y %I:%M:%S %p",
+            ).replace(tzinfo=timezone.utc)
+            local_dt = utc_dt.astimezone(ROME_TZ)
+            return local_dt.date(), local_dt.strftime("%H:%M")
+        except ValueError:
+            pass
 
     header_dt = _parse_email_date_header(text)
     if header_dt is not None:
         return header_dt
 
     raise MusicReceiptParseError("Could not find purchase date in Beatport receipt.")
+
+
+_BEATPORT_SUMMARY_RE = re.compile(
+    r"^(?:subtotal|discounts|vat|credit|total)(?:\s*:|\s*-?€|\s*$)",
+    re.IGNORECASE,
+)
 
 
 def parse_beatport_receipt(text: str) -> ParsedMusicOrder:
@@ -569,7 +631,7 @@ def parse_beatport_receipt(text: str) -> ParsedMusicOrder:
 
     end_idx = len(lines)
     for idx in range(start_idx, len(lines)):
-        if lines[idx].lower().startswith(("subtotal", "discounts", "vat", "total")):
+        if _BEATPORT_SUMMARY_RE.match(lines[idx]):
             end_idx = idx
             break
 

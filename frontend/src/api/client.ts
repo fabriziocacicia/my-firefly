@@ -526,7 +526,12 @@ export const api = {
 
   musicOrders: {
     listStores: () => request<MusicStoreInfo[]>('/music-orders/stores'),
-    parseReceipt: (params: { store_account_id: number; raw_text?: string; file?: File | null }) => {
+    parseReceipt: (params: {
+      store_account_id: number;
+      raw_text?: string;
+      file?: File | null;
+      signal?: AbortSignal;
+    }) => {
       const formData = new FormData();
       formData.append('store_account_id', String(params.store_account_id));
       if (params.raw_text && params.raw_text.trim()) {
@@ -538,6 +543,7 @@ export const api = {
       return request<MusicOrderParseResponse>('/music-orders/parse', {
         method: 'POST',
         body: formData,
+        ...(params.signal ? { signal: params.signal } : {}),
       });
     },
     create: (payload: MusicOrderCreateRequest) =>
@@ -549,6 +555,7 @@ export const api = {
       store_account_id?: number;
       provider?: string;
       include_excluded?: boolean;
+      signal?: AbortSignal;
     }) => {
       const searchParams = new URLSearchParams();
       if (params?.store_account_id !== undefined) {
@@ -561,7 +568,10 @@ export const api = {
         searchParams.append('include_excluded', String(params.include_excluded));
       }
       const qs = searchParams.toString();
-      return request<MusicOrderRead[]>(qs ? `/music-orders?${qs}` : '/music-orders');
+      return request<MusicOrderRead[]>(
+        qs ? `/music-orders?${qs}` : '/music-orders',
+        params?.signal ? { signal: params.signal } : undefined
+      );
     },
     sync: () =>
       request<MusicOrderSyncResponse>('/music-orders/sync', {

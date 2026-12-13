@@ -9,6 +9,7 @@ from sqlmodel import Session, col, select
 
 from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncedSplit
+from app.models.music_order import MusicOrder
 from app.models.receipt import Receipt, RetiredReceiptPush
 from app.services.firefly import FireflyClient, firefly_client
 from app.services.firefly_backlog import chunked, fetch_splits_by_journal_ids
@@ -93,10 +94,15 @@ async def read_sync_journals(
             for row in session.exec(select(Receipt.firefly_transaction_id, Receipt.firefly_voucher_transaction_id))
             for gid in row if gid is not None
         }
+        music_order_groups = {
+            gid
+            for gid in session.exec(select(MusicOrder.firefly_transaction_id))
+            if gid is not None
+        }
         listed_groups = {gid for gid, _ in incoming.values()}
         deleted = await _refresh_missing_groups(
             client, session, incoming, session.exec(_cached_journals_to_refresh()), liability_ids,
-            group_ids=receipt_groups - listed_groups,
+            group_ids=(receipt_groups | music_order_groups) - listed_groups,
         )
     elif liability_ids and cursor is not None:
         # Firefly's calendar need not match the host. UTC-12 gives the earliest

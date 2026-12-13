@@ -257,6 +257,65 @@ class MusicParserTests(unittest.TestCase):
         with self.assertRaises(MusicReceiptParseError):
             parse_music_receipt("traxsource", raw_text="Hello world without receipt data")
 
+    def test_rtf_surrogate_pair_emoji_and_out_of_range_unicode(self):
+        rtf = r"{\rtf1\ansi Hello \u-10179?\u-9146? \u99999999? World}"
+        text = rtf_to_text(rtf)
+        self.assertIn("Hello", text)
+        self.assertIn("World", text)
+        self.assertIn("\U0001f446", text)
+        # Must be valid UTF-8 with no lone surrogates
+        text.encode("utf-8")
+
+    def test_html_table_eml_beatport_receipt_parses_tracks(self):
+        eml_bytes = (
+            b"Subject: Receipt\r\n"
+            b"Date: Sun, 01 Nov 2026 00:03:36 +0000\r\n"
+            b"Content-Type: text/html; charset=utf-8\r\n\r\n"
+            b"<html><body>"
+            b"<p>Invoice Number: #55443322</p>"
+            b"<p>Purchase Date: 11/01/2026 12:03:36 AM</p>"
+            b"<p>Tracks</p>"
+            b"<table><tr><td>123456</td><td>Total Science Track</td><td>Total Science</td><td>FLAC</td><td>\xe2\x82\xac1.50</td></tr>"
+            b"<tr><td>789012</td><td>Vatican Groove</td><td>Vatican Shadow</td><td>WAV</td><td>\xe2\x82\xac1.50</td></tr></table>"
+            b"<p>Subtotal</p><p>\xe2\x82\xac3.00</p>"
+            b"<p>Total</p><p>\xe2\x82\xac3.66</p>"
+            b"</body></html>"
+        )
+        parsed = parse_music_receipt("beatport", file_bytes=eml_bytes, filename="receipt.eml")
+        self.assertEqual(parsed.external_order_id, "55443322")
+        self.assertEqual(parsed.total_cents, 366)
+        self.assertEqual(
+            [t.track_name for t in parsed.tracks],
+            ["Total Science - Total Science Track", "Vatican Shadow - Vatican Groove"],
+        )
+
+    def test_beatport_invalid_calendar_date_and_italian_email_header_do_not_crash(self):
+        bad_beatport = (
+            "Date: 17 novembre 2026 at 17:35:24 CET\n"
+            "Purchase Date: 02/30/2026 12:00:00 AM\n"
+            "Tracks\n"
+            "123\nTrack\nArtist\nFLAC\n€1.50\n"
+            "Total\n€1.83\n"
+        )
+        with self.assertRaises(MusicReceiptParseError):
+            parse_music_receipt("beatport", raw_text=bad_beatport)
+
+    def test_traxsource_track_without_release_header_and_cest_offset(self):
+        receipt = (
+            "Date: 15 July 2026 at 14:30:00 CEST\n"
+            "Order Number: txn_no_rel\n"
+            "Purchased on: Jul 15th, 2026\n"
+            "DJ Example - Deep Cut - Cool Label\n"
+            "$2.00\n"
+            "Total (EUR): €2.44\n"
+        )
+        parsed = parse_music_receipt("traxsource", raw_text=receipt)
+        self.assertEqual(parsed.purchase_date, date(2026, 7, 15))
+        self.assertEqual(parsed.purchase_time, "14:30")
+        self.assertEqual(len(parsed.tracks), 1)
+        self.assertEqual(parsed.tracks[0].track_name, "DJ Example - Deep Cut")
+        self.assertEqual(parsed.tracks[0].amount_cents, 244)
+
 
 if __name__ == "__main__":
     unittest.main()

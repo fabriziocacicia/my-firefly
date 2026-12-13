@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, FileText, Sparkles, Upload, X } from 'lucide-react';
 import { api } from '../../api/client';
 import type { MusicOrderParseResponse, MusicStoreInfo } from '../../types';
@@ -17,6 +17,21 @@ export const BulkReceiptImportPanel: React.FC<BulkReceiptImportPanelProps> = ({
   const [parsing, setParsing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    abortControllerRef.current?.abort();
+    setParsing(false);
+  }, [store.id]);
 
   const handleClearFile = () => {
     setSelectedFile(null);
@@ -32,18 +47,31 @@ export const BulkReceiptImportPanel: React.FC<BulkReceiptImportPanelProps> = ({
       return;
     }
 
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setParsing(true);
     try {
       const parsed = await api.musicOrders.parseReceipt({
         store_account_id: store.id,
         raw_text: rawText,
         file: selectedFile,
+        signal: controller.signal,
       });
+      if (!mountedRef.current || controller.signal.aborted) {
+        return;
+      }
       onParsed(parsed);
     } catch (err: any) {
+      if (!mountedRef.current || controller.signal.aborted || err?.name === 'AbortError') {
+        return;
+      }
       setError(err?.message || 'Could not parse receipt input.');
     } finally {
-      setParsing(false);
+      if (mountedRef.current && abortControllerRef.current === controller) {
+        setParsing(false);
+      }
     }
   };
 

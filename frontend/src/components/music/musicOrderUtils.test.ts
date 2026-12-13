@@ -5,8 +5,10 @@ import {
   createInitialDraft,
   formatEurCents,
   formatPriceInput,
+  parseArtistTitleFromTrackName,
   parseEurToCents,
   resolveSubmitGroupTitle,
+  todayIsoDate,
 } from './musicOrderUtils';
 
 describe('musicOrderUtils', () => {
@@ -96,5 +98,27 @@ describe('musicOrderUtils', () => {
     expect(next.tracks[0].track_name).toBe('Artist A - Track A');
     expect(next.tracks[0].price_input).toBe('1.83');
     expect(next.tracks[1].audio_format).toBe('FLAC');
+  });
+
+  it('extracts artist/title cleanly and formats todayIsoDate in local time', () => {
+    expect(parseArtistTitleFromTrackName('Artist - Title')).toEqual({
+      artist: 'Artist',
+      title: 'Title',
+    });
+    expect(parseArtistTitleFromTrackName('No Separator Title')).toEqual({
+      artist: null,
+      title: null,
+    });
+    expect(parseArtistTitleFromTrackName(' - Empty Artist')).toEqual({
+      artist: null,
+      title: null,
+    });
+
+    const local = new Date();
+    const expected = `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(
+      2,
+      '0'
+    )}-${String(local.getDate()).padStart(2, '0')}`;
+    expect(todayIsoDate()).toBe(expected);
   });
 });
