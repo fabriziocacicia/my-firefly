@@ -15,7 +15,7 @@ def list_categories(session: Session = Depends(get_session)) -> List[str]:
     account_cats = session.exec(
         select(AccountMetadata.category)
         .where(AccountMetadata.category.is_not(None))
-        .where(AccountMetadata.role != AccountRole.CHAIN)
+        .where(AccountMetadata.role.notin_([AccountRole.CHAIN, AccountRole.MUSIC_STORE]))
     ).all()
 
     seen = set()

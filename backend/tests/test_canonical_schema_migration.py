@@ -741,6 +741,55 @@ class CanonicalSchemaMigrationTests(unittest.TestCase):
                 fresh_engine.dispose()
                 upgraded_engine.dispose()
 
+    def test_music_store_orders_migration_upgrade_downgrade_and_auto_migrate(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            url = f"sqlite:///{Path(tmpdir) / 'music_orders.db'}"
+            cfg = _alembic_config(url)
+            command.upgrade(cfg, "0019_receipt_item_sale_mode")
+            engine = create_engine(url)
+            try:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            "INSERT INTO account_metadata "
+                            "(firefly_account_id, role, category, business_types, created_at, updated_at) "
+                            "VALUES (10, 'ecommerce', 'General', '[]', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                        )
+                    )
+
+                command.upgrade(cfg, "0020_music_store_orders")
+                inspector = inspect(engine)
+                self.assertIn("music_order", inspector.get_table_names())
+                self.assertIn("music_order_track", inspector.get_table_names())
+                meta_cols = {c["name"] for c in inspector.get_columns("account_metadata")}
+                self.assertIn("music_store_provider", meta_cols)
+
+                with engine.connect() as conn:
+                    row = conn.execute(
+                        text(
+                            "SELECT role, category, music_store_provider "
+                            "FROM account_metadata WHERE firefly_account_id = 10"
+                        )
+                    ).one()
+                    self.assertEqual(tuple(row), ("ecommerce", "General", None))
+
+                command.downgrade(cfg, "0019_receipt_item_sale_mode")
+                inspector_down = inspect(engine)
+                self.assertNotIn("music_order", inspector_down.get_table_names())
+                self.assertNotIn("music_order_track", inspector_down.get_table_names())
+                meta_cols_down = {c["name"] for c in inspector_down.get_columns("account_metadata")}
+                self.assertNotIn("music_store_provider", meta_cols_down)
+
+                # Verify auto_migrate_sqlite_columns parity on a 0019 DB
+                create_db_and_tables(engine)
+                inspector_auto = inspect(engine)
+                self.assertIn("music_order", inspector_auto.get_table_names())
+                self.assertIn("music_order_track", inspector_auto.get_table_names())
+                meta_cols_auto = {c["name"] for c in inspector_auto.get_columns("account_metadata")}
+                self.assertIn("music_store_provider", meta_cols_auto)
+            finally:
+                engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()

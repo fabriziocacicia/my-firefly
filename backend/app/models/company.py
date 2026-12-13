@@ -14,7 +14,16 @@ class AccountRole(str, Enum):
     PHYSICAL_STORE = "physical_store"  # Legacy / transitional compatibility
     ECOMMERCE = "ecommerce"
     SERVICE = "service"
+    MUSIC_STORE = "music_store"
     INDEPENDENT = "independent"  # Legacy / transitional compatibility
+
+
+MUSIC_STORE_PROVIDERS: tuple[str, ...] = (
+    "beatport",
+    "traxsource",
+    "qobuz",
+    "bandcamp",
+)
 
 
 class AccountRoleType(sa.TypeDecorator):
@@ -153,6 +162,7 @@ class AccountMetadataBase(SQLModel):
         sa_column=sa.Column(JSONListType(), nullable=True, server_default="[]"),
     )
     company_id: Optional[int] = Field(default=None, foreign_key="company.id", index=True)
+    music_store_provider: Optional[str] = Field(default=None, index=True)
     notes: Optional[str] = Field(default=None)
 
 
@@ -175,6 +185,7 @@ class AccountMetadataUpdate(SQLModel):
     category: Optional[str] = None
     business_types: Optional[List[str]] = None
     company_id: Optional[int] = None
+    music_store_provider: Optional[str] = None
     notes: Optional[str] = None
 
 
