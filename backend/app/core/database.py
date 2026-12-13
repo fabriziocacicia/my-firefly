@@ -56,6 +56,11 @@ def auto_migrate_sqlite_columns(target_engine=engine):
                 cursor.execute(
                     "CREATE INDEX IF NOT EXISTS ix_account_metadata_music_store_provider ON account_metadata (music_store_provider)"
                 )
+            if meta_cols:
+                cursor.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_account_metadata_music_store_provider "
+                    "ON account_metadata (music_store_provider) WHERE music_store_provider IS NOT NULL"
+                )
 
             # Migrate company.default_category into business_types if empty, then clear default_category
             if comp_cols and "default_category" in comp_cols:

@@ -65,6 +65,17 @@ export function getMusicStoreProviderLabel(
   return MUSIC_STORE_PROVIDER_OPTIONS.find((opt) => opt.value === provider)?.label ?? provider;
 }
 
+export function inferMusicStoreProviderFromName(
+  accountName: string
+): MusicStoreProvider | null {
+  const normalized = accountName.trim().toLowerCase();
+  if (!normalized) return null;
+  const match = MUSIC_STORE_PROVIDER_OPTIONS.find((opt) =>
+    normalized.includes(opt.value)
+  );
+  return match ? match.value : null;
+}
+
 export interface RoleMeta {
   label: string;
   tableLabel: string;

@@ -38,7 +38,7 @@
 
 ### CUJ 1: Classify Music Store Accounts in `Accounts & Chains`
 *   **Given:** Beatport, Traxsource, Qobuz, and Bandcamp exist as Firefly III expense accounts.
-*   **When:** The user opens `Accounts & Chains`, classifies each of those 4 accounts as `Music Store`, and selects its `music_store_provider` (`Beatport`, `Traxsource`, `Qobuz`, or `Bandcamp`).
+*   **When:** The user opens `Accounts & Chains`, classifies each of those 4 accounts as `Music Store`, and selects its `music_store_provider` (`Beatport`, `Traxsource`, `Qobuz`, or `Bandcamp` — auto-preselected from the account name when free, with already-assigned providers disabled so each provider maps 1-to-1 to at most one expense account and duplicate API assignments return `409 Conflict`).
 *   **Then:** The account displays a dedicated `Music Store (<Provider>)` badge, appears in the `Music Orders` store selector, and its splits are automatically excluded from the grocery `Firefly Backlog`.
 
 ### CUJ 2: Manual Track-by-Track Entry (Qobuz, Bandcamp, or Any Music Store)
@@ -169,7 +169,7 @@ Expected receipt markers (`Invoice Number:`, `Purchase Date:`, `Tracks`, `Subtot
 ### 5.1 `AccountMetadata` Extension
 
 - Add `AccountRole.MUSIC_STORE = "music_store"` to `app/models/company.py`.
-- Add `music_store_provider: Optional[str] = Field(default=None, index=True)` to `AccountMetadataBase` (valid values when `role == AccountRole.MUSIC_STORE`: `"beatport"`, `"traxsource"`, `"qobuz"`, `"bandcamp"`; `None` for all other roles).
+- Add `music_store_provider: Optional[str] = Field(default=None, index=True)` to `AccountMetadataBase` (valid values when `role == AccountRole.MUSIC_STORE`: `"beatport"`, `"traxsource"`, `"qobuz"`, `"bandcamp"`; `None` for all other roles), backed by a partial unique index `uq_account_metadata_music_store_provider` (`WHERE music_store_provider IS NOT NULL`) added in `0021_unique_music_store_provider.py` so each provider can be linked to at most one Firefly expense account.
 
 ### 5.2 New Tables (`app/models/music_order.py`)
 
@@ -298,6 +298,7 @@ backend/
     api/router.py                   # Register music_orders router
   migrations/versions/
     0020_music_store_orders.py      # Add music_store_provider + music_order + music_order_track
+    0021_unique_music_store_provider.py  # Enforce 1-to-1 partial unique index on music_store_provider
   tests/
     test_music_parsers.py           # Golden sample tests (Beatport, Traxsource RTF & text) + allocator tests
     test_music_orders.py            # Create, historical sync, backlog isolation, deletion mirroring

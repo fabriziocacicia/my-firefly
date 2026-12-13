@@ -103,6 +103,49 @@ class MusicStoreClassificationAndSchemaTests(unittest.TestCase):
             self.assertEqual(res2.status_code, 200)
             self.assertIsNone(res2.json()["music_store_provider"])
 
+    def test_music_store_provider_enforces_one_to_one_uniqueness_and_releases_on_reclassify(self):
+        # Assign beatport to account #6291814
+        r1 = self.client.put(
+            "/api/v1/accounts/6291814/metadata",
+            json={"role": "music_store", "music_store_provider": "beatport"},
+        )
+        self.assertEqual(r1.status_code, 200)
+
+        # Re-saving same account with beatport succeeds
+        r_self = self.client.put(
+            "/api/v1/accounts/6291814/metadata",
+            json={"role": "music_store", "music_store_provider": "beatport", "notes": "Updated"},
+        )
+        self.assertEqual(r_self.status_code, 200)
+
+        # Assigning beatport to a second account fails with 409 Conflict
+        r_dup = self.client.put(
+            "/api/v1/accounts/9999/metadata",
+            json={"role": "music_store", "music_store_provider": "beatport"},
+        )
+        self.assertEqual(r_dup.status_code, 409)
+        self.assertIn("beatport", r_dup.json()["detail"].lower())
+
+        # Multiple non-music-store accounts with NULL provider still succeed
+        r_null = self.client.put(
+            "/api/v1/accounts/9999/metadata",
+            json={"role": "unclassified"},
+        )
+        self.assertEqual(r_null.status_code, 200)
+
+        # Reclassifying #6291814 away from music_store releases beatport for #9999
+        r_release = self.client.put(
+            "/api/v1/accounts/6291814/metadata",
+            json={"role": "unclassified"},
+        )
+        self.assertEqual(r_release.status_code, 200)
+        r_claim = self.client.put(
+            "/api/v1/accounts/9999/metadata",
+            json={"role": "music_store", "music_store_provider": "beatport"},
+        )
+        self.assertEqual(r_claim.status_code, 200)
+        self.assertEqual(r_claim.json()["music_store_provider"], "beatport")
+
     @patch("app.api.v1.firefly.firefly_client.get_expense_account")
     @patch("app.api.v1.firefly.firefly_client.get_all_expense_accounts")
     def test_firefly_expense_accounts_include_music_store_provider(

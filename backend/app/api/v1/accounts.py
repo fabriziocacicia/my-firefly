@@ -341,6 +341,20 @@ def update_account_metadata(
                     f"({', '.join(MUSIC_STORE_PROVIDERS)})"
                 ),
             )
+        existing_owner = session.exec(
+            select(AccountMetadata).where(
+                AccountMetadata.music_store_provider == provider,
+                AccountMetadata.firefly_account_id != account_id,
+            )
+        ).first()
+        if existing_owner is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Music store provider '{provider}' is already assigned to "
+                    f"Firefly account #{existing_owner.firefly_account_id}."
+                ),
+            )
         music_store_provider = provider
         category = None
         business_types = []
@@ -376,7 +390,16 @@ def update_account_metadata(
         meta.updated_at = now
         session.add(meta)
 
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        if music_store_provider is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Music store provider '{music_store_provider}' is already assigned to another account.",
+            ) from exc
+        raise
     session.refresh(meta)
 
     resolved = resolve_account_classification(meta, company_override=company)

@@ -5,6 +5,7 @@ import { AccountClassificationModal } from './AccountClassificationModal';
 import { ExpenseAccountsTab } from './ExpenseAccountsTab';
 import {
   getMusicStoreProviderLabel,
+  inferMusicStoreProviderFromName,
   MUSIC_STORE_PROVIDER_OPTIONS,
   normalizeRole,
   ROLE_META,
@@ -14,6 +15,13 @@ import {
 const beatportUnclassified: FireflyExpenseAccount = {
   id: 6291814,
   name: 'Beatport',
+  active: true,
+  role: 'unclassified',
+};
+
+const genericUnclassified: FireflyExpenseAccount = {
+  id: 9001,
+  name: 'My Digital Vinyl',
   active: true,
   role: 'unclassified',
 };
@@ -49,20 +57,25 @@ describe('music_store role metadata & utilities', () => {
     expect(getMusicStoreProviderLabel('qobuz')).toBe('Qobuz');
     expect(getMusicStoreProviderLabel('bandcamp')).toBe('Bandcamp');
     expect(getMusicStoreProviderLabel(null)).toBeNull();
+    expect(inferMusicStoreProviderFromName('Beatport LLC')).toBe('beatport');
+    expect(inferMusicStoreProviderFromName('Traxsource')).toBe('traxsource');
+    expect(inferMusicStoreProviderFromName('Qobuz Store')).toBe('qobuz');
+    expect(inferMusicStoreProviderFromName('Bandcamp')).toBe('bandcamp');
+    expect(inferMusicStoreProviderFromName('My Local Shop')).toBeNull();
   });
 });
 
 describe('AccountClassificationModal for Music Store', () => {
-  it('requires choosing a music store provider before saving and persists normalized payload', async () => {
+  it('requires choosing a music store provider for generic names and persists normalized payload', async () => {
     const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(
-      Response.json({ firefly_account_id: 6291814, role: 'music_store', music_store_provider: 'beatport' })
+      Response.json({ firefly_account_id: 9001, role: 'music_store', music_store_provider: 'beatport' })
     );
     const onSaved = async () => {};
     let closed = false;
 
     render(
       <AccountClassificationModal
-        account={beatportUnclassified}
+        account={genericUnclassified}
         companies={[]}
         categories={[]}
         allAvailableBusinessTypes={[]}
@@ -82,13 +95,13 @@ describe('AccountClassificationModal for Music Store', () => {
     expect(await screen.findByText(/please select a music store provider/i)).toBeTruthy();
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    // Selecting Beatport and saving calls PUT /accounts/6291814/metadata
+    // Selecting Beatport and saving calls PUT /accounts/9001/metadata
     fireEvent.change(providerSelect, { target: { value: 'beatport' } });
     fireEvent.click(screen.getByRole('button', { name: /save classification/i }));
 
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
     const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe('/api/v1/accounts/6291814/metadata');
+    expect(url).toBe('/api/v1/accounts/9001/metadata');
     expect(init.method).toBe('PUT');
     expect(JSON.parse(String(init.body))).toEqual({
       role: 'music_store',
@@ -98,6 +111,81 @@ describe('AccountClassificationModal for Music Store', () => {
       music_store_provider: 'beatport',
     });
     expect(closed).toBe(true);
+  });
+
+  it('auto-preselects provider from account name when free, disables taken providers, and blocks when all 4 are taken', async () => {
+    // 1. Account named Beatport when beatport is free -> auto-preselected
+    const { unmount } = render(
+      <AccountClassificationModal
+        account={beatportUnclassified}
+        companies={[]}
+        categories={[]}
+        allAvailableBusinessTypes={[]}
+        assignedMusicProviders={{
+          traxsource: { accountId: 6291812, accountName: 'Traxsource' },
+        }}
+        onClose={() => {}}
+        onSaved={async () => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /music store/i }));
+    const providerSelect = screen.getByLabelText(/music store provider/i) as HTMLSelectElement;
+    expect(providerSelect.value).toBe('beatport');
+    const traxOption = screen.getByRole('option', {
+      name: /traxsource \(already assigned to traxsource\)/i,
+    }) as HTMLOptionElement;
+    expect(traxOption.disabled).toBe(true);
+    unmount();
+
+    // 2. Account named Beatport when beatport is already assigned elsewhere -> NOT auto-selected & disabled
+    const { unmount: unmount2 } = render(
+      <AccountClassificationModal
+        account={beatportUnclassified}
+        companies={[]}
+        categories={[]}
+        allAvailableBusinessTypes={[]}
+        assignedMusicProviders={{
+          beatport: { accountId: 1111, accountName: 'Beatport Old' },
+        }}
+        onClose={() => {}}
+        onSaved={async () => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /music store/i }));
+    const selectTaken = screen.getByLabelText(/music store provider/i) as HTMLSelectElement;
+    expect(selectTaken.value).toBe('');
+    const bpOption = screen.getByRole('option', {
+      name: /beatport \(already assigned to beatport old\)/i,
+    }) as HTMLOptionElement;
+    expect(bpOption.disabled).toBe(true);
+    unmount2();
+
+    // 3. All 4 providers assigned elsewhere -> warning shown and Save disabled
+    render(
+      <AccountClassificationModal
+        account={genericUnclassified}
+        companies={[]}
+        categories={[]}
+        allAvailableBusinessTypes={[]}
+        assignedMusicProviders={{
+          beatport: { accountId: 1, accountName: 'Beatport' },
+          traxsource: { accountId: 2, accountName: 'Traxsource' },
+          qobuz: { accountId: 3, accountName: 'Qobuz' },
+          bandcamp: { accountId: 4, accountName: 'Bandcamp' },
+        }}
+        onClose={() => {}}
+        onSaved={async () => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /music store/i }));
+    expect(
+      await screen.findByText(/all 4 supported music store providers are already assigned/i)
+    ).toBeTruthy();
+    const saveBtn = screen.getByRole('button', { name: /save classification/i }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
   });
 
   it('pre-selects saved provider and clears music_store_provider when switching away', async () => {

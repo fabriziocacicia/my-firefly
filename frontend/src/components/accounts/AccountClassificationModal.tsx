@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, HelpCircle, Music, User, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, HelpCircle, Music, User, X } from 'lucide-react';
 import { api } from '../../api/client';
 import { Company, FireflyExpenseAccount, MusicStoreProvider } from '../../types';
 import { BusinessTypesTagInput } from '../common/BusinessTypesTagInput';
@@ -7,17 +7,23 @@ import { CategoryCombobox } from '../common/CategoryCombobox';
 import { CompanyCombobox, CompanySelection } from '../common/CompanyCombobox';
 import {
   EffectiveAccountRole,
+  inferMusicStoreProviderFromName,
   MUSIC_STORE_PROVIDER_OPTIONS,
   normalizeRole,
   ROLE_META,
   ROLE_ORDER,
 } from './roleUtils';
 
+export type AssignedMusicProvidersMap = Partial<
+  Record<MusicStoreProvider, { accountId: number; accountName: string }>
+>;
+
 interface AccountClassificationModalProps {
   account: FireflyExpenseAccount;
   companies: Company[];
   categories: string[];
   allAvailableBusinessTypes: string[];
+  assignedMusicProviders?: AssignedMusicProvidersMap;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }
@@ -43,6 +49,7 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
   companies,
   categories,
   allAvailableBusinessTypes,
+  assignedMusicProviders = {},
   onClose,
   onSaved,
 }) => {
@@ -79,6 +86,21 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
   }, [onClose]);
+
+  const otherAssignedProviders = useMemo(() => {
+    const taken: AssignedMusicProvidersMap = {};
+    for (const [provider, owner] of Object.entries(assignedMusicProviders)) {
+      if (owner && owner.accountId !== account.id) {
+        taken[provider as MusicStoreProvider] = owner;
+      }
+    }
+    return taken;
+  }, [assignedMusicProviders, account.id]);
+
+  const availableMusicProviders = useMemo(
+    () => MUSIC_STORE_PROVIDER_OPTIONS.filter((opt) => !otherAssignedProviders[opt.value]),
+    [otherAssignedProviders]
+  );
 
   const selectedChainCompany = useMemo(() => {
     if (modalRole !== 'chain' || !modalCompanySelection?.companyId) return null;
@@ -155,6 +177,14 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
       } else if (modalRole === 'music_store') {
         if (!modalMusicProvider) {
           setError('Please select a music store provider.');
+          setSaving(false);
+          return;
+        }
+        const conflictOwner = otherAssignedProviders[modalMusicProvider];
+        if (conflictOwner) {
+          setError(
+            `This music store provider is already assigned to ${conflictOwner.accountName}.`
+          );
           setSaving(false);
           return;
         }
@@ -238,7 +268,15 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
                   <button
                     key={roleKey}
                     type="button"
-                    onClick={() => setModalRole(roleKey)}
+                    onClick={() => {
+                      setModalRole(roleKey);
+                      if (roleKey === 'music_store' && !modalMusicProvider) {
+                        const inferred = inferMusicStoreProviderFromName(account.name);
+                        if (inferred && !otherAssignedProviders[inferred]) {
+                          setModalMusicProvider(inferred);
+                        }
+                      }
+                    }}
                     className={`p-3 rounded-xl border text-left flex items-start gap-2.5 transition cursor-pointer ${
                       isSelected
                         ? meta.modalTileActiveClass
@@ -363,26 +401,41 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
                 <select
                   id="music-store-provider"
                   value={modalMusicProvider}
+                  disabled={availableMusicProviders.length === 0}
                   onChange={(e) => setModalMusicProvider(e.target.value as MusicStoreProvider | '')}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500"
                 >
                   <option value="">Select store provider...</option>
-                  {MUSIC_STORE_PROVIDER_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
+                  {MUSIC_STORE_PROVIDER_OPTIONS.map((opt) => {
+                    const takenBy = otherAssignedProviders[opt.value];
+                    return (
+                      <option key={opt.value} value={opt.value} disabled={Boolean(takenBy)}>
+                        {takenBy
+                          ? `${opt.label} (already assigned to ${takenBy.accountName})`
+                          : opt.label}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
-              <div className="p-3 bg-rose-50/70 border border-rose-200/80 rounded-xl text-xs text-rose-900 flex items-start gap-2">
-                <Music className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                <span>
-                  {modalMusicProvider
-                    ? MUSIC_STORE_PROVIDER_OPTIONS.find((o) => o.value === modalMusicProvider)
-                        ?.importModeHint
-                    : 'Music store accounts appear in Music Orders and are excluded from the grocery Firefly Backlog.'}
-                </span>
-              </div>
+              {availableMusicProviders.length === 0 ? (
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    All 4 supported music store providers are already assigned to other expense accounts.
+                  </span>
+                </div>
+              ) : (
+                <div className="p-3 bg-rose-50/70 border border-rose-200/80 rounded-xl text-xs text-rose-900 flex items-start gap-2">
+                  <Music className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>
+                    {modalMusicProvider
+                      ? MUSIC_STORE_PROVIDER_OPTIONS.find((o) => o.value === modalMusicProvider)
+                          ?.importModeHint
+                      : 'Each provider maps 1-to-1 to a single expense account and is excluded from the grocery Firefly Backlog.'}
+                  </span>
+                </div>
+              )}
             </div>
           )}
 
@@ -415,7 +468,7 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || (modalRole === 'music_store' && availableMusicProviders.length === 0)}
               className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-lg text-xs font-semibold shadow-xs transition cursor-pointer"
             >
               {saving ? 'Saving...' : 'Save Classification'}

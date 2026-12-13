@@ -787,6 +787,48 @@ class CanonicalSchemaMigrationTests(unittest.TestCase):
                 self.assertIn("music_order_track", inspector_auto.get_table_names())
                 meta_cols_auto = {c["name"] for c in inspector_auto.get_columns("account_metadata")}
                 self.assertIn("music_store_provider", meta_cols_auto)
+                meta_idx_auto = {idx["name"] for idx in inspector_auto.get_indexes("account_metadata")}
+                self.assertIn("uq_account_metadata_music_store_provider", meta_idx_auto)
+            finally:
+                engine.dispose()
+
+    def test_0021_unique_music_store_provider_enforces_one_to_one_and_allows_nulls(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            url = f"sqlite:///{Path(tmpdir) / 'music_provider_unique.db'}"
+            cfg = _alembic_config(url)
+            command.upgrade(cfg, "0021_unique_music_store_provider")
+            engine = create_engine(url)
+            try:
+                inspector = inspect(engine)
+                meta_idx = {idx["name"] for idx in inspector.get_indexes("account_metadata")}
+                self.assertIn("uq_account_metadata_music_store_provider", meta_idx)
+
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            "INSERT INTO account_metadata "
+                            "(firefly_account_id, role, business_types, music_store_provider, created_at, updated_at) "
+                            "VALUES "
+                            "(1, 'music_store', '[]', 'beatport', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP), "
+                            "(2, 'unclassified', '[]', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP), "
+                            "(3, 'unclassified', '[]', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                        )
+                    )
+
+                with self.assertRaises(Exception):
+                    with engine.begin() as conn:
+                        conn.execute(
+                            text(
+                                "INSERT INTO account_metadata "
+                                "(firefly_account_id, role, business_types, music_store_provider, created_at, updated_at) "
+                                "VALUES (4, 'music_store', '[]', 'beatport', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                            )
+                        )
+
+                command.downgrade(cfg, "0020_music_store_orders")
+                inspector_down = inspect(engine)
+                meta_idx_down = {idx["name"] for idx in inspector_down.get_indexes("account_metadata")}
+                self.assertNotIn("uq_account_metadata_music_store_provider", meta_idx_down)
             finally:
                 engine.dispose()
 

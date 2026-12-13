@@ -168,6 +168,14 @@ class AccountMetadataBase(SQLModel):
 
 class AccountMetadata(AccountMetadataBase, table=True):
     __tablename__ = "account_metadata"
+    __table_args__ = (
+        sa.Index(
+            "uq_account_metadata_music_store_provider",
+            "music_store_provider",
+            unique=True,
+            sqlite_where=sa.text("music_store_provider IS NOT NULL"),
+        ),
+    )
 
     firefly_account_id: int = Field(primary_key=True)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
