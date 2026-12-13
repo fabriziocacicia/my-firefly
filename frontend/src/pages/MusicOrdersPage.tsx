@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   History,
   Info,
@@ -9,8 +10,11 @@ import {
   Store,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { BulkReceiptImportPanel } from '../components/music/BulkReceiptImportPanel';
 import { MusicOrderForm } from '../components/music/MusicOrderForm';
+import { MusicOrdersHistoryTab } from '../components/music/MusicOrdersHistoryTab';
 import {
+  applyParsedReceiptToDraft,
   createInitialDraft,
   formatEurCents,
   MusicOrderDraft,
@@ -19,6 +23,7 @@ import {
 } from '../components/music/musicOrderUtils';
 import type {
   FireflyAssetAccount,
+  MusicOrderParseResponse,
   MusicOrderRead,
   MusicStoreInfo,
 } from '../types';
@@ -41,6 +46,9 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [createdOrder, setCreatedOrder] = useState<MusicOrderRead | null>(null);
+  const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
+  const [parseWarnings, setParseWarnings] = useState<string[]>([]);
+  const [historyRefreshToken, setHistoryRefreshToken] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -82,6 +90,14 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
     () => stores.find((s) => s.id === selectedStoreId) ?? null,
     [stores, selectedStoreId]
   );
+
+  const handleReceiptParsed = (parsed: MusicOrderParseResponse) => {
+    setDraft((prev) => applyParsedReceiptToDraft(prev, parsed));
+    setDuplicateWarning(parsed.duplicate_warning ?? null);
+    setParseWarnings(parsed.warnings ?? []);
+    setSubmitError(null);
+    setCreatedOrder(null);
+  };
 
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -130,6 +146,9 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
         tracks: parsedTracks,
       });
       setCreatedOrder(created);
+      setDuplicateWarning(null);
+      setParseWarnings([]);
+      setHistoryRefreshToken((n) => n + 1);
       setDraft(createInitialDraft(draft.source_account_id));
     } catch (err: any) {
       setSubmitError(err?.message || 'Failed to create music order in Firefly III.');
@@ -235,6 +254,8 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
                     setSelectedStoreId(Number(e.target.value));
                     setSubmitError(null);
                     setCreatedOrder(null);
+                    setDuplicateWarning(null);
+                    setParseWarnings([]);
                   }}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold bg-white focus:outline-none focus:ring-2 focus:ring-rose-500"
                 >
@@ -259,6 +280,32 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
             </div>
           </div>
 
+          {selectedStore.supports_bulk_import && (
+            <BulkReceiptImportPanel
+              key={selectedStore.id}
+              store={selectedStore}
+              onParsed={handleReceiptParsed}
+            />
+          )}
+
+          {duplicateWarning && (
+            <div
+              role="status"
+              className="p-4 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-start gap-2.5"
+            >
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>{duplicateWarning}</span>
+            </div>
+          )}
+
+          {parseWarnings.length > 0 && (
+            <div className="p-3 bg-amber-50/60 border border-amber-200 rounded-xl text-xs text-amber-900 space-y-1">
+              {parseWarnings.map((w, idx) => (
+                <p key={idx}>{w}</p>
+              ))}
+            </div>
+          )}
+
           {createdOrder && (
             <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex items-start gap-2.5">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
@@ -282,9 +329,10 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
           />
         </div>
       ) : (
-        <div className="mt-6 bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
-          Orders History view will be wired in Task 7.
-        </div>
+        <MusicOrdersHistoryTab
+          stores={stores}
+          refreshToken={historyRefreshToken}
+        />
       )}
     </div>
   );

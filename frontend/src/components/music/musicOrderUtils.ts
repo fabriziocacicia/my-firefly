@@ -1,4 +1,4 @@
-import type { MusicTrackKind } from '../../types';
+import type { MusicOrderParseResponse, MusicTrackKind } from '../../types';
 
 export interface DraftMusicTrack {
   key: string;
@@ -119,4 +119,35 @@ export function syncAutoGroupTitle(
     return currentDraft.group_title;
   }
   return nextTracks.length >= 2 ? 'Acquisto tracce' : '';
+}
+
+export function applyParsedReceiptToDraft(
+  prev: MusicOrderDraft,
+  parsed: MusicOrderParseResponse
+): MusicOrderDraft {
+  const mappedTracks: DraftMusicTrack[] =
+    parsed.tracks.length > 0
+      ? parsed.tracks.map((t) => ({
+          key: nextTrackKey(),
+          track_name: t.track_name,
+          artist: t.artist ?? null,
+          title: t.title ?? null,
+          audio_format: t.audio_format ?? '',
+          item_kind: t.item_kind,
+          price_input: formatPriceInput(t.amount_cents),
+        }))
+      : [createEmptyTrack()];
+
+  const resolvedTitle =
+    parsed.group_title ?? (mappedTracks.length >= 2 ? 'Acquisto tracce' : '');
+
+  return {
+    ...prev,
+    purchase_date: parsed.purchase_date,
+    purchase_time: parsed.purchase_time ?? '',
+    group_title: resolvedTitle,
+    group_title_touched: false,
+    external_order_id: parsed.external_order_id ?? '',
+    tracks: mappedTracks,
+  };
 }

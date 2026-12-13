@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'bun:test';
 import {
   allocateCents,
+  applyParsedReceiptToDraft,
+  createInitialDraft,
   formatEurCents,
   formatPriceInput,
   parseEurToCents,
@@ -49,5 +51,50 @@ describe('musicOrderUtils', () => {
     expect(resolveSubmitGroupTitle('', 2)).toBe('Acquisto tracce');
     expect(resolveSubmitGroupTitle('  ', 5)).toBe('Acquisto tracce');
     expect(resolveSubmitGroupTitle('Weekend Crate', 3)).toBe('Weekend Crate');
+  });
+
+  it('applies parsed receipt fields into draft while preserving source_account_id', () => {
+    const initial = createInitialDraft(217);
+    const next = applyParsedReceiptToDraft(initial, {
+      store_account_id: 6291814,
+      provider: 'beatport',
+      purchase_date: '2026-11-01',
+      purchase_time: '01:03',
+      external_order_id: '62683259',
+      group_title: 'Acquisto tracce',
+      total_cents: 366,
+      tracks: [
+        {
+          position: 0,
+          track_name: 'Artist A - Track A',
+          artist: 'Artist A',
+          title: 'Track A',
+          audio_format: 'FLAC',
+          item_kind: 'track',
+          amount_cents: 183,
+        },
+        {
+          position: 1,
+          track_name: 'Artist B - Track B',
+          artist: 'Artist B',
+          title: 'Track B',
+          audio_format: 'FLAC',
+          item_kind: 'track',
+          amount_cents: 183,
+        },
+      ],
+      warnings: [],
+      duplicate_warning: null,
+    });
+
+    expect(next.source_account_id).toBe(217);
+    expect(next.purchase_date).toBe('2026-11-01');
+    expect(next.purchase_time).toBe('01:03');
+    expect(next.external_order_id).toBe('62683259');
+    expect(next.group_title).toBe('Acquisto tracce');
+    expect(next.tracks).toHaveLength(2);
+    expect(next.tracks[0].track_name).toBe('Artist A - Track A');
+    expect(next.tracks[0].price_input).toBe('1.83');
+    expect(next.tracks[1].audio_format).toBe('FLAC');
   });
 });
