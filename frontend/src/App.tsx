@@ -4,6 +4,7 @@ import { ReceiptWorkbenchProvider } from './context/ReceiptWorkbenchContext';
 import { CatalogPage } from './pages/CatalogPage';
 import { ReceiptWorkbenchPage } from './pages/ReceiptWorkbenchPage';
 import { AccountsAndChainsPage } from './pages/AccountsAndChainsPage';
+import { MusicOrdersPage } from './pages/MusicOrdersPage';
 import { WorkflowsPage } from './pages/WorkflowsPage';
 import { AppTab } from './types';
 import { APP_VERSION } from './version';
@@ -26,6 +27,9 @@ export const App: React.FC = () => {
           {activeTab === 'catalog' && <CatalogPage />}
           {activeTab === 'workbench' && <ReceiptWorkbenchPage />}
           {activeTab === 'workflows' && <WorkflowsPage />}
+          {activeTab === 'music-orders' && (
+            <MusicOrdersPage onNavigateToAccounts={() => setActiveTab('accounts-and-chains')} />
+          )}
         </main>
         <AppFooter />
       </div>

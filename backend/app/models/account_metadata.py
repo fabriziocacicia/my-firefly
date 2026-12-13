@@ -7,6 +7,7 @@ from sqlmodel import SQLModel, Field
 from app.models.company import (
     AccountRole,
     AccountRoleType,
+    MUSIC_STORE_PROVIDERS,
     AccountMetadataBase,
     AccountMetadata,
     AccountMetadataCreate,
@@ -34,6 +35,7 @@ class RefundAccountMapping(SQLModel, table=True):
 __all__ = [
     "AccountRole",
     "AccountRoleType",
+    "MUSIC_STORE_PROVIDERS",
     "AccountMetadataBase",
     "AccountMetadata",
     "AccountMetadataCreate",

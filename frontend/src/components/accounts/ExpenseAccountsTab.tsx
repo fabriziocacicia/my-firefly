@@ -18,6 +18,7 @@ const FILTER_OPTIONS: Array<{
   { key: 'local_business', label: 'Local Businesses', activeTextClass: 'text-emerald-700' },
   { key: 'ecommerce', label: 'E-Commerce', activeTextClass: 'text-sky-700' },
   { key: 'service', label: 'Services', activeTextClass: 'text-purple-700' },
+  { key: 'music_store', label: 'Music Stores', activeTextClass: 'text-rose-700' },
   { key: 'person', label: 'Persons', activeTextClass: 'text-slate-800' },
   { key: 'unclassified', label: 'Unclassified', activeTextClass: 'text-amber-800' },
 ];
@@ -70,6 +71,7 @@ export const ExpenseAccountsTab: React.FC<ExpenseAccountsTabProps> = ({
       local_business: 0,
       ecommerce: 0,
       service: 0,
+      music_store: 0,
       person: 0,
       unclassified: 0,
     };
@@ -91,6 +93,7 @@ export const ExpenseAccountsTab: React.FC<ExpenseAccountsTabProps> = ({
         a.name.toLowerCase().includes(query) ||
         (a.company_name && a.company_name.toLowerCase().includes(query)) ||
         (a.category && a.category.toLowerCase().includes(query)) ||
+        (a.music_store_provider && a.music_store_provider.toLowerCase().includes(query)) ||
         (a.effective_business_types &&
           a.effective_business_types.some((t) => t.toLowerCase().includes(query))) ||
         (a.business_types && a.business_types.some((t) => t.toLowerCase().includes(query)));

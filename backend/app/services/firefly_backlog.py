@@ -1,11 +1,11 @@
 import json
 from typing import List, Literal, Optional, Sequence, TypeVar
 
-from sqlalchemy import func
+from sqlalchemy import ColumnElement, func
 from sqlalchemy.orm import selectinload
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
-from app.models.company import AccountMetadata, CompanyAccountLink
+from app.models.company import AccountMetadata, AccountRole, CompanyAccountLink
 from app.models.firefly_backlog_schemas import (
     AttentionQueueResponse,
     AttentionSplitItem,
@@ -324,6 +324,23 @@ def build_filter_options(
     return chains, stores
 
 
+def is_music_store_split() -> ColumnElement[bool]:
+    """Splits whose expense destination is classified as a Music Store."""
+    return select(AccountMetadata.firefly_account_id).where(
+        col(AccountMetadata.firefly_account_id)
+        == col(FireflySyncedSplit.firefly_expense_account_id),
+        col(AccountMetadata.role) == AccountRole.MUSIC_STORE,
+    ).exists()
+
+
+def is_music_store_price() -> ColumnElement[bool]:
+    """Price observations belonging to an account classified as a Music Store."""
+    return select(AccountMetadata.firefly_account_id).where(
+        col(AccountMetadata.firefly_account_id) == col(PriceRecord.firefly_account_id),
+        col(AccountMetadata.role) == AccountRole.MUSIC_STORE,
+    ).exists()
+
+
 def count_needs_attention(session: Session, refunds: ReceiptRefunds) -> int:
     ignored_split = (
         select(FireflySyncedSplit.id)
@@ -336,6 +353,7 @@ def count_needs_attention(session: Session, refunds: ReceiptRefunds) -> int:
     stmt = select(func.count(PriceRecord.id)).where(
         PriceRecord.verification_status.in_(["missing", "needs_review"]),
         is_visible_purchase_price(refunds),
+        ~is_music_store_price(),
         ~ignored_split,
     )
     return int(session.exec(stmt).one() or 0)
@@ -462,7 +480,10 @@ def query_backlog(
 ) -> BacklogResponse:
     refunds = receipt_refunds(session)
     all_splits = session.exec(
-        select(FireflySyncedSplit).where(~is_excluded_purchase_split(refunds))
+        select(FireflySyncedSplit).where(
+            ~is_excluded_purchase_split(refunds),
+            ~is_music_store_split(),
+        )
     ).all()
     ignored_splits = [s for s in all_splits if s.is_ignored]
     linked_splits = [
@@ -620,6 +641,7 @@ async def query_attention_queue(
         .where(
             PriceRecord.verification_status.in_(["missing", "needs_review"]),
             is_visible_purchase_price(receipt_refunds(session)),
+            ~is_music_store_price(),
         )
         .options(selectinload(PriceRecord.product).selectinload(Product.brand))
     ).all()
@@ -854,6 +876,7 @@ def query_backlog_group_splits(
     stmt = select(FireflySyncedSplit).where(
         FireflySyncedSplit.normalized_description == norm_desc,
         ~is_excluded_purchase_split(receipt_refunds(session)),
+        ~is_music_store_split(),
     )
     if status == "ignored":
         stmt = stmt.where(FireflySyncedSplit.is_ignored.is_(True))

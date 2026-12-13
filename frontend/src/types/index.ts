@@ -1,4 +1,12 @@
-export type AppTab = 'stores' | 'accounts-and-chains' | 'catalog' | 'workflows' | 'workbench';
+export type AppTab =
+  | 'stores'
+  | 'accounts-and-chains'
+  | 'catalog'
+  | 'workflows'
+  | 'workbench'
+  | 'music-orders';
+
+export type MusicStoreProvider = 'beatport' | 'traxsource' | 'qobuz' | 'bandcamp';
 
 export type AccountRole =
   | 'unclassified'
@@ -8,6 +16,7 @@ export type AccountRole =
   | 'physical_store'
   | 'ecommerce'
   | 'service'
+  | 'music_store'
   | 'independent';
 
 export interface AccountMetadata {
@@ -20,6 +29,7 @@ export interface AccountMetadata {
   effective_business_types?: string[];
   company_id?: number | null;
   company_name?: string | null;
+  music_store_provider?: MusicStoreProvider | null;
   notes?: string | null;
   created_at?: string;
   updated_at?: string;
@@ -30,6 +40,7 @@ export interface AccountMetadataUpdate {
   category?: string | null;
   business_types?: string[];
   company_id?: number | null;
+  music_store_provider?: MusicStoreProvider | null;
   notes?: string | null;
 }
 
@@ -204,6 +215,7 @@ export interface FireflyExpenseAccount {
   effective_business_types?: string[];
   company_id?: number | null;
   company_name?: string | null;
+  music_store_provider?: MusicStoreProvider | null;
 }
 
 export const COMMON_BUSINESS_TYPES = [
@@ -691,4 +703,94 @@ export interface TagAnalyticsResponse {
   matching_item_count: number;
   applied_tags: Tag[];
   items: ItemAnalyticsSummary[];
+}
+
+export type MusicTrackKind = 'track' | 'album';
+export type MusicOrderOrigin = 'companion' | 'firefly_import';
+
+export interface MusicStoreInfo {
+  id: number;
+  name: string;
+  provider: MusicStoreProvider;
+  supports_bulk_import: boolean;
+  import_hint: string;
+}
+
+export interface MusicOrderTrackInput {
+  track_name: string;
+  artist?: string | null;
+  title?: string | null;
+  audio_format?: string | null;
+  item_kind: MusicTrackKind;
+  amount_cents: number;
+}
+
+export interface MusicOrderTrackRead {
+  id?: number | null;
+  transaction_journal_id?: number | null;
+  position: number;
+  track_name: string;
+  artist?: string | null;
+  title?: string | null;
+  audio_format?: string | null;
+  item_kind: MusicTrackKind;
+  amount_cents: number;
+}
+
+export interface MusicOrderParseResponse {
+  store_account_id: number;
+  provider: MusicStoreProvider;
+  purchase_date: string;
+  purchase_time?: string | null;
+  external_order_id?: string | null;
+  group_title?: string | null;
+  total_cents: number;
+  tracks: MusicOrderTrackRead[];
+  warnings: string[];
+  duplicate_warning?: string | null;
+}
+
+export interface MusicOrderCreateRequest {
+  store_account_id: number;
+  source_account_id: number;
+  purchase_date: string;
+  purchase_time?: string | null;
+  group_title?: string | null;
+  external_order_id?: string | null;
+  notes?: string | null;
+  tracks: MusicOrderTrackInput[];
+}
+
+export interface MusicOrderUpdateRequest {
+  is_excluded?: boolean;
+  notes?: string | null;
+}
+
+export interface MusicOrderRead {
+  id: number;
+  firefly_transaction_id: number;
+  store_account_id: number;
+  store_name: string;
+  store_provider: MusicStoreProvider;
+  source_account_id?: number | null;
+  source_account_name?: string | null;
+  purchase_date: string;
+  purchase_time?: string | null;
+  group_title?: string | null;
+  total_cents: number;
+  external_order_id?: string | null;
+  origin: MusicOrderOrigin;
+  is_excluded: boolean;
+  notes?: string | null;
+  created_at: string;
+  updated_at: string;
+  tracks: MusicOrderTrackRead[];
+}
+
+export interface MusicOrderSyncResponse {
+  stores_scanned: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  skipped_non_track: number;
 }

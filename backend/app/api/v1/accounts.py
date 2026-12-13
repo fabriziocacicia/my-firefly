@@ -9,6 +9,7 @@ from sqlmodel import Session, select
 from app.core.database import get_session
 from app.models.account_metadata import (
     AccountRole,
+    MUSIC_STORE_PROVIDERS,
     AccountMetadata,
     AccountMetadataUpdate,
     RefundAccountMapping,
@@ -40,6 +41,7 @@ class AccountMetadataResponse(BaseModel):
     effective_business_types: List[str] = []
     company_id: Optional[int] = None
     company_name: Optional[str] = None
+    music_store_provider: Optional[str] = None
     notes: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
@@ -252,6 +254,7 @@ def _build_metadata_response(
         effective_business_types=resolved.effective_business_types,
         company_id=resolved.company_id,
         company_name=resolved.company_name,
+        music_store_provider=resolved.music_store_provider,
         notes=meta.notes if meta else None,
         created_at=meta.created_at if meta else None,
         updated_at=meta.updated_at if meta else None,
@@ -282,12 +285,14 @@ def update_account_metadata(
     - CHAIN: requires company_id to exist; category is cleared; business_types allow branch-specific additions.
     - LOCAL_BUSINESS / PHYSICAL_STORE / INDEPENDENT: company_id is cleared; category and business_types are supported.
     - ECOMMERCE / SERVICE: category is supported; business_types are cleared.
-    - PERSON / UNCLASSIFIED: category, business_types, and company_id are cleared.
+    - MUSIC_STORE: requires valid music_store_provider; category, business_types, and company_id are cleared.
+    - PERSON / UNCLASSIFIED: category, business_types, company_id, and music_store_provider are cleared.
     """
     role = payload.role
     company_id: Optional[int] = None
     category: Optional[str] = None
     business_types: List[str] = []
+    music_store_provider: Optional[str] = None
     company: Optional[Company] = None
 
     if role == AccountRole.CHAIN:
@@ -322,6 +327,38 @@ def update_account_metadata(
         )
         business_types = []
         company_id = None
+    elif role == AccountRole.MUSIC_STORE:
+        provider = (
+            payload.music_store_provider.strip().lower()
+            if payload.music_store_provider
+            else ""
+        )
+        if provider not in MUSIC_STORE_PROVIDERS:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "A valid music_store_provider is required when role is 'music_store' "
+                    f"({', '.join(MUSIC_STORE_PROVIDERS)})"
+                ),
+            )
+        existing_owner = session.exec(
+            select(AccountMetadata).where(
+                AccountMetadata.music_store_provider == provider,
+                AccountMetadata.firefly_account_id != account_id,
+            )
+        ).first()
+        if existing_owner is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Music store provider '{provider}' is already assigned to "
+                    f"Firefly account #{existing_owner.firefly_account_id}."
+                ),
+            )
+        music_store_provider = provider
+        category = None
+        business_types = []
+        company_id = None
     elif role in (AccountRole.PERSON, AccountRole.UNCLASSIFIED):
         category = None
         business_types = []
@@ -336,6 +373,7 @@ def update_account_metadata(
             category=category,
             business_types=business_types,
             company_id=company_id,
+            music_store_provider=music_store_provider,
             notes=payload.notes.strip() if payload.notes else None,
             created_at=now,
             updated_at=now,
@@ -346,12 +384,22 @@ def update_account_metadata(
         meta.category = category
         meta.business_types = business_types
         meta.company_id = company_id
+        meta.music_store_provider = music_store_provider
         if payload.notes is not None:
             meta.notes = payload.notes.strip() if payload.notes else None
         meta.updated_at = now
         session.add(meta)
 
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        if music_store_provider is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Music store provider '{music_store_provider}' is already assigned to another account.",
+            ) from exc
+        raise
     session.refresh(meta)
 
     resolved = resolve_account_classification(meta, company_override=company)
