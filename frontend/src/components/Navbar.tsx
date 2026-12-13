@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { AppTab } from '../types';
-import { Store, Tag, Sparkles, CheckCircle2, AlertCircle, ShoppingCart, Receipt } from 'lucide-react';
+import { Store, Tag, Sparkles, CheckCircle2, AlertCircle, ShoppingCart, Receipt, Music } from 'lucide-react';
 
 interface NavbarProps {
   activeTab: AppTab;
@@ -82,6 +82,19 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, onTabChange }) => {
               <Sparkles className="w-4 h-4 mr-1 sm:mr-1.5 shrink-0" />
               <span className="sm:hidden">Workflows</span>
               <span className="hidden sm:inline">Quick Workflows</span>
+            </button>
+
+            <button
+              onClick={() => onTabChange('music-orders')}
+              className={`flex items-center px-2.5 sm:px-3 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap transition-colors ${
+                activeTab === 'music-orders'
+                  ? 'bg-rose-50 text-rose-700 font-semibold'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              }`}
+            >
+              <Music className="w-4 h-4 mr-1 sm:mr-1.5 shrink-0" />
+              <span className="sm:hidden">Music</span>
+              <span className="hidden sm:inline">Music Orders</span>
             </button>
           </nav>
 
