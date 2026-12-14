@@ -2,18 +2,19 @@ import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
 import type { FireflyExpenseAccount, FireflyLiabilityAccount, RefundAccountMapping } from '../../types';
 import { accountLabel } from './AccountCombobox';
-import { actionClass, RefundAccountForm } from './RefundAccountForm';
+import { actionClass, panelClass, RefundAccountForm } from './RefundAccountForm';
+import { RefundSuggestions } from './RefundSuggestions';
 
 type Directory = { liabilities: FireflyLiabilityAccount[]; mappings: RefundAccountMapping[] };
 type RowAction = { id: number; kind: 'change' | 'remove' };
 const message = (error: unknown) => error instanceof Error ? error.message : 'Request failed';
-const panelClass = 'rounded-xl border border-slate-200 bg-white p-4 sm:p-5';
 
 export function RefundAccountsTab({ stores }: { stores: FireflyExpenseAccount[] }) {
   const [data, setData] = useState<Directory | null>(null);
   const [readError, setReadError] = useState('');
   const [writeError, setWriteError] = useState('');
   const [reload, setReload] = useState(0);
+  const [writes, setWrites] = useState(0);
   const [busy, setBusy] = useState(false);
   const [action, setAction] = useState<RowAction | null>(null);
   const [notice, setNotice] = useState('');
@@ -54,6 +55,7 @@ export function RefundAccountsTab({ stores }: { stores: FireflyExpenseAccount[] 
       }
     } finally {
       setBusy(false);
+      setWrites(n => n + 1);
     }
   };
 
@@ -88,6 +90,8 @@ export function RefundAccountsTab({ stores }: { stores: FireflyExpenseAccount[] 
       </div>
       {writeError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{writeError}</p>}
       <p role="status" className="empty:hidden text-sm font-medium text-slate-700">{busy ? 'Updating association…' : notice}</p>
+      {!action && <RefundSuggestions reload={writes} liabilities={freeLiabilities} stores={freeStores}
+        onConfirm={(id, store) => mutate(id, () => api.refundMappings.create(id, store), 'Association confirmed.')} />}
       {!action && <section className={panelClass}>
         <h3 className="mb-3 font-semibold text-slate-900">New association</h3>
         <RefundAccountForm key={data.mappings.length} liabilities={freeLiabilities} stores={freeStores}

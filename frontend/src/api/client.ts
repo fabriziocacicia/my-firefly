@@ -5,7 +5,7 @@ import {
   AliasScope, AttentionQueueResponse, BacklogResponse, BacklogSplitsResponse,
   BacklogStatusFilter, FireflySyncJob, TagAnalyticsResponse,
   FireflyExpenseAccount, FireflyExpenseAccountBrief, FireflyAssetAccount, FireflyRevenueAccount,
-  FireflyLiabilityAccount, RefundAccountMapping, RefundReviewPage, PartialRefundAnswer,
+  FireflyLiabilityAccount, RefundAccountMapping, RefundProposal, RefundReviewPage, PartialRefundAnswer,
   AccountMetadata, AccountMetadataUpdate, AssetAccountMetadataUpdate,
   VoucherRechargeRequest, VoucherRechargeResponse,
   ProductPriceHistoryResponse, ReceiptCreatePayload, ReceiptRecord, ReceiptAttachment
@@ -130,6 +130,7 @@ export const api = {
 
   refundMappings: {
     list: () => request<RefundAccountMapping[]>('/accounts/refund-mappings'),
+    proposals: () => request<RefundProposal[]>('/accounts/refund-mappings/proposals'),
     create: (liabilityId: number, storeId: number) =>
       request<RefundAccountMapping>('/accounts/refund-mappings', {
         method: 'POST', body: JSON.stringify({ liability_account_id: liabilityId, store_account_id: storeId }),

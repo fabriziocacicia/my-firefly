@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { RefundAccountsTab } from './RefundAccountsTab';
 import type { RefundAccountMapping } from '../../types';
 
@@ -17,6 +17,7 @@ const pair = (liability: number, store: number): RefundAccountMapping => ({
 });
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 const mappingsPath = '/api/v1/accounts/refund-mappings';
+const proposalsPath = `${mappingsPath}/proposals`;
 
 function serve(mappings: RefundAccountMapping[], handle?: (path: string, method: string, body: any) => Response | undefined) {
   const writes: unknown[] = [];
@@ -29,6 +30,7 @@ function serve(mappings: RefundAccountMapping[], handle?: (path: string, method:
     if (override) return override;
     if (path === '/api/v1/firefly/liability-accounts' && method === 'GET') return json(liabilities);
     if (path === mappingsPath && method === 'GET') return json(mappings);
+    if (path === proposalsPath && method === 'GET') return json([]);
     throw new Error(`Unexpected ${method} ${path}`);
   });
   return writes;
@@ -221,5 +223,108 @@ describe('refund account associations', () => {
     expect(row.getByText('Market (#11)')).toBeTruthy();
     open('Store expense account');
     expect(option('Market (#11)')).toBeNull();
+  });
+});
+
+describe('suggested refund associations', () => {
+  const chainStores = [
+    { id: 11, name: 'Market', active: true },
+    { id: 12, name: 'Market', active: true },
+    { id: 13, name: 'Corner shop', active: true, company_name: 'Corner Group' },
+  ];
+  const suggestions = () => screen.queryByRole('region', { name: 'Suggested associations' });
+
+  it('shows why each store is suggested and confirms one with the same request as the form', async () => {
+    let proposalReads = 0;
+    const writes = serve([], (path, method, body) => {
+      if (path === proposalsPath) {
+        proposalReads += 1;
+        return json(proposalReads === 1 ? [
+          { liability_account_id: 51, candidates: [
+            { store_account_id: 13, basis: 'evidence', evidence_count: 3, latest_evidence_date: '2026-11-20' },
+            { store_account_id: 11, basis: 'name', evidence_count: 0, latest_evidence_date: null },
+          ], more_candidates: 2 },
+          { liability_account_id: 52, candidates: [
+            { store_account_id: 13, basis: 'evidence', evidence_count: 1, latest_evidence_date: '2026-10-02' },
+          ], more_candidates: 0 },
+        ] : [
+          { liability_account_id: 52, candidates: [
+            { store_account_id: 12, basis: 'evidence', evidence_count: 1, latest_evidence_date: '2026-09-01' },
+          ], more_candidates: 0 },
+        ]);
+      }
+      if (method === 'POST') return json(pair(body.liability_account_id, body.store_account_id), 201);
+    });
+    render(<RefundAccountsTab stores={chainStores} />);
+    await screen.findByRole('region', { name: 'Suggested associations' });
+    const section = within(suggestions()!);
+    expect(section.getByText('3 returned purchases from transactions at this store, latest 20 Nov 2026')).toBeTruthy();
+    expect(section.getByText('Name matches')).toBeTruthy();
+    expect(section.getByText('1 returned purchase from transactions at this store, latest 2 Oct 2026')).toBeTruthy();
+    expect(section.getAllByText('Chain: Corner Group')).toHaveLength(2);
+    expect(section.getByText(/2 other stores also match/)).toBeTruthy();
+    expect(writes).toEqual([]);
+    fireEvent.click(section.getByRole('button', { name: 'Confirm Refunds Market (#51) with Corner shop (#13)' }));
+    await screen.findByRole('article', { name: 'Refunds Market (#51)' });
+    expect(writes).toEqual([['POST', mappingsPath, { liability_account_id: 51, store_account_id: 13 }]]);
+    await screen.findByRole('button', { name: 'Confirm Refunds Market (#52) with Market (#12)' });
+    expect(screen.queryByRole('button', { name: 'Confirm Refunds Market (#52) with Corner shop (#13)' })).toBeNull();
+    expect(proposalReads).toBe(2);
+  });
+
+  it('hides while a row is changed or removed and reloads after every write, even a failed one', async () => {
+    let proposalReads = 0;
+    const writes = serve([pair(51, 11)], (path, method) => {
+      if (path === proposalsPath) {
+        proposalReads += 1;
+        return json([{ liability_account_id: 52, candidates: [
+          { store_account_id: 13, basis: 'name', evidence_count: 0, latest_evidence_date: null },
+        ], more_candidates: 0 }]);
+      }
+      if (method === 'POST') return json({ detail: 'Store already has a refund account' }, 409);
+      if (method === 'DELETE') return new Response(null, { status: 204 });
+    });
+    render(<RefundAccountsTab stores={chainStores} />);
+    const confirm = 'Confirm Refunds Market (#52) with Corner shop (#13)';
+    await screen.findByRole('button', { name: confirm });
+    click('Change store');
+    expect(suggestions()).toBeNull();
+    click('Cancel');
+    click('Remove');
+    expect(suggestions()).toBeNull();
+    click('Cancel');
+    await screen.findByRole('button', { name: confirm });
+    const readsBeforeWrites = proposalReads;
+    click(confirm);
+    expect((await screen.findByRole('alert')).textContent).toContain('Store already has a refund account');
+    await waitFor(() => expect(proposalReads).toBe(readsBeforeWrites + 1));
+    click('Remove');
+    click('Confirm removal');
+    await screen.findByText('Association removed.');
+    await waitFor(() => expect(proposalReads).toBe(readsBeforeWrites + 2));
+    expect(writes).toEqual([
+      ['POST', mappingsPath, { liability_account_id: 52, store_account_id: 13 }],
+      ['DELETE', `${mappingsPath}/51`, undefined],
+    ]);
+  });
+
+  it('shows a failed suggestions load with Retry and keeps the rest of the tab working', async () => {
+    let unavailable = true;
+    serve([], path => {
+      if (path !== proposalsPath) return;
+      return unavailable ? json({ detail: 'Suggestions unavailable' }, 502) : json([
+        { liability_account_id: 51, candidates: [
+          { store_account_id: 13, basis: 'name', evidence_count: 0, latest_evidence_date: null },
+        ], more_candidates: 0 },
+      ]);
+    });
+    render(<RefundAccountsTab stores={chainStores} />);
+    expect((await screen.findByRole('alert')).textContent).toContain('Suggestions unavailable');
+    choose('Liability account', 'Refunds Market (#51)');
+    expect(field('Liability account').value).toBe('Refunds Market (#51)');
+    unavailable = false;
+    click('Retry');
+    await screen.findByRole('button', { name: 'Confirm Refunds Market (#51) with Corner shop (#13)' });
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

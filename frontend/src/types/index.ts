@@ -192,6 +192,19 @@ export interface RefundAccountMapping {
   history_error: string | null;
 }
 
+export interface RefundProposalCandidate {
+  store_account_id: number;
+  basis: 'evidence' | 'name';
+  evidence_count: number;
+  latest_evidence_date: string | null;
+}
+
+export interface RefundProposal {
+  liability_account_id: number;
+  candidates: RefundProposalCandidate[];
+  more_candidates: number;
+}
+
 export interface FireflyExpenseAccount {
   id: number;
   name: string;
