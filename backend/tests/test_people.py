@@ -1,0 +1,546 @@
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import httpx
+from fastapi.testclient import TestClient
+from sqlalchemy.pool import StaticPool
+from sqlmodel import Session, SQLModel, create_engine, select
+
+from app.core.database import configure_sqlite_pragmas, get_session
+from app.main import app
+from app.models.account_metadata import AccountMetadata, AccountRole, RefundAccountMapping
+from app.models.company import Company
+from app.models.person import Person, PersonAccountLink, PersonAccountType
+from app.services.people import (
+    get_person_account_for_currency,
+    list_people_with_account_type,
+)
+
+
+class PeopleApiAndServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        configure_sqlite_pragmas(self.engine, foreign_keys=True)
+        SQLModel.metadata.create_all(self.engine)
+
+        def override_get_session():
+            with Session(self.engine) as session:
+                yield session
+
+        app.dependency_overrides[get_session] = override_get_session
+        self.client = TestClient(app)
+
+        self.firefly_accounts = {
+            101: {
+                "id": "101",
+                "attributes": {
+                    "type": "expense",
+                    "name": "Martina Puccio",
+                    "active": True,
+                    "currency_code": "EUR",
+                },
+            },
+            102: {
+                "id": "102",
+                "attributes": {
+                    "type": "expense",
+                    "name": "Enrico Casella",
+                    "active": True,
+                    "currency_code": "EUR",
+                },
+            },
+            6291662: {
+                "id": "6291662",
+                "attributes": {
+                    "type": "liabilities",
+                    "name": "IOU Enrico Casella",
+                    "active": True,
+                    "currency_code": "EUR",
+                    "current_balance": "0.00",
+                    "liability_type": "debt",
+                },
+            },
+            6291663: {
+                "id": "6291663",
+                "attributes": {
+                    "type": "liabilities",
+                    "name": "IOU Enrico Casella USD",
+                    "active": True,
+                    "currency_code": "USD",
+                    "current_balance": "12.50",
+                    "liability_type": "debt",
+                },
+            },
+            6291689: {
+                "id": "6291689",
+                "attributes": {
+                    "type": "liabilities",
+                    "name": "IOU Martina Puccio",
+                    "active": True,
+                    "currency_code": "EUR",
+                    "current_balance": "-2.58",
+                    "liability_type": "debt",
+                },
+            },
+            6291777: {
+                "id": "6291777",
+                "attributes": {
+                    "type": "revenue",
+                    "name": "Margins Enrico Casella",
+                    "active": True,
+                    "currency_code": "EUR",
+                },
+            },
+            6291778: {
+                "id": "6291778",
+                "attributes": {
+                    "type": "liabilities",
+                    "name": "IOU No Currency Legacy",
+                    "active": True,
+                    "currency_code": None,
+                    "current_balance": "0.00",
+                    "liability_type": "debt",
+                },
+            },
+            6291688: {
+                "id": "6291688",
+                "attributes": {
+                    "type": "liabilities",
+                    "name": "Refunds Amazon",
+                    "active": True,
+                    "currency_code": "EUR",
+                    "current_balance": "276.83",
+                    "liability_type": "debt",
+                },
+            },
+        }
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+        SQLModel.metadata.drop_all(self.engine)
+        self.engine.dispose()
+
+    def _mock_firefly(self, *, default_currency: str = "EUR"):
+        accounts = self.firefly_accounts
+
+        async def get_account_by_id(account_id: int, expected_type=None):
+            acc = accounts.get(account_id)
+            if not acc:
+                return None
+            if expected_type and acc["attributes"]["type"] != expected_type:
+                return None
+            return acc
+
+        def get_all_by_type(acc_type: str):
+            return [a for a in accounts.values() if a["attributes"]["type"] == acc_type]
+
+        return patch.multiple(
+            "app.services.people.firefly_client",
+            get_account_by_id=AsyncMock(side_effect=get_account_by_id),
+            get_default_currency_code=AsyncMock(return_value=default_currency),
+            get_all_expense_accounts=AsyncMock(side_effect=lambda: get_all_by_type("expense")),
+            get_all_liability_accounts=AsyncMock(
+                side_effect=lambda: get_all_by_type("liabilities")
+            ),
+            get_all_revenue_accounts=AsyncMock(side_effect=lambda: get_all_by_type("revenue")),
+        )
+
+    def test_people_crud_lifecycle_and_name_uniqueness(self):
+        with self._mock_firefly():
+            res = self.client.post(
+                "/api/v1/people",
+                json={"display_name": "  Martina   Puccio ", "notes": "  iCloud+  "},
+            )
+            self.assertEqual(res.status_code, 201)
+            martina = res.json()
+            self.assertEqual(martina["display_name"], "Martina Puccio")
+            self.assertEqual(martina["notes"], "iCloud+")
+            self.assertEqual(martina["accounts"], [])
+
+            # Duplicate normalized_name -> 409
+            dup = self.client.post(
+                "/api/v1/people",
+                json={"display_name": "martina puccio"},
+            )
+            self.assertEqual(dup.status_code, 409)
+
+            # Blank display_name -> 400
+            blank = self.client.post("/api/v1/people", json={"display_name": "   "})
+            self.assertEqual(blank.status_code, 400)
+
+            # Create another person for sorting check
+            enrico_res = self.client.post(
+                "/api/v1/people",
+                json={"display_name": "enrico casella"},
+            )
+            self.assertEqual(enrico_res.status_code, 201)
+            enrico = enrico_res.json()
+
+            # List sorted case-insensitively
+            listed = self.client.get("/api/v1/people")
+            self.assertEqual(listed.status_code, 200)
+            self.assertEqual(
+                [p["display_name"] for p in listed.json()],
+                ["enrico casella", "Martina Puccio"],
+            )
+
+            # Get single & 404
+            single = self.client.get(f"/api/v1/people/{martina['id']}")
+            self.assertEqual(single.status_code, 200)
+            self.assertEqual(single.json()["display_name"], "Martina Puccio")
+            self.assertEqual(self.client.get("/api/v1/people/99999").status_code, 404)
+
+            # Patch display_name & explicitly clear notes
+            patched = self.client.patch(
+                f"/api/v1/people/{enrico['id']}",
+                json={"display_name": "Enrico Casella", "notes": None},
+            )
+            self.assertEqual(patched.status_code, 200)
+            self.assertEqual(patched.json()["display_name"], "Enrico Casella")
+            self.assertIsNone(patched.json()["notes"])
+
+            # Patch conflict -> 409, blank -> 400
+            self.assertEqual(
+                self.client.patch(
+                    f"/api/v1/people/{enrico['id']}",
+                    json={"display_name": "MARTINA PUCCIO"},
+                ).status_code,
+                409,
+            )
+            self.assertEqual(
+                self.client.patch(
+                    f"/api/v1/people/{enrico['id']}",
+                    json={"display_name": "  "},
+                ).status_code,
+                400,
+            )
+
+    def test_multi_currency_linking_invariants_and_fallback_currency(self):
+        with Session(self.engine) as session:
+            session.add(RefundAccountMapping(liability_account_id=6291688, store_account_id=50))
+            session.commit()
+
+        with self._mock_firefly(default_currency="CHF"):
+            enrico = self.client.post(
+                "/api/v1/people", json={"display_name": "Enrico Casella"}
+            ).json()
+            martina = self.client.post(
+                "/api/v1/people", json={"display_name": "Martina Puccio"}
+            ).json()
+
+            # Link EUR liability, USD liability, EUR revenue, EUR expense
+            for acc_id, acc_type in [
+                (6291662, "liability"),
+                (6291663, "liability"),
+                (6291777, "revenue"),
+                (102, "expense"),
+            ]:
+                r = self.client.post(
+                    f"/api/v1/people/{enrico['id']}/accounts",
+                    json={"firefly_account_id": acc_id, "account_type": acc_type},
+                )
+                self.assertEqual(r.status_code, 201, r.text)
+
+            fetched = self.client.get(f"/api/v1/people/{enrico['id']}").json()
+            self.assertTrue(fetched["firefly_enriched"])
+            self.assertEqual(len(fetched["accounts"]), 4)
+            by_id = {a["firefly_account_id"]: a for a in fetched["accounts"]}
+            self.assertEqual(by_id[6291662]["currency_code"], "EUR")
+            self.assertEqual(by_id[6291663]["currency_code"], "USD")
+            self.assertEqual(by_id[6291663]["current_balance"], "12.50")
+            self.assertEqual(by_id[6291663]["account_name"], "IOU Enrico Casella USD")
+
+            # Fallback currency when Firefly returns currency_code: None -> CHF
+            r_fallback = self.client.post(
+                f"/api/v1/people/{martina['id']}/accounts",
+                json={"firefly_account_id": 6291778, "account_type": "liability"},
+            )
+            self.assertEqual(r_fallback.status_code, 201)
+            self.assertEqual(r_fallback.json()["accounts"][0]["currency_code"], "CHF")
+
+            # Duplicate (person_id, liability, EUR) -> 409
+            dup_slot = self.client.post(
+                f"/api/v1/people/{enrico['id']}/accounts",
+                json={"firefly_account_id": 6291689, "account_type": "liability"},
+            )
+            self.assertEqual(dup_slot.status_code, 409)
+
+            # Same firefly_account_id on another person -> 409
+            dup_owner = self.client.post(
+                f"/api/v1/people/{martina['id']}/accounts",
+                json={"firefly_account_id": 6291662, "account_type": "liability"},
+            )
+            self.assertEqual(dup_owner.status_code, 409)
+
+            # Liability in RefundAccountMapping -> 409
+            refund_conflict = self.client.post(
+                f"/api/v1/people/{martina['id']}/accounts",
+                json={"firefly_account_id": 6291688, "account_type": "liability"},
+            )
+            self.assertEqual(refund_conflict.status_code, 409)
+
+            # Missing account or wrong Firefly type -> 404
+            self.assertEqual(
+                self.client.post(
+                    f"/api/v1/people/{martina['id']}/accounts",
+                    json={"firefly_account_id": 999999, "account_type": "liability"},
+                ).status_code,
+                404,
+            )
+            self.assertEqual(
+                self.client.post(
+                    f"/api/v1/people/{martina['id']}/accounts",
+                    json={"firefly_account_id": 101, "account_type": "liability"},
+                ).status_code,
+                404,
+            )
+
+        # Firefly transport error -> 502
+        with patch(
+            "app.services.people.firefly_client.get_account_by_id",
+            new=AsyncMock(side_effect=httpx.ConnectError("offline")),
+        ):
+            r_err = self.client.post(
+                f"/api/v1/people/{martina['id']}/accounts",
+                json={"firefly_account_id": 6291689, "account_type": "liability"},
+            )
+            self.assertEqual(r_err.status_code, 502)
+
+    def test_atomic_create_with_accounts_and_bulk_attach(self):
+        with self._mock_firefly():
+            # Creating person with an invalid account rolls back person creation too
+            bad_create = self.client.post(
+                "/api/v1/people",
+                json={
+                    "display_name": "Ghost Person",
+                    "accounts": [
+                        {"firefly_account_id": 101, "account_type": "expense"},
+                        {"firefly_account_id": 999999, "account_type": "liability"},
+                    ],
+                },
+            )
+            self.assertEqual(bad_create.status_code, 404)
+            with Session(self.engine) as session:
+                self.assertEqual(session.exec(select(Person)).all(), [])
+                self.assertEqual(session.exec(select(PersonAccountLink)).all(), [])
+
+            # Valid atomic creation with multi-currency accounts
+            good_create = self.client.post(
+                "/api/v1/people",
+                json={
+                    "display_name": "Enrico Casella",
+                    "accounts": [
+                        {"firefly_account_id": 6291662, "account_type": "liability"},
+                        {"firefly_account_id": 6291663, "account_type": "liability"},
+                    ],
+                },
+            )
+            self.assertEqual(good_create.status_code, 201)
+            enrico_id = good_create.json()["id"]
+            self.assertEqual(len(good_create.json()["accounts"]), 2)
+
+            # Empty bulk list -> 400
+            self.assertEqual(
+                self.client.post(
+                    f"/api/v1/people/{enrico_id}/accounts/bulk",
+                    json={"accounts": []},
+                ).status_code,
+                400,
+            )
+
+            # Conflicting batch in bulk (slot collision with already-linked EUR liability) -> 409, zero partial writes
+            bad_bulk = self.client.post(
+                f"/api/v1/people/{enrico_id}/accounts/bulk",
+                json={
+                    "accounts": [
+                        {"firefly_account_id": 6291777, "account_type": "revenue"},
+                        {"firefly_account_id": 6291689, "account_type": "liability"},
+                    ]
+                },
+            )
+            self.assertEqual(bad_bulk.status_code, 409)
+            self.assertEqual(len(self.client.get(f"/api/v1/people/{enrico_id}").json()["accounts"]), 2)
+
+            # Valid bulk attach
+            good_bulk = self.client.post(
+                f"/api/v1/people/{enrico_id}/accounts/bulk",
+                json={
+                    "accounts": [
+                        {"firefly_account_id": 6291777, "account_type": "revenue"},
+                        {"firefly_account_id": 102, "account_type": "expense"},
+                    ]
+                },
+            )
+            self.assertEqual(good_bulk.status_code, 201)
+            self.assertEqual(len(good_bulk.json()["accounts"]), 4)
+
+    def test_bidirectional_account_metadata_sync_on_link_unlink_and_delete(self):
+        with Session(self.engine) as session:
+            comp = Company(name="SomeChain")
+            session.add(comp)
+            session.commit()
+            session.refresh(comp)
+            session.add(
+                AccountMetadata(
+                    firefly_account_id=101,
+                    role=AccountRole.CHAIN,
+                    company_id=comp.id,
+                    category="Groceries",
+                    business_types=["Supermarket"],
+                )
+            )
+            session.add(
+                AccountMetadata(
+                    firefly_account_id=102,
+                    role=AccountRole.SERVICE,
+                    category="Subscriptions",
+                )
+            )
+            session.commit()
+
+        with self._mock_firefly():
+            martina = self.client.post(
+                "/api/v1/people",
+                json={
+                    "display_name": "Martina Puccio",
+                    "accounts": [
+                        {"firefly_account_id": 101, "account_type": "expense"},
+                        {"firefly_account_id": 6291689, "account_type": "liability"},
+                    ],
+                },
+            ).json()
+
+            with Session(self.engine) as session:
+                meta_101 = session.get(AccountMetadata, 101)
+                self.assertIsNotNone(meta_101)
+                self.assertEqual(meta_101.role, AccountRole.PERSON)
+                self.assertIsNone(meta_101.company_id)
+                self.assertIsNone(meta_101.category)
+                self.assertEqual(meta_101.business_types, [])
+                self.assertIsNone(meta_101.music_store_provider)
+
+            # Unlinking expense account resets AccountMetadata.role to UNCLASSIFIED
+            del_link = self.client.delete(f"/api/v1/people/{martina['id']}/accounts/101")
+            self.assertEqual(del_link.status_code, 204)
+            with Session(self.engine) as session:
+                self.assertEqual(session.get(AccountMetadata, 101).role, AccountRole.UNCLASSIFIED)
+                self.assertIsNone(session.get(PersonAccountLink, 101))
+
+            # Link expense 102 then delete Person -> resets 102 to UNCLASSIFIED & cascades links
+            enrico = self.client.post(
+                "/api/v1/people",
+                json={
+                    "display_name": "Enrico Casella",
+                    "accounts": [
+                        {"firefly_account_id": 102, "account_type": "expense"},
+                        {"firefly_account_id": 6291662, "account_type": "liability"},
+                    ],
+                },
+            ).json()
+            with Session(self.engine) as session:
+                self.assertEqual(session.get(AccountMetadata, 102).role, AccountRole.PERSON)
+
+            del_person = self.client.delete(f"/api/v1/people/{enrico['id']}")
+            self.assertEqual(del_person.status_code, 204)
+            with Session(self.engine) as session:
+                self.assertIsNone(session.get(Person, enrico["id"]))
+                self.assertIsNone(session.get(PersonAccountLink, 102))
+                self.assertIsNone(session.get(PersonAccountLink, 6291662))
+                self.assertEqual(session.get(AccountMetadata, 102).role, AccountRole.UNCLASSIFIED)
+
+    def test_get_people_gracefully_degrades_when_firefly_unreachable(self):
+        with self._mock_firefly():
+            self.client.post(
+                "/api/v1/people",
+                json={
+                    "display_name": "Enrico Casella",
+                    "accounts": [{"firefly_account_id": 6291662, "account_type": "liability"}],
+                },
+            )
+
+        with patch(
+            "app.services.people.firefly_client.get_all_liability_accounts",
+            new=AsyncMock(side_effect=httpx.ConnectError("Firefly down")),
+        ):
+            res = self.client.get("/api/v1/people")
+            self.assertEqual(res.status_code, 200)
+            body = res.json()
+            self.assertEqual(len(body), 1)
+            self.assertFalse(body[0]["firefly_enriched"])
+            link = body[0]["accounts"][0]
+            self.assertEqual(link["firefly_account_id"], 6291662)
+            self.assertEqual(link["currency_code"], "EUR")
+            self.assertIsNone(link["account_name"])
+            self.assertIsNone(link["active"])
+            self.assertIsNone(link["current_balance"])
+
+    def test_downstream_boundary_helpers(self):
+        with self._mock_firefly():
+            enrico = self.client.post(
+                "/api/v1/people",
+                json={
+                    "display_name": "Enrico Casella",
+                    "accounts": [
+                        {"firefly_account_id": 6291662, "account_type": "liability"},
+                        {"firefly_account_id": 6291663, "account_type": "liability"},
+                    ],
+                },
+            ).json()
+            martina = self.client.post(
+                "/api/v1/people",
+                json={
+                    "display_name": "Martina Puccio",
+                    "accounts": [
+                        {"firefly_account_id": 101, "account_type": "expense"},
+                    ],
+                },
+            ).json()
+            alberto = self.client.post(
+                "/api/v1/people",
+                json={
+                    "display_name": "Alberto Cacicia",
+                    "accounts": [
+                        {"firefly_account_id": 6291689, "account_type": "liability"},
+                    ],
+                },
+            ).json()
+
+        with Session(self.engine) as session:
+            eur_link = get_person_account_for_currency(
+                session, enrico["id"], PersonAccountType.LIABILITY, "eur"
+            )
+            self.assertIsNotNone(eur_link)
+            self.assertEqual(eur_link.firefly_account_id, 6291662)
+
+            usd_link = get_person_account_for_currency(
+                session, enrico["id"], PersonAccountType.LIABILITY, "USD"
+            )
+            self.assertIsNotNone(usd_link)
+            self.assertEqual(usd_link.firefly_account_id, 6291663)
+
+            self.assertIsNone(
+                get_person_account_for_currency(
+                    session, enrico["id"], PersonAccountType.LIABILITY, "GBP"
+                )
+            )
+            self.assertIsNone(
+                get_person_account_for_currency(
+                    session, martina["id"], PersonAccountType.LIABILITY, "EUR"
+                )
+            )
+
+            eur_liabilities = list_people_with_account_type(
+                session, PersonAccountType.LIABILITY, "eur"
+            )
+            self.assertEqual(
+                [(p.id, link.firefly_account_id) for p, link in eur_liabilities],
+                [(alberto["id"], 6291689), (enrico["id"], 6291662)],
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
