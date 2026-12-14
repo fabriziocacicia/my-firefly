@@ -38,10 +38,14 @@ export function RefundSuggestions({ reload, liabilities, stores, onConfirm }: Pr
   const liabilityById = new Map(liabilities.map(a => [a.id, a]));
   const storeById = new Map(stores.map(a => [a.id, a]));
   // Until the reload after a write lands, drop pairs the form would no longer offer.
-  const visible = proposals
-    .filter(p => liabilityById.has(p.liability_account_id))
-    .map(p => ({ ...p, candidates: p.candidates.filter(c => storeById.has(c.store_account_id)) }))
-    .filter(p => p.candidates.length > 0);
+  const visible = proposals.flatMap(({ liability_account_id, candidates, more_candidates }) => {
+    const liability = liabilityById.get(liability_account_id);
+    const options = candidates.flatMap(candidate => {
+      const store = storeById.get(candidate.store_account_id);
+      return store ? [{ candidate, store }] : [];
+    });
+    return liability && options.length ? [{ liability, options, more: more_candidates }] : [];
+  });
   if (!error && !visible.length) return null;
 
   return (
@@ -53,13 +57,12 @@ export function RefundSuggestions({ reload, liabilities, stores, onConfirm }: Pr
       </div> : <>
         <p className="mt-1 text-sm text-slate-600">Based on synced Firefly transactions. Nothing is saved until you confirm.</p>
         <ul className="mt-3 divide-y divide-slate-100">
-          {visible.map(({ liability_account_id: id, candidates, more_candidates: more }) => {
-            const liabilityLabel = accountLabel(liabilityById.get(id)!);
-            return <li key={id} className="py-3 first:pt-0 last:pb-0">
+          {visible.map(({ liability, options, more }) => {
+            const liabilityLabel = accountLabel(liability);
+            return <li key={liability.id} className="py-3 first:pt-0 last:pb-0">
               <p className="break-words text-sm font-semibold text-slate-900">{liabilityLabel}</p>
               <ul aria-label={`Suggested stores for ${liabilityLabel}`} className="mt-2 space-y-2">
-                {candidates.map(candidate => {
-                  const store = storeById.get(candidate.store_account_id)!;
+                {options.map(({ candidate, store }) => {
                   const storeLabel = accountLabel(store);
                   return <li key={store.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3">
                     <div className="min-w-0 text-sm">
@@ -68,7 +71,7 @@ export function RefundSuggestions({ reload, liabilities, stores, onConfirm }: Pr
                       <p className="text-slate-600">{reason(candidate)}</p>
                     </div>
                     <button type="button" className={actionClass} aria-label={`Confirm ${liabilityLabel} with ${storeLabel}`}
-                      onClick={() => onConfirm(id, store.id)}>Confirm</button>
+                      onClick={() => onConfirm(liability.id, store.id)}>Confirm</button>
                   </li>;
                 })}
               </ul>
