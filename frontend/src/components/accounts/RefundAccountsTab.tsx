@@ -90,8 +90,8 @@ export function RefundAccountsTab({ stores }: { stores: FireflyExpenseAccount[] 
       </div>
       {writeError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{writeError}</p>}
       <p role="status" className="empty:hidden text-sm font-medium text-slate-700">{busy ? 'Updating association…' : notice}</p>
-      {!action && <RefundSuggestions reload={writes} liabilities={freeLiabilities} stores={freeStores}
-        onConfirm={(id, store) => mutate(id, () => api.refundMappings.create(id, store), 'Association confirmed.')} />}
+      <RefundSuggestions hidden={!!action} reload={writes} liabilities={freeLiabilities} stores={freeStores}
+        onConfirm={(id, store) => mutate(id, () => api.refundMappings.create(id, store), 'Association confirmed.')} />
       {!action && <section className={panelClass}>
         <h3 className="mb-3 font-semibold text-slate-900">New association</h3>
         <RefundAccountForm key={data.mappings.length} liabilities={freeLiabilities} stores={freeStores}

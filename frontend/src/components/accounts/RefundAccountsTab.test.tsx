@@ -272,7 +272,7 @@ describe('suggested refund associations', () => {
     expect(proposalReads).toBe(2);
   });
 
-  it('hides while a row is changed or removed and reloads after every write, even a failed one', async () => {
+  it('hides while a row is changed or removed, returns on cancel without a reload, and reloads after every write, even a failed one', async () => {
     let proposalReads = 0;
     const writes = serve([pair(51, 11)], (path, method) => {
       if (path === proposalsPath) {
@@ -287,14 +287,16 @@ describe('suggested refund associations', () => {
     render(<RefundAccountsTab stores={chainStores} />);
     const confirm = 'Confirm Refunds Market (#52) with Corner shop (#13)';
     await screen.findByRole('button', { name: confirm });
+    const readsBeforeWrites = proposalReads;
     click('Change store');
     expect(suggestions()).toBeNull();
     click('Cancel');
+    expect(screen.getByRole('button', { name: confirm })).toBeTruthy();
     click('Remove');
     expect(suggestions()).toBeNull();
     click('Cancel');
-    await screen.findByRole('button', { name: confirm });
-    const readsBeforeWrites = proposalReads;
+    expect(screen.getByRole('button', { name: confirm })).toBeTruthy();
+    expect(proposalReads).toBe(readsBeforeWrites);
     click(confirm);
     expect((await screen.findByRole('alert')).textContent).toContain('Store already has a refund account');
     await waitFor(() => expect(proposalReads).toBe(readsBeforeWrites + 1));

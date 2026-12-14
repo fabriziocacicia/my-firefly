@@ -15,13 +15,14 @@ function reason({ basis, evidence_count: count, latest_evidence_date: latest }: 
 }
 
 interface Props {
+  hidden: boolean;
   reload: number;
   liabilities: FireflyLiabilityAccount[];
   stores: FireflyExpenseAccount[];
   onConfirm: (liabilityId: number, storeId: number) => void;
 }
 
-export function RefundSuggestions({ reload, liabilities, stores, onConfirm }: Props) {
+export function RefundSuggestions({ hidden, reload, liabilities, stores, onConfirm }: Props) {
   const [proposals, setProposals] = useState<RefundProposal[]>([]);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -46,7 +47,7 @@ export function RefundSuggestions({ reload, liabilities, stores, onConfirm }: Pr
     });
     return liability && options.length ? [{ liability, options, more: more_candidates }] : [];
   });
-  if (!error && !visible.length) return null;
+  if (hidden || (!error && !visible.length)) return null;
 
   return (
     <section aria-labelledby={titleId} className={panelClass}>
