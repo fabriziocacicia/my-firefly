@@ -327,4 +327,26 @@ describe('suggested refund associations', () => {
     await screen.findByRole('button', { name: 'Confirm Refunds Market (#51) with Corner shop (#13)' });
     expect(screen.queryByRole('alert')).toBeNull();
   });
+
+  it('clears a failed suggestions load once the reload after a write succeeds', async () => {
+    let proposalReads = 0;
+    serve([], (path, method, body) => {
+      if (path === proposalsPath) {
+        proposalReads += 1;
+        return proposalReads === 1 ? json({ detail: 'Suggestions unavailable' }, 502) : json([
+          { liability_account_id: 52, candidates: [
+            { store_account_id: 13, basis: 'name', evidence_count: 0, latest_evidence_date: null },
+          ], more_candidates: 0 },
+        ]);
+      }
+      if (method === 'POST') return json(pair(body.liability_account_id, body.store_account_id), 201);
+    });
+    render(<RefundAccountsTab stores={chainStores} />);
+    expect((await screen.findByRole('alert')).textContent).toContain('Suggestions unavailable');
+    choose('Liability account', 'Refunds Market (#51)');
+    choose('Store expense account', 'Market (#11)');
+    click('Confirm association');
+    await screen.findByRole('button', { name: 'Confirm Refunds Market (#52) with Corner shop (#13)' });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
 });
