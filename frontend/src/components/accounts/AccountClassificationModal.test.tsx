@@ -1,0 +1,274 @@
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { FireflyExpenseAccount } from '../../types';
+import { AccountClassificationModal } from './AccountClassificationModal';
+import { ExpenseAccountsTab } from './ExpenseAccountsTab';
+import {
+  getMusicStoreProviderLabel,
+  inferMusicStoreProviderFromName,
+  MUSIC_STORE_PROVIDER_OPTIONS,
+  normalizeRole,
+  ROLE_META,
+  ROLE_ORDER,
+} from './roleUtils';
+
+const beatportUnclassified: FireflyExpenseAccount = {
+  id: 6291814,
+  name: 'Beatport',
+  active: true,
+  role: 'unclassified',
+};
+
+const genericUnclassified: FireflyExpenseAccount = {
+  id: 9001,
+  name: 'My Digital Vinyl',
+  active: true,
+  role: 'unclassified',
+};
+
+const traxsourceClassified: FireflyExpenseAccount = {
+  id: 6291812,
+  name: 'Traxsource',
+  active: true,
+  role: 'music_store',
+  music_store_provider: 'traxsource',
+};
+
+afterEach(() => {
+  cleanup();
+  if ((globalThis.fetch as unknown as { mockRestore?: () => void }).mockRestore) {
+    (globalThis.fetch as ReturnType<typeof spyOn>).mockRestore();
+  }
+});
+
+describe('music_store role metadata & utilities', () => {
+  it('registers music_store role and all 4 provider options', () => {
+    expect(normalizeRole('music_store')).toBe('music_store');
+    expect(ROLE_ORDER).toContain('music_store');
+    expect(ROLE_META.music_store.label).toBe('Music Store');
+    expect(MUSIC_STORE_PROVIDER_OPTIONS.map((p) => p.value)).toEqual([
+      'beatport',
+      'traxsource',
+      'qobuz',
+      'bandcamp',
+    ]);
+    expect(getMusicStoreProviderLabel('beatport')).toBe('Beatport');
+    expect(getMusicStoreProviderLabel('traxsource')).toBe('Traxsource');
+    expect(getMusicStoreProviderLabel('qobuz')).toBe('Qobuz');
+    expect(getMusicStoreProviderLabel('bandcamp')).toBe('Bandcamp');
+    expect(getMusicStoreProviderLabel(null)).toBeNull();
+    expect(inferMusicStoreProviderFromName('Beatport LLC')).toBe('beatport');
+    expect(inferMusicStoreProviderFromName('Traxsource')).toBe('traxsource');
+    expect(inferMusicStoreProviderFromName('Qobuz Store')).toBe('qobuz');
+    expect(inferMusicStoreProviderFromName('Bandcamp')).toBe('bandcamp');
+    expect(inferMusicStoreProviderFromName('My Local Shop')).toBeNull();
+  });
+});
+
+describe('AccountClassificationModal for Music Store', () => {
+  it('requires choosing a music store provider for generic names and persists normalized payload', async () => {
+    const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({ firefly_account_id: 9001, role: 'music_store', music_store_provider: 'beatport' })
+    );
+    const onSaved = async () => {};
+    let closed = false;
+
+    render(
+      <AccountClassificationModal
+        account={genericUnclassified}
+        companies={[]}
+        categories={[]}
+        allAvailableBusinessTypes={[]}
+        onClose={() => {
+          closed = true;
+        }}
+        onSaved={onSaved}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /music store/i }));
+    const providerSelect = screen.getByLabelText(/music store provider/i) as HTMLSelectElement;
+    expect(providerSelect.value).toBe('');
+
+    // Submitting without provider shows validation error and makes zero network requests
+    fireEvent.click(screen.getByRole('button', { name: /save classification/i }));
+    expect(await screen.findByText(/please select a music store provider/i)).toBeTruthy();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Selecting Beatport and saving calls PUT /accounts/9001/metadata
+    fireEvent.change(providerSelect, { target: { value: 'beatport' } });
+    fireEvent.click(screen.getByRole('button', { name: /save classification/i }));
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/v1/accounts/9001/metadata');
+    expect(init.method).toBe('PUT');
+    expect(JSON.parse(String(init.body))).toEqual({
+      role: 'music_store',
+      company_id: null,
+      category: null,
+      business_types: [],
+      music_store_provider: 'beatport',
+    });
+    expect(closed).toBe(true);
+  });
+
+  it('auto-preselects provider from account name when free, disables taken providers, and blocks when all 4 are taken', async () => {
+    // 1. Account named Beatport when beatport is free -> auto-preselected
+    const { unmount } = render(
+      <AccountClassificationModal
+        account={beatportUnclassified}
+        companies={[]}
+        categories={[]}
+        allAvailableBusinessTypes={[]}
+        assignedMusicProviders={{
+          traxsource: { accountId: 6291812, accountName: 'Traxsource' },
+        }}
+        onClose={() => {}}
+        onSaved={async () => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /music store/i }));
+    const providerSelect = screen.getByLabelText(/music store provider/i) as HTMLSelectElement;
+    expect(providerSelect.value).toBe('beatport');
+    const traxOption = screen.getByRole('option', {
+      name: /traxsource \(already assigned to traxsource\)/i,
+    }) as HTMLOptionElement;
+    expect(traxOption.disabled).toBe(true);
+    unmount();
+
+    // 2. Account named Beatport when beatport is already assigned elsewhere -> NOT auto-selected & disabled
+    const { unmount: unmount2 } = render(
+      <AccountClassificationModal
+        account={beatportUnclassified}
+        companies={[]}
+        categories={[]}
+        allAvailableBusinessTypes={[]}
+        assignedMusicProviders={{
+          beatport: { accountId: 1111, accountName: 'Beatport Old' },
+        }}
+        onClose={() => {}}
+        onSaved={async () => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /music store/i }));
+    const selectTaken = screen.getByLabelText(/music store provider/i) as HTMLSelectElement;
+    expect(selectTaken.value).toBe('');
+    const bpOption = screen.getByRole('option', {
+      name: /beatport \(already assigned to beatport old\)/i,
+    }) as HTMLOptionElement;
+    expect(bpOption.disabled).toBe(true);
+    unmount2();
+
+    // 3. All 4 providers assigned elsewhere -> warning shown and Save disabled
+    render(
+      <AccountClassificationModal
+        account={genericUnclassified}
+        companies={[]}
+        categories={[]}
+        allAvailableBusinessTypes={[]}
+        assignedMusicProviders={{
+          beatport: { accountId: 1, accountName: 'Beatport' },
+          traxsource: { accountId: 2, accountName: 'Traxsource' },
+          qobuz: { accountId: 3, accountName: 'Qobuz' },
+          bandcamp: { accountId: 4, accountName: 'Bandcamp' },
+        }}
+        onClose={() => {}}
+        onSaved={async () => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /music store/i }));
+    expect(
+      await screen.findByText(/all 4 supported music store providers are already assigned/i)
+    ).toBeTruthy();
+    const saveBtn = screen.getByRole('button', { name: /save classification/i }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+  });
+
+  it('pre-selects saved provider and clears music_store_provider when switching away', async () => {
+    const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({ firefly_account_id: 6291812, role: 'unclassified', music_store_provider: null })
+    );
+
+    render(
+      <AccountClassificationModal
+        account={traxsourceClassified}
+        companies={[]}
+        categories={[]}
+        allAvailableBusinessTypes={[]}
+        onClose={() => {}}
+        onSaved={async () => {}}
+      />
+    );
+
+    const providerSelect = screen.getByLabelText(/music store provider/i) as HTMLSelectElement;
+    expect(providerSelect.value).toBe('traxsource');
+
+    fireEvent.click(screen.getByRole('button', { name: /unclassified/i }));
+    fireEvent.click(screen.getByRole('button', { name: /save classification/i }));
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      role: 'unclassified',
+      company_id: null,
+      category: null,
+      business_types: [],
+      music_store_provider: null,
+    });
+  });
+});
+
+describe('ExpenseAccountsTab Music Stores filter and badges', () => {
+  it('shows Music Stores filter chip, matches provider search, and renders provider badges', () => {
+    let currentFilter: 'all' | 'music_store' = 'all';
+    const accounts: FireflyExpenseAccount[] = [
+      { id: 1, name: 'Conad', active: true, role: 'local_business', effective_business_types: ['Supermarket'] },
+      { id: 6291814, name: 'My Vinyl Shop', active: true, role: 'music_store', music_store_provider: 'beatport' },
+    ];
+
+    const { rerender } = render(
+      <ExpenseAccountsTab
+        accounts={accounts}
+        loading={false}
+        search=""
+        filter={currentFilter}
+        onSearchChange={() => {}}
+        onFilterChange={(f) => {
+          currentFilter = f as 'all' | 'music_store';
+        }}
+        onEditAccount={() => {}}
+      />
+    );
+
+    const musicChip = screen.getByRole('button', { name: /music stores \(1\)/i });
+    expect(musicChip).toBeTruthy();
+    expect(screen.getByText('Beatport')).toBeTruthy();
+
+    fireEvent.click(musicChip);
+    expect(currentFilter).toBe('music_store');
+
+    rerender(
+      <ExpenseAccountsTab
+        accounts={accounts}
+        loading={false}
+        search="beatport"
+        filter="music_store"
+        onSearchChange={() => {}}
+        onFilterChange={() => {}}
+        onEditAccount={() => {}}
+      />
+    );
+
+    expect(screen.getByText('My Vinyl Shop')).toBeTruthy();
+    expect(screen.queryByText('Conad')).toBeNull();
+
+    // Switch to Table View and verify Provider column
+    fireEvent.click(screen.getByRole('button', { name: /table view/i }));
+    expect(screen.getByText('Provider')).toBeTruthy();
+    expect(screen.getByText('Beatport')).toBeTruthy();
+  });
+});

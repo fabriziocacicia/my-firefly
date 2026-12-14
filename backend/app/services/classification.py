@@ -23,6 +23,7 @@ class ResolvedAccountClassification:
     effective_business_types: List[str]
     company_id: Optional[int]
     company_name: Optional[str]
+    music_store_provider: Optional[str] = None
 
 
 def normalize_business_types(
@@ -108,6 +109,19 @@ def resolve_account_classification(
                 effective_business_types=[],
                 company_id=None,
                 company_name=None,
+            )
+
+        if role == AccountRole.MUSIC_STORE:
+            return ResolvedAccountClassification(
+                role=role,
+                category=None,
+                is_inherited_category=False,
+                business_types=[],
+                inherited_business_types=[],
+                effective_business_types=[],
+                company_id=None,
+                company_name=None,
+                music_store_provider=meta.music_store_provider,
             )
 
         return ResolvedAccountClassification(

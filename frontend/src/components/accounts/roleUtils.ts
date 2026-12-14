@@ -3,17 +3,19 @@ import {
   Globe,
   HelpCircle,
   LucideIcon,
+  Music,
   Store,
   User,
   Zap,
 } from 'lucide-react';
-import { AccountRole } from '../../types';
+import { AccountRole, MusicStoreProvider } from '../../types';
 
 export type EffectiveAccountRole =
   | 'chain'
   | 'local_business'
   | 'ecommerce'
   | 'service'
+  | 'music_store'
   | 'person'
   | 'unclassified';
 
@@ -23,8 +25,56 @@ export type AccountFilter =
   | 'local_business'
   | 'ecommerce'
   | 'service'
+  | 'music_store'
   | 'person'
   | 'unclassified';
+
+export interface MusicStoreProviderOption {
+  value: MusicStoreProvider;
+  label: string;
+  importModeHint: string;
+}
+
+export const MUSIC_STORE_PROVIDER_OPTIONS: ReadonlyArray<MusicStoreProviderOption> = [
+  {
+    value: 'beatport',
+    label: 'Beatport',
+    importModeHint: 'Manual track entry + bulk receipt import (paste or .eml/.rtf/.txt)',
+  },
+  {
+    value: 'traxsource',
+    label: 'Traxsource',
+    importModeHint: 'Manual track entry + bulk receipt import (paste or .eml/.rtf/.txt)',
+  },
+  {
+    value: 'qobuz',
+    label: 'Qobuz',
+    importModeHint: 'Manual track-by-track entry',
+  },
+  {
+    value: 'bandcamp',
+    label: 'Bandcamp',
+    importModeHint: 'Manual track-by-track entry',
+  },
+];
+
+export function getMusicStoreProviderLabel(
+  provider?: MusicStoreProvider | null
+): string | null {
+  if (!provider) return null;
+  return MUSIC_STORE_PROVIDER_OPTIONS.find((opt) => opt.value === provider)?.label ?? provider;
+}
+
+export function inferMusicStoreProviderFromName(
+  accountName: string
+): MusicStoreProvider | null {
+  const normalized = accountName.trim().toLowerCase();
+  if (!normalized) return null;
+  const match = MUSIC_STORE_PROVIDER_OPTIONS.find((opt) =>
+    normalized.includes(opt.value)
+  );
+  return match ? match.value : null;
+}
 
 export interface RoleMeta {
   label: string;
@@ -60,6 +110,7 @@ export const ROLE_ORDER: EffectiveAccountRole[] = [
   'local_business',
   'ecommerce',
   'service',
+  'music_store',
   'person',
   'unclassified',
 ];
@@ -129,6 +180,22 @@ export const ROLE_META: Record<EffectiveAccountRole, RoleMeta> = {
     modalTileActiveClass:
       'border-purple-600 bg-purple-50/40 text-purple-900 ring-2 ring-purple-500/20',
     modalIconActiveClass: 'text-purple-600',
+  },
+  music_store: {
+    label: 'Music Store',
+    tableLabel: 'Music Store',
+    description: 'Beatport, Traxsource, Qobuz, Bandcamp',
+    icon: Music,
+    cardBorderClass: 'border-rose-100/80 hover:border-rose-200',
+    iconWrapperClass: 'bg-rose-50 text-rose-600',
+    tableBadgeClass: 'bg-rose-50 text-rose-700 border border-rose-200/60',
+    cardCategoryBadgeClass: 'bg-rose-100 text-rose-800',
+    tableCategoryBadgeClass: 'bg-rose-50 text-rose-700',
+    cardHeaderTextClass: 'text-rose-700',
+    cardHeaderIconClass: 'text-rose-500',
+    modalTileActiveClass:
+      'border-rose-600 bg-rose-50/40 text-rose-900 ring-2 ring-rose-500/20',
+    modalIconActiveClass: 'text-rose-600',
   },
   person: {
     label: 'Person',

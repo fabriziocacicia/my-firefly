@@ -8,7 +8,9 @@ import {
   FireflyLiabilityAccount, RefundAccountMapping, RefundProposal, RefundReviewPage, PartialRefundAnswer,
   AccountMetadata, AccountMetadataUpdate, AssetAccountMetadataUpdate,
   VoucherRechargeRequest, VoucherRechargeResponse,
-  ProductPriceHistoryResponse, ReceiptCreatePayload, ReceiptRecord, ReceiptAttachment
+  ProductPriceHistoryResponse, ReceiptCreatePayload, ReceiptRecord, ReceiptAttachment,
+  MusicStoreInfo, MusicOrderParseResponse, MusicOrderCreateRequest, MusicOrderRead,
+  MusicOrderUpdateRequest, MusicOrderSyncResponse
 } from '../types';
 
 const BASE_URL = '/api/v1';
@@ -526,5 +528,65 @@ export const api = {
       total_amount: number;
       notes?: string;
     }) => request<any>('/workflows/family-plan-entry', { method: 'POST', body: JSON.stringify(data) }),
+  },
+
+  musicOrders: {
+    listStores: () => request<MusicStoreInfo[]>('/music-orders/stores'),
+    parseReceipt: (params: {
+      store_account_id: number;
+      raw_text?: string;
+      file?: File | null;
+      signal?: AbortSignal;
+    }) => {
+      const formData = new FormData();
+      formData.append('store_account_id', String(params.store_account_id));
+      if (params.raw_text && params.raw_text.trim()) {
+        formData.append('raw_text', params.raw_text);
+      }
+      if (params.file) {
+        formData.append('file', params.file);
+      }
+      return request<MusicOrderParseResponse>('/music-orders/parse', {
+        method: 'POST',
+        body: formData,
+        ...(params.signal ? { signal: params.signal } : {}),
+      });
+    },
+    create: (payload: MusicOrderCreateRequest) =>
+      request<MusicOrderRead>('/music-orders', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    list: (params?: {
+      store_account_id?: number;
+      provider?: string;
+      include_excluded?: boolean;
+      signal?: AbortSignal;
+    }) => {
+      const searchParams = new URLSearchParams();
+      if (params?.store_account_id !== undefined) {
+        searchParams.append('store_account_id', String(params.store_account_id));
+      }
+      if (params?.provider) {
+        searchParams.append('provider', params.provider);
+      }
+      if (params?.include_excluded !== undefined) {
+        searchParams.append('include_excluded', String(params.include_excluded));
+      }
+      const qs = searchParams.toString();
+      return request<MusicOrderRead[]>(
+        qs ? `/music-orders?${qs}` : '/music-orders',
+        params?.signal ? { signal: params.signal } : undefined
+      );
+    },
+    sync: () =>
+      request<MusicOrderSyncResponse>('/music-orders/sync', {
+        method: 'POST',
+      }),
+    update: (orderId: number, payload: MusicOrderUpdateRequest) =>
+      request<MusicOrderRead>(`/music-orders/${orderId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }),
   },
 };

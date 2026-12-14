@@ -1,5 +1,6 @@
 from app.models.account_metadata import (
     AccountRole,
+    MUSIC_STORE_PROVIDERS,
     AccountMetadata,
     AccountMetadataBase,
     AccountMetadataCreate,
@@ -56,6 +57,7 @@ from app.models.price import (
     PriceRecordRead,
 )
 from app.models.firefly_cache import FireflySyncedSplit, FireflySyncState, FireflySyncJob
+from app.models.music_order import MusicOrder, MusicOrderTrack
 from app.models.receipt import (
     Receipt,
     ReceiptBase,
@@ -73,7 +75,7 @@ from app.models.receipt import (
 )
 
 __all__ = [
-    "AccountRole", "AccountMetadata", "AccountMetadataBase",
+    "AccountRole", "MUSIC_STORE_PROVIDERS", "AccountMetadata", "AccountMetadataBase",
     "AccountMetadataCreate", "AccountMetadataUpdate", "AccountMetadataRead",
     "RefundAccountMapping",
     "AssetAccountType", "AssetAccountMetadata", "AssetAccountMetadataBase",
@@ -92,4 +94,5 @@ __all__ = [
     "ReceiptItem", "ReceiptItemBase", "ReceiptItemCreate", "ReceiptItemRead", "ReceiptItemJournal",
     "RetiredReceiptPush",
     "ReceiptAttachment", "ReceiptAttachmentBase", "ReceiptPushRequest",
+    "MusicOrder", "MusicOrderTrack",
 ]

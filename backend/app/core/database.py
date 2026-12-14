@@ -51,6 +51,16 @@ def auto_migrate_sqlite_columns(target_engine=engine):
             meta_cols = [row[1] for row in cursor.fetchall()]
             if meta_cols and "business_types" not in meta_cols:
                 cursor.execute("ALTER TABLE account_metadata ADD COLUMN business_types TEXT DEFAULT '[]'")
+            if meta_cols and "music_store_provider" not in meta_cols:
+                cursor.execute("ALTER TABLE account_metadata ADD COLUMN music_store_provider TEXT")
+                cursor.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_account_metadata_music_store_provider ON account_metadata (music_store_provider)"
+                )
+            if meta_cols:
+                cursor.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_account_metadata_music_store_provider "
+                    "ON account_metadata (music_store_provider) WHERE music_store_provider IS NOT NULL"
+                )
 
             # Migrate company.default_category into business_types if empty, then clear default_category
             if comp_cols and "default_category" in comp_cols:

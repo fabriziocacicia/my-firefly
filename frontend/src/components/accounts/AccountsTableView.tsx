@@ -1,8 +1,8 @@
 import React from 'react';
-import { Building2, Tag as TagIcon } from 'lucide-react';
+import { Building2, Music, Tag as TagIcon } from 'lucide-react';
 import { FireflyExpenseAccount } from '../../types';
 import { BusinessTypePills } from './BusinessTypePills';
-import { AccountFilter, normalizeRole, ROLE_META } from './roleUtils';
+import { AccountFilter, getMusicStoreProviderLabel, normalizeRole, ROLE_META } from './roleUtils';
 
 interface AccountsTableViewProps {
   accounts: FireflyExpenseAccount[];
@@ -24,6 +24,7 @@ export const AccountsTableView: React.FC<AccountsTableViewProps> = ({
     filter === 'local_business' ||
     filter === 'ecommerce' ||
     filter === 'service';
+  const showProviderCol = filter === 'music_store';
 
   return (
     <div className="mt-6 overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
@@ -37,6 +38,7 @@ export const AccountsTableView: React.FC<AccountsTableViewProps> = ({
             )}
             {showBusinessTypesCol && <th className="py-3 px-4">Business Types</th>}
             {showCategoryCol && <th className="py-3 px-4">Category / Sector Tag</th>}
+            {showProviderCol && <th className="py-3 px-4">Provider</th>}
             <th className="py-3 px-4 text-right">Actions</th>
           </tr>
         </thead>
@@ -77,11 +79,21 @@ export const AccountsTableView: React.FC<AccountsTableViewProps> = ({
                 {showRoleCol && (
                   <td className="py-3 px-4 whitespace-nowrap">
                     {!isUnclassified ? (
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${roleMeta.tableBadgeClass}`}
-                      >
-                        {roleMeta.tableLabel}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${roleMeta.tableBadgeClass}`}
+                        >
+                          {roleMeta.tableLabel}
+                        </span>
+                        {effectiveRole === 'music_store' && acc.music_store_provider && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${roleMeta.tableCategoryBadgeClass}`}
+                          >
+                            <Music className="w-3 h-3 opacity-70" />
+                            {getMusicStoreProviderLabel(acc.music_store_provider)}
+                          </span>
+                        )}
+                      </div>
                     ) : (
                       <span className="text-slate-400 text-xs">—</span>
                     )}
@@ -123,6 +135,21 @@ export const AccountsTableView: React.FC<AccountsTableViewProps> = ({
                       >
                         <TagIcon className="w-3 h-3 opacity-70" />
                         {acc.category}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400 text-xs">—</span>
+                    )}
+                  </td>
+                )}
+
+                {showProviderCol && (
+                  <td className="py-3 px-4">
+                    {acc.music_store_provider ? (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${roleMeta.tableCategoryBadgeClass}`}
+                      >
+                        <Music className="w-3 h-3 opacity-70" />
+                        {getMusicStoreProviderLabel(acc.music_store_provider)}
                       </span>
                     ) : (
                       <span className="text-slate-400 text-xs">—</span>

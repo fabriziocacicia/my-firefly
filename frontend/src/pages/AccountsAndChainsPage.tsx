@@ -5,6 +5,7 @@ import {
   FireflyAssetAccount,
   FireflyRevenueAccount,
   Company,
+  MusicStoreProvider,
 } from '../types';
 import { AssetAccountsTab } from '../components/accounts/AssetAccountsTab';
 import { AssetAccountConfigModal } from '../components/accounts/AssetAccountConfigModal';
@@ -14,7 +15,7 @@ import { ChainFormModal } from '../components/accounts/ChainFormModal';
 import { ExpenseAccountsTab } from '../components/accounts/ExpenseAccountsTab';
 import { ChainsTab } from '../components/accounts/ChainsTab';
 import { RefundAccountsTab } from '../components/accounts/RefundAccountsTab';
-import { AccountFilter } from '../components/accounts/roleUtils';
+import { AccountFilter, normalizeRole } from '../components/accounts/roleUtils';
 import { AlertCircle, Building2, RefreshCw, RotateCcw, Store, Wallet } from 'lucide-react';
 
 const noAccounts: FireflyExpenseAccount[] = [];
@@ -125,6 +126,22 @@ export const AccountsAndChainsPage: React.FC = () => {
     });
     return Array.from(set);
   }, [companies, accounts]);
+
+  const assignedMusicProviders = useMemo(() => {
+    const map: Partial<Record<MusicStoreProvider, { accountId: number; accountName: string }>> = {};
+    for (const acc of accounts) {
+      if (
+        normalizeRole(acc.role, acc.company_id) === 'music_store' &&
+        acc.music_store_provider
+      ) {
+        map[acc.music_store_provider] = {
+          accountId: acc.id,
+          accountName: acc.name,
+        };
+      }
+    }
+    return map;
+  }, [accounts]);
 
   const openClassifyModal = (acc: FireflyExpenseAccount) => {
     setClassifyingAccount(acc);
@@ -287,6 +304,7 @@ export const AccountsAndChainsPage: React.FC = () => {
           companies={companies}
           categories={categories}
           allAvailableBusinessTypes={allExistingBusinessTypes}
+          assignedMusicProviders={assignedMusicProviders}
           onClose={() => setClassifyingAccount(null)}
           onSaved={loadData}
         />

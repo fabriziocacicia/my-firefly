@@ -37,6 +37,7 @@ class FireflyExpenseAccount(BaseModel):
     effective_business_types: List[str] = []
     company_id: Optional[int] = None
     company_name: Optional[str] = None
+    music_store_provider: Optional[str] = None
 
 
 @router.get("/status")
@@ -108,6 +109,7 @@ def _build_expense_account(
         effective_business_types=resolved.effective_business_types,
         company_id=resolved.company_id,
         company_name=resolved.company_name,
+        music_store_provider=resolved.music_store_provider,
     )
 
 
