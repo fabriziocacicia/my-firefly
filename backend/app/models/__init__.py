@@ -58,6 +58,12 @@ from app.models.price import (
 )
 from app.models.firefly_cache import FireflySyncedSplit, FireflySyncState, FireflySyncJob
 from app.models.music_order import MusicOrder, MusicOrderTrack
+from app.models.person import (
+    Person,
+    PersonAccountLink,
+    PersonAccountType,
+    PersonAccountTypeDecorator,
+)
 from app.models.receipt import (
     Receipt,
     ReceiptBase,
@@ -95,4 +101,5 @@ __all__ = [
     "RetiredReceiptPush",
     "ReceiptAttachment", "ReceiptAttachmentBase", "ReceiptPushRequest",
     "MusicOrder", "MusicOrderTrack",
+    "Person", "PersonAccountLink", "PersonAccountType", "PersonAccountTypeDecorator",
 ]

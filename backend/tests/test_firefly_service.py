@@ -845,6 +845,60 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.aclose()
 
+    async def test_get_default_currency_code_normalizes_and_caches(self):
+        calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            if request.method == "GET" and "/api/v1/currencies/default" in str(request.url):
+                calls += 1
+                return httpx.Response(
+                    200,
+                    json={"data": {"id": "8", "attributes": {"code": " usd "}}},
+                )
+            return httpx.Response(404)
+
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            first = await client.get_default_currency_code()
+            second = await client.get_default_currency_code()
+            self.assertEqual(first, "USD")
+            self.assertEqual(second, "USD")
+            self.assertEqual(calls, 1)
+        finally:
+            await client.aclose()
+
+    async def test_get_default_currency_code_falls_back_to_eur_without_caching_failure(self):
+        attempts = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal attempts
+            if request.method == "GET" and "/api/v1/currencies/default" in str(request.url):
+                attempts += 1
+                if attempts == 1:
+                    return httpx.Response(404)
+                if attempts == 2:
+                    return httpx.Response(200, json={"data": {"attributes": {"code": "   "}}})
+                return httpx.Response(200, json={"data": {"attributes": {"code": "gbp"}}})
+            return httpx.Response(404)
+
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            self.assertEqual(await client.get_default_currency_code(), "EUR")
+            self.assertEqual(await client.get_default_currency_code(), "EUR")
+            self.assertEqual(await client.get_default_currency_code(), "GBP")
+            self.assertEqual(attempts, 3)
+        finally:
+            await client.aclose()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,6 +19,7 @@ class FireflyClient:
         self.token = token or settings.FIREFLY_TOKEN
         self._client: Optional[httpx.AsyncClient] = client
         self._name_cache: dict[int, tuple[str, float]] = {}  # account_id -> (name, expires_at)
+        self._default_currency_cache: Optional[tuple[str, float]] = None
         self._cache_lock = asyncio.Lock()
         self._cache_ttl: float = 60.0
 
@@ -46,6 +47,38 @@ class FireflyClient:
         resp = await client.get(f"{self.base_url}/api/v1/about", headers=self.headers)
         resp.raise_for_status()
         return resp.json()
+
+    async def get_default_currency_code(self) -> str:
+        """Fetch and TTL-cache Firefly III's default currency code, falling back to 'EUR'."""
+        now = time.monotonic()
+        if self._default_currency_cache and self._default_currency_cache[1] > now:
+            return self._default_currency_cache[0]
+
+        async with self._cache_lock:
+            now = time.monotonic()
+            if self._default_currency_cache and self._default_currency_cache[1] > now:
+                return self._default_currency_cache[0]
+
+            try:
+                client = self._get_client()
+                resp = await client.get(
+                    f"{self.base_url}/api/v1/currencies/default",
+                    headers=self.headers,
+                )
+                if resp.status_code == 200:
+                    raw_code = (
+                        resp.json()
+                        .get("data", {})
+                        .get("attributes", {})
+                        .get("code")
+                    )
+                    if raw_code and str(raw_code).strip():
+                        normalized = str(raw_code).strip().upper()
+                        self._default_currency_cache = (normalized, now + self._cache_ttl)
+                        return normalized
+            except (httpx.HTTPError, ValueError):
+                pass
+            return "EUR"
 
     async def get_accounts(
         self, account_type: str = "expense", page: int = 1, limit: int = 50
