@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
+from app.api.v1.firefly import list_expense_accounts, list_liability_accounts
 from app.core.database import get_session
 from app.models.account_metadata import (
     AccountRole,
@@ -22,6 +23,10 @@ from app.services.classification import (
     resolve_account_classification,
 )
 from app.services.firefly import firefly_client
+from app.services.refund_account_proposals import (
+    RefundProposal,
+    propose_refund_accounts,
+)
 from app.services.refund_accounts import (
     firefly_account_sync_lock,
     retry_refund_account_history,
@@ -106,6 +111,16 @@ def list_refund_account_mappings(session: Session = Depends(get_session)):
         select(RefundAccountMapping).order_by(RefundAccountMapping.liability_account_id)
     ).all()
     return [_refund_mapping_response(mapping) for mapping in mappings]
+
+
+@router.get(
+    "/refund-mappings/proposals",
+    response_model=List[RefundProposal],
+)
+async def list_refund_account_proposals(session: Session = Depends(get_session)):
+    liabilities = await list_liability_accounts()
+    expense_accounts = await list_expense_accounts(session)
+    return propose_refund_accounts(session, liabilities, expense_accounts)
 
 
 @router.post(
