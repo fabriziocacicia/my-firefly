@@ -19,7 +19,7 @@ const json = (body: unknown, status = 200) => Response.json(body, { status });
 const mappingsPath = '/api/v1/accounts/refund-mappings';
 const proposalsPath = `${mappingsPath}/proposals`;
 
-function serve(mappings: RefundAccountMapping[], handle?: (path: string, method: string, body: any) => Response | undefined) {
+function serve(mappings: RefundAccountMapping[], handle?: (path: string, method: string, body: any) => Response | Promise<Response> | undefined) {
   const writes: unknown[] = [];
   spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     const path = String(url);
@@ -234,12 +234,14 @@ describe('suggested refund associations', () => {
   ];
   const suggestions = () => screen.queryByRole('region', { name: 'Suggested associations' });
 
-  it('shows why each store is suggested and confirms one with the same request as the form', async () => {
+  it('shows why each store is suggested, confirms one with the same request as the form and stops offering that store at once', async () => {
     let proposalReads = 0;
+    let releaseReload!: () => void;
+    const reloadReleased = new Promise<void>(resolve => { releaseReload = resolve; });
     const writes = serve([], (path, method, body) => {
       if (path === proposalsPath) {
         proposalReads += 1;
-        return json(proposalReads === 1 ? [
+        return proposalReads === 1 ? json([
           { liability_account_id: 51, candidates: [
             { store_account_id: 13, basis: 'evidence', evidence_count: 3, latest_evidence_date: '2026-11-20' },
             { store_account_id: 11, basis: 'name', evidence_count: 0, latest_evidence_date: null },
@@ -247,11 +249,11 @@ describe('suggested refund associations', () => {
           { liability_account_id: 52, candidates: [
             { store_account_id: 13, basis: 'evidence', evidence_count: 1, latest_evidence_date: '2026-10-02' },
           ], more_candidates: 0 },
-        ] : [
+        ]) : reloadReleased.then(() => json([
           { liability_account_id: 52, candidates: [
             { store_account_id: 12, basis: 'evidence', evidence_count: 1, latest_evidence_date: '2026-09-01' },
           ], more_candidates: 0 },
-        ]);
+        ]));
       }
       if (method === 'POST') return json(pair(body.liability_account_id, body.store_account_id), 201);
     });
@@ -267,8 +269,10 @@ describe('suggested refund associations', () => {
     fireEvent.click(section.getByRole('button', { name: 'Confirm Refunds Market (#51) with Corner shop (#13)' }));
     await screen.findByRole('article', { name: 'Refunds Market (#51)' });
     expect(writes).toEqual([['POST', mappingsPath, { liability_account_id: 51, store_account_id: 13 }]]);
+    await waitFor(() => expect(proposalReads).toBe(2));
+    expect(screen.queryByRole('button', { name: /^Confirm Refunds Market \(#52\) with / })).toBeNull();
+    releaseReload();
     await screen.findByRole('button', { name: 'Confirm Refunds Market (#52) with Market (#12)' });
-    expect(screen.queryByRole('button', { name: 'Confirm Refunds Market (#52) with Corner shop (#13)' })).toBeNull();
     expect(proposalReads).toBe(2);
   });
 

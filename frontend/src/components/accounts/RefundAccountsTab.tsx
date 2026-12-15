@@ -2,12 +2,11 @@ import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
 import type { FireflyExpenseAccount, FireflyLiabilityAccount, RefundAccountMapping } from '../../types';
 import { accountLabel } from './AccountCombobox';
-import { actionClass, panelClass, RefundAccountForm } from './RefundAccountForm';
+import { actionClass, errorMessage, panelClass, RefundAccountForm } from './RefundAccountForm';
 import { RefundSuggestions } from './RefundSuggestions';
 
 type Directory = { liabilities: FireflyLiabilityAccount[]; mappings: RefundAccountMapping[] };
 type RowAction = { id: number; kind: 'change' | 'remove' };
-const message = (error: unknown) => error instanceof Error ? error.message : 'Request failed';
 
 export function RefundAccountsTab({ stores }: { stores: FireflyExpenseAccount[] }) {
   const [data, setData] = useState<Directory | null>(null);
@@ -23,7 +22,7 @@ export function RefundAccountsTab({ stores }: { stores: FireflyExpenseAccount[] 
     let active = true;
     Promise.all([api.firefly.getLiabilityAccounts(), api.refundMappings.list()])
       .then(([liabilities, mappings]) => { if (active) setData({ liabilities, mappings }); })
-      .catch(error => { if (active) setReadError(message(error)); });
+      .catch(error => { if (active) setReadError(errorMessage(error)); });
     return () => { active = false; };
   }, [reload]);
 
@@ -42,7 +41,7 @@ export function RefundAccountsTab({ stores }: { stores: FireflyExpenseAccount[] 
       setAction(null);
       setNotice(success);
     } catch (error) {
-      setWriteError(message(error));
+      setWriteError(errorMessage(error));
       // Creation can commit before its history request fails. Re-read; never replay a write.
       try {
         const mappings = await api.refundMappings.list();
@@ -50,7 +49,7 @@ export function RefundAccountsTab({ stores }: { stores: FireflyExpenseAccount[] 
         setAction(current => mappings.some(m => m.liability_account_id === current?.id) ? current : null);
       } catch (readFailure) {
         setData(null);
-        setReadError(message(readFailure));
+        setReadError(errorMessage(readFailure));
         setAction(null);
       }
     } finally {

@@ -190,6 +190,10 @@ class RefundAccountProposalTests(unittest.TestCase):
             split(1, 100, 8),
             split(2, 101, 8),
             split(3, 102, 7),
+            # The chain-only match has the most purchases, so only its tier keeps it last.
+            split(4, 103, 10),
+            split(5, 104, 10),
+            split(6, 105, 10),
         )
         with Session(self.engine) as session:
             chain = Company(name="Esselunga")
@@ -238,6 +242,26 @@ class RefundAccountProposalTests(unittest.TestCase):
         self.assertEqual(
             [candidate["store_account_id"] for candidate in body[0]["candidates"]],
             [8, 7],
+        )
+
+    def test_name_fallback_ranks_by_purchases_when_another_liability_has_evidence(self):
+        self.add(
+            split(1, 100, 501),
+            split(2, 100, 7),
+            split(3, 101, 8),
+            split(4, 102, 8),
+        )
+
+        body = self.proposals(
+            [liability(501, "Refund Coop"), liability(502, "Refund Esselunga Roma")],
+            [store(7, "Coop"), store(8, "Roma Esselunga City"), store(9, "Esselunga City Roma")],
+        )
+
+        by_liability = {p["liability_account_id"]: p for p in body}
+        self.assertEqual(by_liability[501]["candidates"][0]["basis"], "evidence")
+        self.assertEqual(
+            [candidate["store_account_id"] for candidate in by_liability[502]["candidates"]],
+            [8, 9],
         )
 
     def test_name_fallback_does_not_suggest_without_words_or_a_match(self):

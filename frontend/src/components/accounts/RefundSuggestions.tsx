@@ -2,15 +2,14 @@ import { useEffect, useId, useState } from 'react';
 import { api } from '../../api/client';
 import type { FireflyExpenseAccount, FireflyLiabilityAccount, RefundProposal, RefundProposalCandidate } from '../../types';
 import { accountLabel } from './AccountCombobox';
-import { actionClass, panelClass } from './RefundAccountForm';
+import { actionClass, errorMessage, panelClass } from './RefundAccountForm';
 
-const message = (error: unknown) => error instanceof Error ? error.message : 'Request failed';
 const formatDate = (iso: string) => new Date(iso).toLocaleDateString('en-GB', {
   day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
 });
 
 function reason({ basis, evidence_count: count, latest_evidence_date: latest }: RefundProposalCandidate) {
-  if (basis === 'name' || !latest) return 'Name matches';
+  if (basis === 'name') return 'Name matches';
   return `${count} returned ${count === 1 ? 'purchase' : 'purchases'} from transactions at this store, latest ${formatDate(latest)}`;
 }
 
@@ -32,7 +31,7 @@ export function RefundSuggestions({ hidden, reload, liabilities, stores, onConfi
     let active = true;
     api.refundMappings.proposals()
       .then(result => { if (active) { setProposals(result); setError(''); } })
-      .catch(failure => { if (active) setError(message(failure)); });
+      .catch(failure => { if (active) setError(errorMessage(failure)); });
     return () => { active = false; };
   }, [reload, retry]);
 
