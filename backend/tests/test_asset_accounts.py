@@ -351,7 +351,19 @@ class AssetAccountsApiTests(unittest.TestCase):
 
             rev_res = self.client.get("/api/v1/firefly/revenue-accounts")
             self.assertEqual(rev_res.status_code, 200)
-            self.assertEqual(rev_res.json(), [{"id": 40, "name": "Acme Corp"}])
+            self.assertEqual(
+                rev_res.json(),
+                [
+                    {
+                        "id": 40,
+                        "name": "Acme Corp",
+                        "active": True,
+                        "currency_code": None,
+                        "person_id": None,
+                        "person_name": None,
+                    }
+                ],
+            )
 
     def test_recharge_meal_vouchers_success_and_guards(self):
         from unittest.mock import AsyncMock, patch

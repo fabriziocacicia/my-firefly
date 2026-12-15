@@ -7,7 +7,7 @@ from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 
-from app.core.database import create_db_and_tables
+from app.core.database import configure_sqlite_pragmas, create_db_and_tables
 
 
 SPLIT_SNAPSHOT_SQL = (
@@ -829,6 +829,112 @@ class CanonicalSchemaMigrationTests(unittest.TestCase):
                 inspector_down = inspect(engine)
                 meta_idx_down = {idx["name"] for idx in inspector_down.get_indexes("account_metadata")}
                 self.assertNotIn("uq_account_metadata_music_store_provider", meta_idx_down)
+            finally:
+                engine.dispose()
+
+    def test_0022_people_and_account_links_migration_and_constraints(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            url = f"sqlite:///{Path(tmpdir) / 'people_links.db'}"
+            cfg = _alembic_config(url)
+            command.upgrade(cfg, "0021_unique_music_store_provider")
+            engine = create_engine(url)
+            configure_sqlite_pragmas(engine, foreign_keys=True)
+            try:
+                command.upgrade(cfg, "0022_people_and_account_links")
+                inspector = inspect(engine)
+                tables = set(inspector.get_table_names())
+                self.assertIn("person", tables)
+                self.assertIn("person_account_link", tables)
+
+                person_idx = {idx["name"] for idx in inspector.get_indexes("person")}
+                self.assertIn("ix_person_normalized_name", person_idx)
+
+                link_idx = {idx["name"] for idx in inspector.get_indexes("person_account_link")}
+                self.assertIn("ix_person_account_link_person_id", link_idx)
+                self.assertIn("ix_person_account_link_account_type", link_idx)
+                self.assertIn("uq_person_account_link_type_currency", link_idx)
+
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            "INSERT INTO person (id, display_name, normalized_name, created_at, updated_at) "
+                            "VALUES "
+                            "(1, 'Enrico Casella', 'enrico casella', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP), "
+                            "(2, 'Martina Puccio', 'martina puccio', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                        )
+                    )
+
+                # 1. normalized_name must be unique
+                with self.assertRaises(IntegrityError):
+                    with engine.begin() as conn:
+                        conn.execute(
+                            text(
+                                "INSERT INTO person (id, display_name, normalized_name, created_at, updated_at) "
+                                "VALUES (3, 'Enrico  Casella', 'enrico casella', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                            )
+                        )
+
+                # 2. Multi-currency links for same person & type (EUR + USD) succeed
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            "INSERT INTO person_account_link "
+                            "(firefly_account_id, person_id, account_type, currency_code, created_at, updated_at) "
+                            "VALUES "
+                            "(6291662, 1, 'liability', 'EUR', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP), "
+                            "(6291663, 1, 'liability', 'USD', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                        )
+                    )
+
+                # 3. Duplicate (person_id, account_type, currency_code) rejected
+                with self.assertRaises(IntegrityError):
+                    with engine.begin() as conn:
+                        conn.execute(
+                            text(
+                                "INSERT INTO person_account_link "
+                                "(firefly_account_id, person_id, account_type, currency_code, created_at, updated_at) "
+                                "VALUES (999001, 1, 'liability', 'EUR', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                            )
+                        )
+
+                # 4. Same firefly_account_id cannot belong to two people (PK uniqueness)
+                with self.assertRaises(IntegrityError):
+                    with engine.begin() as conn:
+                        conn.execute(
+                            text(
+                                "INSERT INTO person_account_link "
+                                "(firefly_account_id, person_id, account_type, currency_code, created_at, updated_at) "
+                                "VALUES (6291662, 2, 'liability', 'EUR', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                            )
+                        )
+
+                # 5. Deleting person cascades to person_account_link
+                with engine.begin() as conn:
+                    conn.execute(text("DELETE FROM person WHERE id = 1"))
+                with engine.connect() as conn:
+                    remaining = conn.execute(
+                        text("SELECT COUNT(*) FROM person_account_link WHERE person_id = 1")
+                    ).scalar_one()
+                    self.assertEqual(remaining, 0)
+
+                # Downgrade removes both tables cleanly
+                command.downgrade(cfg, "0021_unique_music_store_provider")
+                inspector_down = inspect(engine)
+                tables_down = set(inspector_down.get_table_names())
+                self.assertNotIn("person", tables_down)
+                self.assertNotIn("person_account_link", tables_down)
+
+                # Verify SQLModel.metadata.create_all parity on a 0021 DB
+                create_db_and_tables(engine)
+                inspector_auto = inspect(engine)
+                self.assertIn("person", inspector_auto.get_table_names())
+                self.assertIn("person_account_link", inspector_auto.get_table_names())
+                auto_person_idx = {idx["name"] for idx in inspector_auto.get_indexes("person")}
+                self.assertIn("ix_person_normalized_name", auto_person_idx)
+                auto_link_idx = {
+                    idx["name"] for idx in inspector_auto.get_indexes("person_account_link")
+                }
+                self.assertIn("uq_person_account_link_type_currency", auto_link_idx)
             finally:
                 engine.dispose()
 

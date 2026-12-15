@@ -2,12 +2,16 @@ import unittest
 from datetime import date
 from unittest.mock import AsyncMock, patch
 
+from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
+from app.core.database import configure_sqlite_pragmas, get_session
+from app.main import app
 from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncedSplit
+from app.models.person import Person, PersonAccountLink, PersonAccountType
 from app.services.refund_accounts import (
     backfill_refund_account_history,
     retry_refund_account_history,
@@ -204,6 +208,60 @@ class RefundAccountHistoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Removing 1 cached journals deleted in Firefly: [571]", logs.output[0])
             self.assertEqual(session.exec(select(FireflySyncedSplit)).all(), [])
             self.assertEqual(mapping.history_status, "completed")
+
+
+class RefundAccountPersonMutualExclusionTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        configure_sqlite_pragmas(self.engine, foreign_keys=True)
+        SQLModel.metadata.create_all(self.engine)
+
+        def override_get_session():
+            with Session(self.engine) as session:
+                yield session
+
+        app.dependency_overrides[get_session] = override_get_session
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+        SQLModel.metadata.drop_all(self.engine)
+        self.engine.dispose()
+
+    def test_create_refund_mapping_rejects_liability_linked_to_person(self):
+        with Session(self.engine) as session:
+            person = Person(display_name="Martina Puccio", normalized_name="martina puccio")
+            session.add(person)
+            session.commit()
+            session.refresh(person)
+            session.add(
+                PersonAccountLink(
+                    firefly_account_id=6291689,
+                    person_id=person.id,
+                    account_type=PersonAccountType.LIABILITY,
+                    currency_code="EUR",
+                )
+            )
+            session.commit()
+
+        async def mock_get_account(account_id: int, expected_type=None):
+            if account_id == 6291689 and expected_type == "liabilities":
+                return {"id": "6291689", "attributes": {"type": "liabilities", "name": "IOU Martina Puccio"}}
+            if account_id == 77 and expected_type == "expense":
+                return {"id": "77", "attributes": {"type": "expense", "name": "Amazon"}}
+            return None
+
+        with patch("app.api.v1.accounts.firefly_client.get_account_by_id", new=AsyncMock(side_effect=mock_get_account)):
+            res = self.client.post(
+                "/api/v1/accounts/refund-mappings",
+                json={"liability_account_id": 6291689, "store_account_id": 77},
+            )
+            self.assertEqual(res.status_code, 409)
+            self.assertIn("person", res.json()["detail"].lower())
 
 
 if __name__ == "__main__":

@@ -194,6 +194,7 @@ class AccountMetadataUpdate(SQLModel):
     business_types: Optional[List[str]] = None
     company_id: Optional[int] = None
     music_store_provider: Optional[str] = None
+    person_id: Optional[int] = None
     notes: Optional[str] = None
 
 

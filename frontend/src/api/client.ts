@@ -10,7 +10,8 @@ import {
   VoucherRechargeRequest, VoucherRechargeResponse,
   ProductPriceHistoryResponse, ReceiptCreatePayload, ReceiptRecord, ReceiptAttachment,
   MusicStoreInfo, MusicOrderParseResponse, MusicOrderCreateRequest, MusicOrderRead,
-  MusicOrderUpdateRequest, MusicOrderSyncResponse
+  MusicOrderUpdateRequest, MusicOrderSyncResponse,
+  Person, PersonCreatePayload, PersonUpdatePayload, PersonAccountLinkCreate, PersonSuggestion
 } from '../types';
 
 const BASE_URL = '/api/v1';
@@ -84,7 +85,10 @@ export const api = {
     getExpenseAccount: (id: number) =>
       request<FireflyExpenseAccount>(`/firefly/expense-accounts/${id}`),
     getAssetAccounts: () => request<FireflyAssetAccount[]>('/firefly/asset-accounts'),
-    getRevenueAccounts: () => request<FireflyRevenueAccount[]>('/firefly/revenue-accounts'),
+    getRevenueAccounts: (includeInactive: boolean = false) =>
+      request<FireflyRevenueAccount[]>(
+        includeInactive ? '/firefly/revenue-accounts?include_inactive=true' : '/firefly/revenue-accounts'
+      ),
     getLiabilityAccounts: () => request<FireflyLiabilityAccount[]>('/firefly/liability-accounts'),
     getCategories: () => request<FireflyCategoryBrief[]>('/firefly/categories'),
   },
@@ -587,5 +591,43 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify(payload),
       }),
+  },
+
+  people: {
+    list: () => request<Person[]>('/people'),
+    get: (id: number) => request<Person>(`/people/${id}`),
+    create: (data: PersonCreatePayload) =>
+      request<Person>('/people', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    update: (id: number, data: PersonUpdatePayload) =>
+      request<Person>(`/people/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(data),
+      }),
+    delete: (id: number) =>
+      request<void>(`/people/${id}`, {
+        method: 'DELETE',
+      }),
+    addAccount: (personId: number, data: PersonAccountLinkCreate) =>
+      request<Person>(`/people/${personId}/accounts`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    bulkAddAccounts: (personId: number, accounts: PersonAccountLinkCreate[]) =>
+      request<Person>(`/people/${personId}/accounts/bulk`, {
+        method: 'POST',
+        body: JSON.stringify({ accounts }),
+      }),
+    removeAccount: (personId: number, fireflyAccountId: number) =>
+      request<void>(`/people/${personId}/accounts/${fireflyAccountId}`, {
+        method: 'DELETE',
+      }),
+    suggestions: (signal?: AbortSignal) =>
+      request<PersonSuggestion[]>(
+        '/people/suggestions',
+        signal ? { signal } : undefined
+      ),
   },
 };

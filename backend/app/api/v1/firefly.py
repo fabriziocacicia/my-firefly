@@ -15,6 +15,8 @@ from app.services.classification import (
 from app.models.company import CompanyAccountLink
 from app.models.account_metadata import AccountMetadata, AccountRole
 from app.models.asset_account import AssetAccountMetadata, AssetAccountType
+from app.models.person import PersonAccountType
+from app.services.people import load_person_link_map
 from app.services.vouchers import compute_voucher_balance_status, to_cents
 
 router = APIRouter(prefix="/firefly", tags=["Firefly Sync"])
@@ -38,6 +40,9 @@ class FireflyExpenseAccount(BaseModel):
     company_id: Optional[int] = None
     company_name: Optional[str] = None
     music_store_provider: Optional[str] = None
+    currency_code: Optional[str] = None
+    person_id: Optional[int] = None
+    person_name: Optional[str] = None
 
 
 @router.get("/status")
@@ -110,6 +115,9 @@ def _build_expense_account(
         company_id=resolved.company_id,
         company_name=resolved.company_name,
         music_store_provider=resolved.music_store_provider,
+        currency_code=attr.get("currency_code"),
+        person_id=resolved.person_id,
+        person_name=resolved.person_name,
     )
 
 
@@ -137,6 +145,7 @@ async def list_expense_accounts(session: Session = Depends(get_session)):
         )
     ).all()
     link_map = {link.firefly_account_id: link for link in links}
+    person_link_map = load_person_link_map(session, PersonAccountType.EXPENSE)
 
     results: List[FireflyExpenseAccount] = []
     for acc in accounts:
@@ -146,6 +155,7 @@ async def list_expense_accounts(session: Session = Depends(get_session)):
             resolved = resolve_account_classification(
                 meta_map.get(acc_id),
                 link_map.get(acc_id),
+                person_link=person_link_map.get(acc_id),
             )
             results.append(_build_expense_account(acc_id, attr, resolved))
         except (ValueError, TypeError):
@@ -184,8 +194,11 @@ async def get_expense_account(
         .where(CompanyAccountLink.firefly_account_id == account_id)
         .options(selectinload(CompanyAccountLink.company))
     ).first()
+    person_link = load_person_link_map(
+        session, PersonAccountType.EXPENSE, account_id=account_id
+    ).get(account_id)
 
-    resolved = resolve_account_classification(meta, link)
+    resolved = resolve_account_classification(meta, link, person_link=person_link)
     return _build_expense_account(account_id, attr, resolved)
 
 
@@ -210,30 +223,55 @@ class FireflyAssetAccount(BaseModel):
 class FireflyRevenueAccountBrief(BaseModel):
     id: int
     name: str
+    active: bool = True
+    currency_code: Optional[str] = None
+    person_id: Optional[int] = None
+    person_name: Optional[str] = None
 
 
 class FireflyLiabilityAccount(BaseModel):
     id: int
     name: str
     active: bool
+    currency_code: Optional[str] = None
+    liability_type: Optional[str] = None
+    current_balance: Optional[str] = None
+    person_id: Optional[int] = None
+    person_name: Optional[str] = None
 
 
 @router.get("/liability-accounts", response_model=List[FireflyLiabilityAccount])
-async def list_liability_accounts():
+async def list_liability_accounts(session: Session = Depends(get_session)):
     """Include inactive liabilities so confirmed associations still have names."""
     try:
         accounts = await firefly_client.get_all_liability_accounts()
     except (httpx.HTTPError, RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=f"Firefly API error: {exc}") from exc
+    person_link_map = load_person_link_map(session, PersonAccountType.LIABILITY)
     try:
-        return [
-            FireflyLiabilityAccount(
-                id=account["id"],
-                name=account["attributes"]["name"],
-                active=account["attributes"]["active"],
+        results: List[FireflyLiabilityAccount] = []
+        for account in accounts:
+            acc_id = int(account["id"])
+            attrs = account["attributes"]
+            person_link = person_link_map.get(acc_id)
+            balance = attrs.get("current_balance")
+            results.append(
+                FireflyLiabilityAccount(
+                    id=acc_id,
+                    name=attrs["name"],
+                    active=attrs["active"],
+                    currency_code=attrs.get("currency_code"),
+                    liability_type=attrs.get("liability_type"),
+                    current_balance=str(balance) if balance is not None else None,
+                    person_id=person_link.person_id if person_link else None,
+                    person_name=(
+                        person_link.person.display_name
+                        if person_link and person_link.person
+                        else None
+                    ),
+                )
             )
-            for account in accounts
-        ]
+        return results
     except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=502, detail="Invalid Firefly liability account data") from exc
 
@@ -324,28 +362,43 @@ async def list_asset_accounts(session: Session = Depends(get_session)):
 
 
 @router.get("/revenue-accounts", response_model=List[FireflyRevenueAccountBrief])
-async def list_revenue_accounts():
+async def list_revenue_accounts(
+    include_inactive: bool = Query(False),
+    session: Session = Depends(get_session),
+):
     try:
         accounts = await firefly_client.get_all_revenue_accounts()
-        results: List[FireflyRevenueAccountBrief] = []
-        for acc in accounts:
-            try:
-                attr = acc.get("attributes", {})
-                if not bool(attr.get("active", True)):
-                    continue
-                acc_id = int(acc.get("id"))
-                results.append(
-                    FireflyRevenueAccountBrief(
-                        id=acc_id,
-                        name=attr.get("name") or f"Revenue #{acc_id}",
-                    )
-                )
-            except (ValueError, TypeError):
-                continue
-        results.sort(key=lambda x: x.name.lower())
-        return results
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Firefly API error: {str(e)}")
+
+    person_link_map = load_person_link_map(session, PersonAccountType.REVENUE)
+    results: List[FireflyRevenueAccountBrief] = []
+    for acc in accounts:
+        try:
+            attr = acc.get("attributes", {})
+            active = bool(attr.get("active", True))
+            if not include_inactive and not active:
+                continue
+            acc_id = int(acc.get("id"))
+            person_link = person_link_map.get(acc_id)
+            results.append(
+                FireflyRevenueAccountBrief(
+                    id=acc_id,
+                    name=attr.get("name") or f"Revenue #{acc_id}",
+                    active=active,
+                    currency_code=attr.get("currency_code"),
+                    person_id=person_link.person_id if person_link else None,
+                    person_name=(
+                        person_link.person.display_name
+                        if person_link and person_link.person
+                        else None
+                    ),
+                )
+            )
+        except (ValueError, TypeError):
+            continue
+    results.sort(key=lambda x: x.name.lower())
+    return results
 
 
 @router.get("/categories", response_model=List[FireflyCategoryBrief])

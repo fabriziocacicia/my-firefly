@@ -2,6 +2,7 @@ import React from 'react';
 import { Building2, Music, Tag as TagIcon } from 'lucide-react';
 import { FireflyExpenseAccount } from '../../types';
 import { BusinessTypePills } from './BusinessTypePills';
+import { PersonLinkBadge } from './PersonLinkBadge';
 import { AccountFilter, getMusicStoreProviderLabel, normalizeRole, ROLE_META } from './roleUtils';
 
 interface AccountsTableViewProps {
@@ -25,6 +26,7 @@ export const AccountsTableView: React.FC<AccountsTableViewProps> = ({
     filter === 'ecommerce' ||
     filter === 'service';
   const showProviderCol = filter === 'music_store';
+  const showPersonCol = filter === 'person';
 
   return (
     <div className="mt-6 overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
@@ -39,6 +41,7 @@ export const AccountsTableView: React.FC<AccountsTableViewProps> = ({
             {showBusinessTypesCol && <th className="py-3 px-4">Business Types</th>}
             {showCategoryCol && <th className="py-3 px-4">Category / Sector Tag</th>}
             {showProviderCol && <th className="py-3 px-4">Provider</th>}
+            {showPersonCol && <th className="py-3 px-4">Linked Person</th>}
             <th className="py-3 px-4 text-right">Actions</th>
           </tr>
         </thead>
@@ -92,6 +95,9 @@ export const AccountsTableView: React.FC<AccountsTableViewProps> = ({
                             <Music className="w-3 h-3 opacity-70" />
                             {getMusicStoreProviderLabel(acc.music_store_provider)}
                           </span>
+                        )}
+                        {effectiveRole === 'person' && (
+                          <PersonLinkBadge personName={acc.person_name} />
                         )}
                       </div>
                     ) : (
@@ -154,6 +160,12 @@ export const AccountsTableView: React.FC<AccountsTableViewProps> = ({
                     ) : (
                       <span className="text-slate-400 text-xs">—</span>
                     )}
+                  </td>
+                )}
+
+                {showPersonCol && (
+                  <td className="py-3 px-4">
+                    <PersonLinkBadge personName={acc.person_name} />
                   </td>
                 )}
 
