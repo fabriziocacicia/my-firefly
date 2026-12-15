@@ -9,7 +9,7 @@ from sqlmodel import Session, SQLModel, create_engine, select
 from app.core.database import configure_sqlite_pragmas, get_session
 from app.main import app
 from app.models.account_metadata import AccountMetadata, AccountRole, RefundAccountMapping
-from app.models.company import Company
+from app.models.company import Company, CompanyAccountLink
 from app.models.person import Person, PersonAccountLink, PersonAccountType
 from app.services.people import (
     get_person_account_for_currency,
@@ -540,6 +540,308 @@ class PeopleApiAndServiceTests(unittest.TestCase):
                 [(p.id, link.firefly_account_id) for p, link in eur_liabilities],
                 [(alberto["id"], 6291689), (enrico["id"], 6291662)],
             )
+
+    def test_smart_suggest_grouping_exclusions_attach_and_slot_conflicts(self):
+        with Session(self.engine) as session:
+            # Existing person Enrico Casella with EUR liability already linked
+            enrico = Person(display_name="Enrico Casella", normalized_name="enrico casella")
+            session.add(enrico)
+            session.commit()
+            session.refresh(enrico)
+            enrico_id = enrico.id
+            session.add(
+                PersonAccountLink(
+                    firefly_account_id=6291662,
+                    person_id=enrico_id,
+                    account_type=PersonAccountType.LIABILITY,
+                    currency_code="EUR",
+                )
+            )
+            # Refund mapping liability must be excluded
+            session.add(RefundAccountMapping(liability_account_id=6291688, store_account_id=50))
+            # Legacy unlinked Person expense account (included even without IOU/Margins)
+            session.add(AccountMetadata(firefly_account_id=201, role=AccountRole.PERSON))
+            # Non-person classified expense account colliding with IOU name (must be excluded)
+            session.add(
+                AccountMetadata(
+                    firefly_account_id=202,
+                    role=AccountRole.SERVICE,
+                    category="Subscriptions",
+                )
+            )
+            # CompanyAccountLink without AccountMetadata override (must be excluded)
+            comp = Company(name="SomeChain")
+            session.add(comp)
+            session.commit()
+            session.refresh(comp)
+            session.add(CompanyAccountLink(firefly_account_id=203, company_id=comp.id))
+            session.commit()
+
+        self.firefly_accounts = {
+            # Already linked to Enrico -> excluded
+            6291662: {
+                "id": "6291662",
+                "attributes": {
+                    "type": "liabilities",
+                    "name": "IOU Enrico Casella",
+                    "active": True,
+                    "currency_code": "EUR",
+                    "liability_type": "debt",
+                },
+            },
+            # Attach to Enrico (USD slot free)
+            6291663: {
+                "id": "6291663",
+                "attributes": {
+                    "type": "liabilities",
+                    "name": "IOU Enrico Casella USD",
+                    "active": True,
+                    "currency_code": "USD",
+                    "liability_type": "debt",
+                },
+            },
+            # Attach to Enrico (EUR revenue slot free)
+            6291777: {
+                "id": "6291777",
+                "attributes": {
+                    "type": "revenue",
+                    "name": "Margins Enrico Casella",
+                    "active": True,
+                    "currency_code": "EUR",
+                },
+            },
+            # Attach to Enrico (EUR liability slot CONFLICT because 6291662 already linked)
+            6291779: {
+                "id": "6291779",
+                "attributes": {
+                    "type": "liabilities",
+                    "name": "IOU: Enrico Casella",
+                    "active": True,
+                    "currency_code": "EUR",
+                    "liability_type": "debt",
+                },
+            },
+            # Create new: Christian Colletti ("Margins:" + "IOU ")
+            6291588: {
+                "id": "6291588",
+                "attributes": {
+                    "type": "liabilities",
+                    "name": "IOU Christian Colletti",
+                    "active": True,
+                    "currency_code": "EUR",
+                    "liability_type": "debt",
+                },
+            },
+            6291589: {
+                "id": "6291589",
+                "attributes": {
+                    "type": "revenue",
+                    "name": "Margins: Christian Colletti",
+                    "active": True,
+                    "currency_code": "EUR",
+                },
+            },
+            # Create new: Martina Puccio (Expense + IOU + Margins)
+            101: {
+                "id": "101",
+                "attributes": {
+                    "type": "expense",
+                    "name": "Martina Puccio",
+                    "active": True,
+                    "currency_code": "EUR",
+                },
+            },
+            6291689: {
+                "id": "6291689",
+                "attributes": {
+                    "type": "liabilities",
+                    "name": "IOU Martina Puccio",
+                    "active": True,
+                    "currency_code": "EUR",
+                    "liability_type": "debt",
+                },
+            },
+            6291692: {
+                "id": "6291692",
+                "attributes": {
+                    "type": "revenue",
+                    "name": "Margins Martina Puccio",
+                    "active": True,
+                    "currency_code": "EUR",
+                },
+            },
+            # Create new: Marco Rossi (legacy AccountRole.PERSON without IOU/Margins)
+            201: {
+                "id": "201",
+                "attributes": {
+                    "type": "expense",
+                    "name": "Marco Rossi",
+                    "active": True,
+                    "currency_code": "EUR",
+                },
+            },
+            # Create new: Duplicato Test (intra-group EUR liability conflict)
+            6291901: {
+                "id": "6291901",
+                "attributes": {
+                    "type": "liabilities",
+                    "name": "IOU Duplicato Test",
+                    "active": True,
+                    "currency_code": "EUR",
+                    "liability_type": "debt",
+                },
+            },
+            6291902: {
+                "id": "6291902",
+                "attributes": {
+                    "type": "liabilities",
+                    "name": "IOU: Duplicato Test",
+                    "active": True,
+                    "currency_code": "EUR",
+                    "liability_type": "debt",
+                },
+            },
+            # Exclusions:
+            # - Refund mapping liability
+            6291688: {
+                "id": "6291688",
+                "attributes": {
+                    "type": "liabilities",
+                    "name": "IOU Refund Mapped",
+                    "active": True,
+                    "currency_code": "EUR",
+                    "liability_type": "debt",
+                },
+            },
+            # - Liability starting with Refund
+            6291910: {
+                "id": "6291910",
+                "attributes": {
+                    "type": "liabilities",
+                    "name": "Refunds Apple",
+                    "active": True,
+                    "currency_code": "EUR",
+                    "liability_type": "debt",
+                },
+            },
+            # - Loan liability
+            6291575: {
+                "id": "6291575",
+                "attributes": {
+                    "type": "liabilities",
+                    "name": "IOU Revolut Loan",
+                    "active": True,
+                    "currency_code": "EUR",
+                    "liability_type": "loan",
+                },
+            },
+            # - Inactive account
+            6291911: {
+                "id": "6291911",
+                "attributes": {
+                    "type": "liabilities",
+                    "name": "IOU Inactive Friend",
+                    "active": False,
+                    "currency_code": "EUR",
+                    "liability_type": "debt",
+                },
+            },
+            # - Unrelated unclassified store expense
+            301: {
+                "id": "301",
+                "attributes": {
+                    "type": "expense",
+                    "name": "Esselunga",
+                    "active": True,
+                    "currency_code": "EUR",
+                },
+            },
+            # - Non-person classified expense colliding in name with Christian Colletti
+            202: {
+                "id": "202",
+                "attributes": {
+                    "type": "expense",
+                    "name": "Christian Colletti",
+                    "active": True,
+                    "currency_code": "EUR",
+                },
+            },
+            # - Chain-linked expense colliding in name with Martina Puccio
+            203: {
+                "id": "203",
+                "attributes": {
+                    "type": "expense",
+                    "name": "Martina Puccio",
+                    "active": True,
+                    "currency_code": "EUR",
+                },
+            },
+        }
+
+        with self._mock_firefly():
+            res = self.client.get("/api/v1/people/suggestions")
+            self.assertEqual(res.status_code, 200, res.text)
+            suggestions = res.json()
+
+        # Sorted: attach_existing first, then create_new alphabetically
+        self.assertEqual(
+            [(s["mode"], s["suggested_name"]) for s in suggestions],
+            [
+                ("attach_existing", "Enrico Casella"),
+                ("create_new", "Christian Colletti"),
+                ("create_new", "Duplicato Test"),
+                ("create_new", "Marco Rossi"),
+                ("create_new", "Martina Puccio"),
+            ],
+        )
+
+        # Enrico attach_existing: 3 unlinked accounts, EUR liability flagged as slot conflict
+        enrico_sug = suggestions[0]
+        self.assertEqual(enrico_sug["existing_person_id"], enrico_id)
+        enrico_by_id = {a["firefly_account_id"]: a for a in enrico_sug["accounts"]}
+        self.assertEqual(set(enrico_by_id.keys()), {6291663, 6291777, 6291779})
+        self.assertFalse(enrico_by_id[6291663]["slot_conflict"])
+        self.assertTrue(enrico_by_id[6291663]["selected_by_default"])
+        self.assertFalse(enrico_by_id[6291777]["slot_conflict"])
+        self.assertTrue(enrico_by_id[6291777]["selected_by_default"])
+        self.assertTrue(enrico_by_id[6291779]["slot_conflict"])
+        self.assertFalse(enrico_by_id[6291779]["selected_by_default"])
+        self.assertIsNotNone(enrico_by_id[6291779]["conflict_reason"])
+
+        # Christian Colletti: excluded 202 (service) -> only 6291588 & 6291589
+        christian_sug = suggestions[1]
+        self.assertEqual(
+            [a["firefly_account_id"] for a in christian_sug["accounts"]],
+            [6291588, 6291589],
+        )
+
+        # Duplicato Test: intra-group conflict on second EUR liability
+        dup_sug = suggestions[2]
+        self.assertEqual(len(dup_sug["accounts"]), 2)
+        self.assertFalse(dup_sug["accounts"][0]["slot_conflict"])
+        self.assertTrue(dup_sug["accounts"][0]["selected_by_default"])
+        self.assertTrue(dup_sug["accounts"][1]["slot_conflict"])
+        self.assertFalse(dup_sug["accounts"][1]["selected_by_default"])
+
+        # Martina Puccio: excluded 203 (chain) -> expense 101 + IOU 6291689 + Margins 6291692
+        martina_sug = suggestions[4]
+        self.assertEqual(
+            [a["firefly_account_id"] for a in martina_sug["accounts"]],
+            [101, 6291689, 6291692],
+        )
+
+        # Read-only invariant: zero DB writes performed
+        with Session(self.engine) as session:
+            self.assertEqual(len(session.exec(select(Person)).all()), 1)
+            self.assertEqual(len(session.exec(select(PersonAccountLink)).all()), 1)
+
+    def test_smart_suggest_returns_502_when_firefly_unreachable(self):
+        with patch(
+            "app.services.people.firefly_client.get_all_expense_accounts",
+            new=AsyncMock(side_effect=httpx.ConnectError("offline")),
+        ):
+            res = self.client.get("/api/v1/people/suggestions")
+            self.assertEqual(res.status_code, 502)
 
 
 if __name__ == "__main__":

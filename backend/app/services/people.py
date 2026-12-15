@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any, Optional, Sequence
 
@@ -10,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from app.models.account_metadata import AccountMetadata, AccountRole, RefundAccountMapping
+from app.models.company import CompanyAccountLink
 from app.models.person import Person, PersonAccountLink, PersonAccountType
 from app.services.firefly import firefly_client
 
@@ -336,3 +338,273 @@ def list_people_with_account_type(
         .order_by(Person.normalized_name)
     ).all()
     return list(rows)
+
+
+_KNOWN_TRAILING_CURRENCY_TOKENS = {"EUR", "USD", "GBP", "CHF", "CAD", "AUD", "JPY"}
+_LIABILITY_PREFIX_RE = re.compile(r"^iou(?::\s*|\s+)(.+)$", re.IGNORECASE)
+_REVENUE_PREFIX_RE = re.compile(r"^margins(?::\s*|\s+)(.+)$", re.IGNORECASE)
+_SUGGEST_TYPE_ORDER = {
+    PersonAccountType.EXPENSE: 0,
+    PersonAccountType.LIABILITY: 1,
+    PersonAccountType.REVENUE: 2,
+}
+
+
+def extract_person_candidate_name(
+    raw_name: str,
+    account_type: PersonAccountType,
+    currency_code: Optional[str] = None,
+) -> Optional[str]:
+    """Strip IOU/Margins prefixes and trailing ISO currency suffixes into a candidate person name."""
+    cleaned = raw_name.strip()
+    if not cleaned:
+        return None
+
+    if account_type == PersonAccountType.LIABILITY:
+        if cleaned.lower().startswith("refund"):
+            return None
+        match = _LIABILITY_PREFIX_RE.match(cleaned)
+        if not match:
+            return None
+        cleaned = match.group(1)
+    elif account_type == PersonAccountType.REVENUE:
+        match = _REVENUE_PREFIX_RE.match(cleaned)
+        if not match:
+            return None
+        cleaned = match.group(1)
+
+    cleaned = cleaned.strip(" :-")
+    tokens = cleaned.split()
+    if len(tokens) >= 2:
+        last = tokens[-1]
+        expected_currency = currency_code.strip().upper() if currency_code else None
+        if last.isalpha() and len(last) == 3 and (
+            (expected_currency and last.upper() == expected_currency)
+            or last in _KNOWN_TRAILING_CURRENCY_TOKENS
+        ):
+            tokens = tokens[:-1]
+
+    result = " ".join(tokens).strip(" :-")
+    return result or None
+
+
+async def suggest_people_from_firefly(session: Session) -> list[dict[str, Any]]:
+    """
+    Scan live Firefly expense, liability, and revenue accounts read-only and group
+    unlinked person candidates into attach_existing / create_new suggestions.
+    """
+    try:
+        expense_accounts, liability_accounts, revenue_accounts = await asyncio.gather(
+            firefly_client.get_all_expense_accounts(),
+            firefly_client.get_all_liability_accounts(),
+            firefly_client.get_all_revenue_accounts(),
+        )
+    except (httpx.HTTPError, RuntimeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Unable to fetch Firefly accounts for suggestions: {exc}",
+        ) from exc
+
+    existing_links = session.exec(select(PersonAccountLink)).all()
+    linked_ids = {link.firefly_account_id for link in existing_links}
+    occupied_slots_by_person: dict[int, set[tuple[PersonAccountType, str]]] = {}
+    for link in existing_links:
+        occupied_slots_by_person.setdefault(link.person_id, set()).add(
+            (link.account_type, link.currency_code)
+        )
+
+    refund_liability_ids = {
+        row.liability_account_id for row in session.exec(select(RefundAccountMapping)).all()
+    }
+    people_by_norm = {
+        person.normalized_name: person for person in session.exec(select(Person)).all()
+    }
+    meta_by_id = {
+        meta.firefly_account_id: meta for meta in session.exec(select(AccountMetadata)).all()
+    }
+    company_link_ids = {
+        row.firefly_account_id for row in session.exec(select(CompanyAccountLink)).all()
+    }
+
+    default_currency_cache: Optional[str] = None
+
+    async def _resolve_currency(raw_currency: Optional[str]) -> str:
+        nonlocal default_currency_cache
+        if raw_currency and str(raw_currency).strip():
+            return str(raw_currency).strip().upper()
+        if default_currency_cache is None:
+            default_currency_cache = await firefly_client.get_default_currency_code()
+        return normalize_currency_code(raw_currency, default_currency_cache)
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    discovered_iou_margin_groups: set[str] = set()
+
+    for raw_list, acc_type in (
+        (liability_accounts, PersonAccountType.LIABILITY),
+        (revenue_accounts, PersonAccountType.REVENUE),
+    ):
+        for acc in raw_list:
+            try:
+                acc_id = int(acc.get("id"))
+            except (TypeError, ValueError):
+                continue
+            attrs = acc.get("attributes", {})
+            if not bool(attrs.get("active", True)):
+                continue
+            if acc_id in linked_ids:
+                continue
+            if acc_type == PersonAccountType.LIABILITY:
+                if acc_id in refund_liability_ids:
+                    continue
+                if str(attrs.get("liability_type") or "").strip().lower() == "loan":
+                    continue
+
+            name = str(attrs.get("name") or "").strip()
+            raw_currency = attrs.get("currency_code")
+            candidate_name = extract_person_candidate_name(
+                name, acc_type, str(raw_currency) if raw_currency else None
+            )
+            if not candidate_name:
+                continue
+
+            currency_code = await _resolve_currency(raw_currency)
+            norm = normalize_person_name(candidate_name)
+            if not norm:
+                continue
+
+            discovered_iou_margin_groups.add(norm)
+            grouped.setdefault(norm, []).append(
+                {
+                    "firefly_account_id": acc_id,
+                    "account_type": acc_type,
+                    "account_name": name,
+                    "currency_code": currency_code,
+                    "candidate_name": candidate_name,
+                }
+            )
+
+    for acc in expense_accounts:
+        try:
+            acc_id = int(acc.get("id"))
+        except (TypeError, ValueError):
+            continue
+        attrs = acc.get("attributes", {})
+        if not bool(attrs.get("active", True)):
+            continue
+        if acc_id in linked_ids:
+            continue
+
+        meta = meta_by_id.get(acc_id)
+        if meta is not None:
+            if meta.role not in (AccountRole.PERSON, AccountRole.UNCLASSIFIED):
+                continue
+        elif acc_id in company_link_ids:
+            continue
+
+        name = str(attrs.get("name") or "").strip()
+        raw_currency = attrs.get("currency_code")
+        candidate_name = extract_person_candidate_name(
+            name,
+            PersonAccountType.EXPENSE,
+            str(raw_currency) if raw_currency else None,
+        )
+        if not candidate_name:
+            continue
+        norm = normalize_person_name(candidate_name)
+        if not norm:
+            continue
+
+        is_person_role = meta is not None and meta.role == AccountRole.PERSON
+        if not (
+            is_person_role
+            or norm in people_by_norm
+            or norm in discovered_iou_margin_groups
+        ):
+            continue
+
+        currency_code = await _resolve_currency(raw_currency)
+        grouped.setdefault(norm, []).append(
+            {
+                "firefly_account_id": acc_id,
+                "account_type": PersonAccountType.EXPENSE,
+                "account_name": name,
+                "currency_code": currency_code,
+                "candidate_name": candidate_name,
+            }
+        )
+
+    suggestions: list[dict[str, Any]] = []
+    for norm, candidates in grouped.items():
+        candidates.sort(
+            key=lambda item: (
+                _SUGGEST_TYPE_ORDER.get(item["account_type"], 99),
+                item["currency_code"],
+                item["firefly_account_id"],
+            )
+        )
+
+        existing_person = people_by_norm.get(norm)
+        if existing_person is not None:
+            mode = "attach_existing"
+            existing_person_id = existing_person.id
+            suggested_name = existing_person.display_name
+            initial_occupied = occupied_slots_by_person.get(existing_person.id, set())
+        else:
+            mode = "create_new"
+            existing_person_id = None
+            preferred = sorted(
+                candidates,
+                key=lambda item: (
+                    _SUGGEST_TYPE_ORDER.get(item["account_type"], 99),
+                    0 if item["currency_code"] == "EUR" else 1,
+                    item["firefly_account_id"],
+                ),
+            )
+            suggested_name = preferred[0]["candidate_name"]
+            initial_occupied = set()
+
+        claimed_slots = set(initial_occupied)
+        annotated_accounts: list[dict[str, Any]] = []
+        for item in candidates:
+            slot = (item["account_type"], item["currency_code"])
+            if slot in initial_occupied:
+                slot_conflict = True
+                conflict_reason = (
+                    f"Person already has a linked {item['account_type'].value} account "
+                    f"for {item['currency_code']}"
+                )
+            elif slot in claimed_slots:
+                slot_conflict = True
+                conflict_reason = (
+                    f"Duplicate {item['account_type'].value} suggestion for "
+                    f"{item['currency_code']}"
+                )
+            else:
+                slot_conflict = False
+                conflict_reason = None
+                claimed_slots.add(slot)
+
+            annotated_accounts.append(
+                {
+                    "firefly_account_id": item["firefly_account_id"],
+                    "account_type": item["account_type"],
+                    "account_name": item["account_name"],
+                    "currency_code": item["currency_code"],
+                    "slot_conflict": slot_conflict,
+                    "conflict_reason": conflict_reason,
+                    "selected_by_default": not slot_conflict,
+                }
+            )
+
+        suggestions.append(
+            {
+                "mode": mode,
+                "existing_person_id": existing_person_id,
+                "suggested_name": suggested_name,
+                "normalized_name": norm,
+                "accounts": annotated_accounts,
+            }
+        )
+
+    suggestions.sort(key=lambda s: (0 if s["mode"] == "attach_existing" else 1, s["normalized_name"]))
+    return suggestions

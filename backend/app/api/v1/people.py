@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -17,6 +17,7 @@ from app.services.people import (
     fetch_firefly_account_lookup,
     normalize_person_name,
     prepare_resolved_account_links,
+    suggest_people_from_firefly,
     unlink_person_account,
 )
 
@@ -61,6 +62,23 @@ class PersonRead(BaseModel):
     updated_at: datetime
     firefly_enriched: bool = True
     accounts: List[PersonAccountLinkRead] = []
+
+
+class PersonSuggestedAccountRead(BaseModel):
+    firefly_account_id: int
+    account_type: PersonAccountType
+    account_name: str
+    currency_code: str
+    slot_conflict: bool
+    conflict_reason: Optional[str] = None
+    selected_by_default: bool
+
+
+class PersonSuggestionRead(BaseModel):
+    mode: Literal["attach_existing", "create_new"]
+    existing_person_id: Optional[int] = None
+    suggested_name: str
+    accounts: List[PersonSuggestedAccountRead] = []
 
 
 _TYPE_SORT_ORDER = {
@@ -143,6 +161,11 @@ async def list_people(session: Session = Depends(get_session)):
     }
     lookup, enriched = await fetch_firefly_account_lookup(required_types)
     return [_build_person_read(person, lookup, enriched) for person in people]
+
+
+@router.get("/suggestions", response_model=List[PersonSuggestionRead])
+async def get_person_suggestions(session: Session = Depends(get_session)):
+    return await suggest_people_from_firefly(session)
 
 
 @router.get("/{person_id}", response_model=PersonRead)
