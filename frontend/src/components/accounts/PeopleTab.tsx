@@ -18,6 +18,7 @@ import {
   PersonAccountType,
 } from '../../types';
 import { PersonFormModal } from './PersonFormModal';
+import { SmartSuggestPeopleModal } from './SmartSuggestPeopleModal';
 
 interface PeopleTabProps {
   people: Person[];
@@ -60,6 +61,7 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
+  const [smartSuggestOpen, setSmartSuggestOpen] = useState(false);
   const [editingPerson, setEditingPerson] = useState<Person | null>(null);
   const [deletingPerson, setDeletingPerson] = useState<Person | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -121,16 +123,16 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {onOpenSmartSuggest && (
-            <button
-              type="button"
-              onClick={onOpenSmartSuggest}
-              className="inline-flex items-center px-3.5 py-2 border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-xs font-semibold transition cursor-pointer"
-            >
-              <Sparkles className="w-4 h-4 mr-1.5" />
-              Smart Suggest
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() =>
+              onOpenSmartSuggest ? onOpenSmartSuggest() : setSmartSuggestOpen(true)
+            }
+            className="inline-flex items-center px-3.5 py-2 border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-xs font-semibold transition cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4 mr-1.5" />
+            Smart Suggest
+          </button>
           <button
             type="button"
             onClick={openCreateModal}
@@ -290,6 +292,13 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
           refundMappedLiabilityIds={refundMappedLiabilityIds}
           onClose={() => setModalOpen(false)}
           onSaved={onChanged}
+        />
+      )}
+
+      {smartSuggestOpen && (
+        <SmartSuggestPeopleModal
+          onClose={() => setSmartSuggestOpen(false)}
+          onApplied={onChanged}
         />
       )}
 
