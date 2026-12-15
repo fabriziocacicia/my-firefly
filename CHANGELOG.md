@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Refund Account Suggestions**: Accounts & Chains now suggests likely stores for unassociated refund accounts using transaction evidence first and account names as a fallback; each suggestion still requires confirmation.
+- **People Management & Multi-Currency Firefly Account Linking**: manage first-class `People` profiles in `Accounts & Chains → People` linked to Firefly III `Expense`, `IOU` (`Liability`), and `Margins` (`Revenue`) accounts across currencies (at most one linked account per type and currency, while keeping Firefly III as the single source of truth), discover and group unlinked accounts read-only via **Smart Suggest**, and attach or create a `Person` directly when classifying an expense account as `Person`.
 
 ## [v0.2.0] - 2026-12-13
 

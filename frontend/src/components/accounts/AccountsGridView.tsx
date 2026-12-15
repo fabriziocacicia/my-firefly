@@ -2,6 +2,7 @@ import React from 'react';
 import { Building2, Music, Tag as TagIcon } from 'lucide-react';
 import { FireflyExpenseAccount } from '../../types';
 import { BusinessTypePills } from './BusinessTypePills';
+import { PersonLinkBadge } from './PersonLinkBadge';
 import { getMusicStoreProviderLabel, normalizeRole, ROLE_META } from './roleUtils';
 
 interface AccountsGridViewProps {
@@ -111,6 +112,9 @@ export const AccountsGridView: React.FC<AccountsGridViewProps> = ({
                             <Music className="w-2.5 h-2.5 opacity-70" />
                             {getMusicStoreProviderLabel(acc.music_store_provider)}
                           </span>
+                        )}
+                        {effectiveRole === 'person' && (
+                          <PersonLinkBadge personName={acc.person_name} dense />
                         )}
                       </div>
 

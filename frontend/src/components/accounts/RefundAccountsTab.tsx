@@ -8,7 +8,13 @@ import { RefundSuggestions } from './RefundSuggestions';
 type Directory = { liabilities: FireflyLiabilityAccount[]; mappings: RefundAccountMapping[] };
 type RowAction = { id: number; kind: 'change' | 'remove' };
 
-export function RefundAccountsTab({ stores }: { stores: FireflyExpenseAccount[] }) {
+export function RefundAccountsTab({
+  stores,
+  onMappingsChanged,
+}: {
+  stores: FireflyExpenseAccount[];
+  onMappingsChanged?: () => Promise<void> | void;
+}) {
   const [data, setData] = useState<Directory | null>(null);
   const [readError, setReadError] = useState('');
   const [writeError, setWriteError] = useState('');
@@ -40,6 +46,7 @@ export function RefundAccountsTab({ stores }: { stores: FireflyExpenseAccount[] 
       });
       setAction(null);
       setNotice(success);
+      await onMappingsChanged?.();
     } catch (error) {
       setWriteError(errorMessage(error));
       // Creation can commit before its history request fails. Re-read; never replay a write.

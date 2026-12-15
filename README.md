@@ -17,7 +17,8 @@ A companion web application for **Firefly III** to track SKU-level product price
    - Classify accounts by role (`Local Business`, `Chain Branch`, `E-Commerce`, `Service`, `Music Store`, `Person`, `Unclassified`).
    - Multi-type business modeling (`business_types` array, e.g. `[Bar/Cafe, Tobacconist]`) with automatic retail chain branch inheritance.
    - Sector category tagging (`category`) with zero-maintenance dynamic garbage collection (disappears automatically when unused).
-   - **Refund Accounts**: Link a Firefly liability to a single store expense account. Each selector is a searchable combobox that lists only free accounts and matches by name or Firefly ID; the liability selector lists only liabilities whose name starts with "Refund" (case-insensitive). Suggested associations rank cached transaction and receipt evidence first, then use account names as a fallback; you must confirm a suggestion before the mapping is created. From an existing association, change the store, remove the link, or retry an incomplete history import without creating the association again. See [suggested stores for refund accounts](docs/designs/store_refund_account_proposals.md).
+   - **Refund Accounts**: Link a Firefly liability to a single store expense account. Each selector is a searchable combobox that lists only free accounts and matches by name or Firefly ID; the liability selector lists only liabilities whose name starts with "Refund" (case-insensitive). From an existing association, change the store, remove the link, or retry an incomplete history import without creating the association again.
+   - **People**: Manage first-class `People` profiles (`Accounts & Chains → People`) linking Firefly III `Expense`, `IOU` (`Liability`), and `Margins` (`Revenue`) accounts across currencies (at most one account per type and currency, while keeping Firefly III as the single source of truth), discover and group unlinked accounts read-only via **Smart Suggest**, and attach or create a `Person` inline when classifying an expense account as `Person`.
    - **Asset Accounts & Meal Vouchers**: View live Firefly III balances, classify asset accounts (`Bank Account`, `Cash`, `Digital Credit`, `Investment Account`, `Meal Voucher`, `Standard`), inspect total active balances with a collapsible categorized breakdown, detect voucher balance-multiple discrepancies, and create exact Firefly deposit recharges.
 
 3. **Canonical Items, Hierarchical Firefly Tags & Historical Sync**:
@@ -50,9 +51,9 @@ A companion web application for **Firefly III** to track SKU-level product price
 my-firefly/
 ├── backend/                  # Python 3.13 + FastAPI + SQLModel
 │   ├── app/
-│   │   ├── api/v1/           # REST endpoints (companies, products, prices, firefly, firefly_sync, analytics, workflows, receipts, accounts, asset_accounts, categories, music_orders)
+│   │   ├── api/v1/           # REST endpoints (companies, products, prices, firefly, firefly_sync, analytics, workflows, receipts, accounts, asset_accounts, categories, music_orders, people)
 │   │   ├── core/             # Configuration, version loading & SQLite connection
-│   │   ├── models/           # SQLModel domain models (Company, AccountMetadata, AssetAccountMetadata, Product, Price, SplitMergeGroup, Tag, TagImplication, ItemFireflyAlias, FireflySyncedSplit, FireflySyncJob, Receipt, MusicOrder)
+│   │   ├── models/           # SQLModel domain models (Company, AccountMetadata, AssetAccountMetadata, Product, Price, SplitMergeGroup, Tag, TagImplication, ItemFireflyAlias, FireflySyncedSplit, FireflySyncJob, Receipt, MusicOrder, Person, PersonAccountLink)
 │   │   ├── services/         # Firefly III client, backlog & async Firefly sync job workers, taxonomy DAG, voucher math, price normalization & music parsers
 │   │   └── main.py           # FastAPI entrypoint
 │   ├── pyproject.toml
@@ -102,6 +103,7 @@ All significant architecture decisions, domain models, and RFCs are maintained i
 - [Granular Firefly Backlog Reconciliation & Verified Split Pricing](docs/designs/granular_firefly_split_reconciliation.md)
 - [Loose-Weight Paid Price in Receipt Workbench](docs/designs/loose_weight_paid_price_workbench.md)
 - [Historical Meal-Voucher Split Merging & Price History Grouping](docs/designs/voucher_split_price_merge.md)
+- [First-Class Person Entity & Multi-Currency Firefly Account Linking](docs/designs/people_entity_and_account_linking.md)
 - [ADR-001: Multi-Type Business Modeling and Dynamic Category Tagging](docs/decisions/ADR-001-multi-type-business-modeling-and-dynamic-categories.md)
 - [ADR-002: Unified Application Versioning and On-Demand Semantic Releases](docs/decisions/ADR-002-unified-versioning.md)
 

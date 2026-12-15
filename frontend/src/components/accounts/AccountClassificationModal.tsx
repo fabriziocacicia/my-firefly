@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle, HelpCircle, Music, User, X } from 'lucide-react';
 import { api } from '../../api/client';
-import { Company, FireflyExpenseAccount, MusicStoreProvider } from '../../types';
+import { Company, FireflyExpenseAccount, MusicStoreProvider, Person } from '../../types';
 import { BusinessTypesTagInput } from '../common/BusinessTypesTagInput';
 import { CategoryCombobox } from '../common/CategoryCombobox';
 import { CompanyCombobox, CompanySelection } from '../common/CompanyCombobox';
+import { PersonCombobox, PersonSelection } from '../common/PersonCombobox';
 import {
   EffectiveAccountRole,
   inferMusicStoreProviderFromName,
@@ -13,6 +14,11 @@ import {
   ROLE_META,
   ROLE_ORDER,
 } from './roleUtils';
+import {
+  getErrorMessage,
+  hasExpenseSlotConflict,
+  normalizePersonName,
+} from './personUtils';
 
 export type AssignedMusicProvidersMap = Partial<
   Record<MusicStoreProvider, { accountId: number; accountName: string }>
@@ -23,10 +29,13 @@ interface AccountClassificationModalProps {
   companies: Company[];
   categories: string[];
   allAvailableBusinessTypes: string[];
+  people?: Person[];
   assignedMusicProviders?: AssignedMusicProvidersMap;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }
+
+const EMPTY_PEOPLE: Person[] = [];
 
 function getInitialBusinessTypes(
   account: FireflyExpenseAccount,
@@ -49,6 +58,7 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
   companies,
   categories,
   allAvailableBusinessTypes,
+  people = EMPTY_PEOPLE,
   assignedMusicProviders = {},
   onClose,
   onSaved,
@@ -76,11 +86,17 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
       ? account.music_store_provider
       : ''
   );
+  const [modalPersonSelection, setModalPersonSelection] = useState<PersonSelection>(() => ({
+    personId: account.person_id ?? null,
+    personName: account.person_name ?? '',
+    isNew: false,
+  }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKey);
@@ -134,6 +150,7 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
       let businessTypes: string[] = [];
       let musicStoreProvider: MusicStoreProvider | null = null;
 
+      let personId: number | null | undefined;
       if (modalRole === 'chain') {
         if (
           !modalCompanySelection?.companyId &&
@@ -189,6 +206,17 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
           return;
         }
         musicStoreProvider = modalMusicProvider;
+      } else if (modalRole === 'person') {
+        if (modalPersonSelection.isNew && modalPersonSelection.personName.trim()) {
+          await api.people.create({
+            display_name: modalPersonSelection.personName.trim(),
+            accounts: [{ firefly_account_id: account.id, account_type: 'expense' }],
+          });
+          await onSaved();
+          onClose();
+          return;
+        }
+        personId = modalPersonSelection.personId ?? null;
       }
 
       await api.accounts.updateMetadata(account.id, {
@@ -197,12 +225,13 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
         category,
         business_types: businessTypes,
         music_store_provider: musicStoreProvider,
+        ...(modalRole === 'person' ? { person_id: personId ?? null } : {}),
       });
 
       await onSaved();
       onClose();
-    } catch (err: any) {
-      setError(err.message || 'Failed to save classification');
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, 'Failed to save classification'));
     } finally {
       setSaving(false);
     }
@@ -274,6 +303,38 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
                         const inferred = inferMusicStoreProviderFromName(account.name);
                         if (inferred && !otherAssignedProviders[inferred]) {
                           setModalMusicProvider(inferred);
+                        }
+                      }
+                      if (
+                        roleKey === 'person' &&
+                        !modalPersonSelection.personId &&
+                        !modalPersonSelection.personName
+                      ) {
+                        const normalizedAccountName = normalizePersonName(account.name);
+                        const nameMatch = people.find(
+                          (p) => normalizePersonName(p.display_name) === normalizedAccountName
+                        );
+                        if (nameMatch) {
+                          const slotTaken = hasExpenseSlotConflict(
+                            nameMatch,
+                            account.currency_code,
+                            account.id
+                          );
+                          setModalPersonSelection(
+                            slotTaken
+                              ? { personId: null, personName: '', isNew: false }
+                              : {
+                                  personId: nameMatch.id,
+                                  personName: nameMatch.display_name,
+                                  isNew: false,
+                                }
+                          );
+                        } else if (account.name.trim()) {
+                          setModalPersonSelection({
+                            personId: null,
+                            personName: account.name.trim(),
+                            isNew: true,
+                          });
                         }
                       }
                     }}
@@ -440,12 +501,34 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
           )}
 
           {modalRole === 'person' && (
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 flex items-center gap-2">
-              <User className="w-4 h-4 text-slate-500 shrink-0" />
-              <span>
-                Marked as a person. Excluded from retail chain and business type
-                categorization.
-              </span>
+            <div className="space-y-2.5 pt-2">
+              <div>
+                <label
+                  htmlFor="person-combobox-input"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  Linked Person (Optional)
+                </label>
+                <PersonCombobox
+                  id="person-combobox-input"
+                  people={people}
+                  selectedPersonId={modalPersonSelection.personId}
+                  initialNewName={
+                    modalPersonSelection.isNew ? modalPersonSelection.personName : ''
+                  }
+                  currentAccountId={account.id}
+                  currentCurrencyCode={account.currency_code}
+                  onChange={setModalPersonSelection}
+                  placeholder="Search or create person (or leave unlinked)..."
+                />
+              </div>
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 flex items-center gap-2">
+                <User className="w-4 h-4 text-slate-500 shrink-0" />
+                <span>
+                  Marked as a person. Link to a Person profile to connect this expense account
+                  with their IOU &amp; Margins accounts.
+                </span>
+              </div>
             </div>
           )}
 

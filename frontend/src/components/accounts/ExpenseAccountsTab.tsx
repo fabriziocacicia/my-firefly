@@ -94,6 +94,7 @@ export const ExpenseAccountsTab: React.FC<ExpenseAccountsTabProps> = ({
         (a.company_name && a.company_name.toLowerCase().includes(query)) ||
         (a.category && a.category.toLowerCase().includes(query)) ||
         (a.music_store_provider && a.music_store_provider.toLowerCase().includes(query)) ||
+        (a.person_name && a.person_name.toLowerCase().includes(query)) ||
         (a.effective_business_types &&
           a.effective_business_types.some((t) => t.toLowerCase().includes(query))) ||
         (a.business_types && a.business_types.some((t) => t.toLowerCase().includes(query)));
