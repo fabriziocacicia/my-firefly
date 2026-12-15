@@ -1,7 +1,8 @@
 import React from 'react';
-import { Building2, Music, Tag as TagIcon, User } from 'lucide-react';
+import { Building2, Music, Tag as TagIcon } from 'lucide-react';
 import { FireflyExpenseAccount } from '../../types';
 import { BusinessTypePills } from './BusinessTypePills';
+import { PersonLinkBadge } from './PersonLinkBadge';
 import { AccountFilter, getMusicStoreProviderLabel, normalizeRole, ROLE_META } from './roleUtils';
 
 interface AccountsTableViewProps {
@@ -95,17 +96,8 @@ export const AccountsTableView: React.FC<AccountsTableViewProps> = ({
                             {getMusicStoreProviderLabel(acc.music_store_provider)}
                           </span>
                         )}
-                        {effectiveRole === 'person' && !showPersonCol && (
-                          <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${
-                              acc.person_name
-                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200/70'
-                                : 'bg-amber-50 text-amber-800 border border-amber-200/70'
-                            }`}
-                          >
-                            <User className="w-3 h-3 opacity-70" />
-                            {acc.person_name || 'Unlinked'}
-                          </span>
+                        {effectiveRole === 'person' && (
+                          <PersonLinkBadge personName={acc.person_name} />
                         )}
                       </div>
                     ) : (
@@ -173,16 +165,7 @@ export const AccountsTableView: React.FC<AccountsTableViewProps> = ({
 
                 {showPersonCol && (
                   <td className="py-3 px-4">
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${
-                        acc.person_name
-                          ? 'bg-indigo-50 text-indigo-700 border border-indigo-200/70'
-                          : 'bg-amber-50 text-amber-800 border border-amber-200/70'
-                      }`}
-                    >
-                      <User className="w-3 h-3 opacity-70" />
-                      {acc.person_name || 'Unlinked'}
-                    </span>
+                    <PersonLinkBadge personName={acc.person_name} />
                   </td>
                 )}
 

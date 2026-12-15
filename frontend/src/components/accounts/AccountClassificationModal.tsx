@@ -14,6 +14,11 @@ import {
   ROLE_META,
   ROLE_ORDER,
 } from './roleUtils';
+import {
+  getErrorMessage,
+  hasExpenseSlotConflict,
+  normalizePersonName,
+} from './personUtils';
 
 export type AssignedMusicProvidersMap = Partial<
   Record<MusicStoreProvider, { accountId: number; accountName: string }>
@@ -226,7 +231,7 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
       await onSaved();
       onClose();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to save classification');
+      setError(getErrorMessage(err, 'Failed to save classification'));
     } finally {
       setSaving(false);
     }
@@ -305,22 +310,15 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
                         !modalPersonSelection.personId &&
                         !modalPersonSelection.personName
                       ) {
-                        const targetCur = (account.currency_code || 'EUR').trim().toUpperCase();
-                        const normalizedAccountName = account.name
-                          .trim()
-                          .toLowerCase()
-                          .replace(/\s+/g, ' ');
+                        const normalizedAccountName = normalizePersonName(account.name);
                         const nameMatch = people.find(
-                          (p) =>
-                            p.display_name.trim().toLowerCase().replace(/\s+/g, ' ') ===
-                            normalizedAccountName
+                          (p) => normalizePersonName(p.display_name) === normalizedAccountName
                         );
                         if (nameMatch) {
-                          const slotTaken = nameMatch.accounts.some(
-                            (a) =>
-                              a.account_type === 'expense' &&
-                              (a.currency_code || 'EUR').trim().toUpperCase() === targetCur &&
-                              a.firefly_account_id !== account.id
+                          const slotTaken = hasExpenseSlotConflict(
+                            nameMatch,
+                            account.currency_code,
+                            account.id
                           );
                           setModalPersonSelection(
                             slotTaken

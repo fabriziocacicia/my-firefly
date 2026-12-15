@@ -12,10 +12,14 @@ import {
 import { api } from '../../api/client';
 import {
   PersonAccountLinkCreate,
-  PersonAccountType,
   PersonSuggestedAccount,
   PersonSuggestion,
 } from '../../types';
+import {
+  getErrorMessage,
+  normalizeCurrencyCode,
+  PERSON_ACCOUNT_TYPE_META,
+} from './personUtils';
 
 interface SmartSuggestPeopleModalProps {
   onClose: () => void;
@@ -30,21 +34,6 @@ interface SuggestionDraft {
   status: 'pending' | 'saving' | 'applied' | 'error';
   error: string | null;
 }
-
-const ACCOUNT_TYPE_LABELS: Record<PersonAccountType, { label: string; badgeClass: string }> = {
-  expense: {
-    label: 'Expense',
-    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
-  },
-  liability: {
-    label: 'IOU',
-    badgeClass: 'bg-indigo-50 text-indigo-800 border-indigo-200',
-  },
-  revenue: {
-    label: 'Margins',
-    badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-  },
-};
 
 function isHardOccupiedConflict(
   suggestion: PersonSuggestion,
@@ -65,7 +54,7 @@ function isHardOccupiedConflict(
 }
 
 function slotKey(acc: PersonSuggestedAccount): string {
-  return `${acc.account_type}:${acc.currency_code.trim().toUpperCase()}`;
+  return `${acc.account_type}:${normalizeCurrencyCode(acc.currency_code)}`;
 }
 
 export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = ({
@@ -98,7 +87,7 @@ export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = (
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError') return;
       setLoadError(
-        err instanceof Error ? err.message : 'Failed to load Smart Suggest groups from Firefly'
+        getErrorMessage(err, 'Failed to load Smart Suggest groups from Firefly')
       );
     } finally {
       if (!signal?.aborted) {
@@ -216,7 +205,7 @@ export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = (
       updateDraft(draft.key, (current) => ({
         ...current,
         status: 'error',
-        error: err instanceof Error ? err.message : 'Failed to apply suggestion',
+        error: getErrorMessage(err, 'Failed to apply suggestion'),
       }));
       return false;
     }
@@ -335,7 +324,7 @@ export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = (
             const siblingBlocked = !checked && selectedSlots.has(slotKey(acc));
             const disabled =
               isApplied || isSaving || applyingAll || hardConflict || siblingBlocked;
-            const meta = ACCOUNT_TYPE_LABELS[acc.account_type];
+            const meta = PERSON_ACCOUNT_TYPE_META[acc.account_type];
             const showConflictBadge = hardConflict || siblingBlocked;
             const conflictBadgeText = hardConflict
               ? acc.conflict_reason ?? `Already has ${acc.currency_code} slot`
@@ -361,7 +350,7 @@ export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = (
                   <span
                     className={`px-1.5 py-0.5 rounded border text-[10px] font-bold uppercase shrink-0 ${meta.badgeClass}`}
                   >
-                    {meta.label}
+                    {meta.shortLabel}
                   </span>
                   <span className="px-1.5 py-0.5 rounded bg-slate-800 text-white text-[10px] font-bold shrink-0">
                     {acc.currency_code}

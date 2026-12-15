@@ -316,7 +316,11 @@ describe('AccountClassificationModal Person linking & badges', () => {
   ];
 
   it('creates a new Person atomically with expense account when name is new', async () => {
-    const calls: Array<{ url: string; method: string; body: any }> = [];
+    const calls: Array<{
+      url: string;
+      method: string;
+      body: Record<string, unknown> | undefined;
+    }> = [];
     spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       const method = init?.method ?? 'GET';
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -378,7 +382,11 @@ describe('AccountClassificationModal Person linking & badges', () => {
   });
 
   it('keeps selection unlinked on name match when currency slot is taken and handles Escape/Tab/role switch', async () => {
-    const calls: Array<{ url: string; method: string; body: any }> = [];
+    const calls: Array<{
+      url: string;
+      method: string;
+      body: Record<string, unknown> | undefined;
+    }> = [];
     spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       const method = init?.method ?? 'GET';
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -471,7 +479,11 @@ describe('AccountClassificationModal Person linking & badges', () => {
   });
 
   it('selects an existing Person, blocks taken currency slots, and supports unlinking', async () => {
-    const calls: Array<{ url: string; method: string; body: any }> = [];
+    const calls: Array<{
+      url: string;
+      method: string;
+      body: Record<string, unknown> | undefined;
+    }> = [];
     spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       const method = init?.method ?? 'GET';
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -556,7 +568,7 @@ describe('AccountClassificationModal Person linking & badges', () => {
     fireEvent.click(screen.getByRole('button', { name: /save classification/i }));
 
     await waitFor(() => expect(calls.length).toBe(2));
-    expect(calls[1].body.person_id).toBeNull();
+    expect(calls[1].body?.person_id).toBeNull();
   });
 
   it('renders linked person_name and unlinked badges in Grid and Table views', () => {

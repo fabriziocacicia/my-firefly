@@ -9,6 +9,7 @@ from sqlmodel import Session, select
 from app.core.database import get_session
 from app.models.person import Person, PersonAccountType
 from app.services.people import (
+    PERSON_ACCOUNT_TYPE_ORDER,
     attach_accounts_to_person,
     create_person_record,
     delete_person,
@@ -79,13 +80,6 @@ class PersonSuggestionRead(BaseModel):
     accounts: List[PersonSuggestedAccountRead] = []
 
 
-_TYPE_SORT_ORDER = {
-    PersonAccountType.EXPENSE: 0,
-    PersonAccountType.LIABILITY: 1,
-    PersonAccountType.REVENUE: 2,
-}
-
-
 def _build_person_read(
     person: Person,
     lookup: dict[tuple[PersonAccountType, int], dict],
@@ -94,7 +88,7 @@ def _build_person_read(
     sorted_links = sorted(
         person.account_links,
         key=lambda l: (
-            _TYPE_SORT_ORDER.get(l.account_type, 99),
+            PERSON_ACCOUNT_TYPE_ORDER.get(l.account_type, 99),
             l.currency_code,
             l.firefly_account_id,
         ),

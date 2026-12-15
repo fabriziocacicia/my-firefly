@@ -38,6 +38,12 @@ def clean_display_name(name: str) -> str:
     return cleaned
 
 
+def clean_optional_notes(notes: Optional[str]) -> Optional[str]:
+    """Strip surrounding whitespace from optional notes, returning None if empty."""
+    cleaned = notes.strip() if notes else ""
+    return cleaned or None
+
+
 def normalize_currency_code(raw: Optional[str], default_currency: str = "EUR") -> str:
     """Normalize currency codes to uppercase ISO strings with explicit default fallback."""
     if raw and str(raw).strip():
@@ -402,7 +408,7 @@ async def create_person_record(
     """Create a Person record and atomically attach validated Firefly accounts."""
     cleaned_name = clean_display_name(display_name)
     normalized_name = normalize_person_name(cleaned_name)
-    cleaned_notes = notes.strip() if notes and notes.strip() else None
+    cleaned_notes = clean_optional_notes(notes)
 
     existing = session.exec(
         select(Person).where(Person.normalized_name == normalized_name)
@@ -473,7 +479,7 @@ def update_person_record(
         person.normalized_name = normalized_name
 
     if update_notes:
-        person.notes = notes.strip() if notes and notes.strip() else None
+        person.notes = clean_optional_notes(notes)
 
     person.updated_at = datetime.now(timezone.utc)
     session.add(person)
@@ -594,7 +600,7 @@ def list_people_with_account_type(
 _KNOWN_TRAILING_CURRENCY_TOKENS = {"EUR", "USD", "GBP", "CHF", "CAD", "AUD", "JPY"}
 _LIABILITY_PREFIX_RE = re.compile(r"^iou(?::\s*|\s+)(.+)$", re.IGNORECASE)
 _REVENUE_PREFIX_RE = re.compile(r"^margins(?::\s*|\s+)(.+)$", re.IGNORECASE)
-_SUGGEST_TYPE_ORDER = {
+PERSON_ACCOUNT_TYPE_ORDER: dict[PersonAccountType, int] = {
     PersonAccountType.EXPENSE: 0,
     PersonAccountType.LIABILITY: 1,
     PersonAccountType.REVENUE: 2,
@@ -612,8 +618,6 @@ def extract_person_candidate_name(
         return None
 
     if account_type == PersonAccountType.LIABILITY:
-        if cleaned.lower().startswith("refund"):
-            return None
         match = _LIABILITY_PREFIX_RE.match(cleaned)
         if not match:
             return None
@@ -789,11 +793,11 @@ async def suggest_people_from_firefly(session: Session) -> list[dict[str, Any]]:
             }
         )
 
-    suggestions: list[dict[str, Any]] = []
+    suggestions_with_keys: list[tuple[tuple[int, str], dict[str, Any]]] = []
     for norm, candidates in grouped.items():
         candidates.sort(
             key=lambda item: (
-                _SUGGEST_TYPE_ORDER.get(item["account_type"], 99),
+                PERSON_ACCOUNT_TYPE_ORDER.get(item["account_type"], 99),
                 item["currency_code"],
                 item["firefly_account_id"],
             )
@@ -808,15 +812,15 @@ async def suggest_people_from_firefly(session: Session) -> list[dict[str, Any]]:
         else:
             mode = "create_new"
             existing_person_id = None
-            preferred = sorted(
+            preferred = min(
                 candidates,
                 key=lambda item: (
-                    _SUGGEST_TYPE_ORDER.get(item["account_type"], 99),
+                    PERSON_ACCOUNT_TYPE_ORDER.get(item["account_type"], 99),
                     0 if item["currency_code"] == "EUR" else 1,
                     item["firefly_account_id"],
                 ),
             )
-            suggested_name = preferred[0]["candidate_name"]
+            suggested_name = preferred["candidate_name"]
             initial_occupied = set()
 
         claimed_slots = set(initial_occupied)
@@ -856,15 +860,17 @@ async def suggest_people_from_firefly(session: Session) -> list[dict[str, Any]]:
                 }
             )
 
-        suggestions.append(
-            {
-                "mode": mode,
-                "existing_person_id": existing_person_id,
-                "suggested_name": suggested_name,
-                "normalized_name": norm,
-                "accounts": annotated_accounts,
-            }
+        suggestions_with_keys.append(
+            (
+                (0 if mode == "attach_existing" else 1, norm),
+                {
+                    "mode": mode,
+                    "existing_person_id": existing_person_id,
+                    "suggested_name": suggested_name,
+                    "accounts": annotated_accounts,
+                },
+            )
         )
 
-    suggestions.sort(key=lambda s: (0 if s["mode"] == "attach_existing" else 1, s["normalized_name"]))
-    return suggestions
+    suggestions_with_keys.sort(key=lambda entry: entry[0])
+    return [suggestion for _, suggestion in suggestions_with_keys]

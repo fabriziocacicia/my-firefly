@@ -59,7 +59,7 @@ export const AccountsAndChainsPage: React.FC = () => {
           api.companies.list(),
           api.categories.list(),
           api.firefly.getAssetAccounts(),
-          api.firefly.getRevenueAccounts(true),
+          api.firefly.getRevenueAccounts(),
           api.firefly.getLiabilityAccounts(),
           api.people.list(),
           api.refundMappings.list(),
@@ -142,7 +142,7 @@ export const AccountsAndChainsPage: React.FC = () => {
   const refreshAssets = async () => {
     const [assetsRes, revsRes] = await Promise.allSettled([
       api.firefly.getAssetAccounts(),
-      api.firefly.getRevenueAccounts(true),
+      api.firefly.getRevenueAccounts(),
     ]);
     if (assetsRes.status === 'fulfilled') setAssetAccounts(assetsRes.value);
     if (revsRes.status === 'fulfilled') setRevenueAccounts(revsRes.value);
@@ -156,11 +156,6 @@ export const AccountsAndChainsPage: React.FC = () => {
     if (liabsRes.status === 'fulfilled') setLiabilityAccounts(liabsRes.value);
     if (refundsRes.status === 'fulfilled') setRefundMappings(refundsRes.value);
   };
-
-  const activeRevenueAccounts = useMemo(
-    () => revenueAccounts.filter((rev) => rev.active !== false),
-    [revenueAccounts]
-  );
 
   const refundMappedLiabilityIds = useMemo(
     () => new Set(refundMappings.map((m) => m.liability_account_id)),
@@ -405,7 +400,7 @@ export const AccountsAndChainsPage: React.FC = () => {
       {configuringAsset && (
         <AssetAccountConfigModal
           account={configuringAsset}
-          revenueAccounts={activeRevenueAccounts}
+          revenueAccounts={revenueAccounts}
           onClose={() => setConfiguringAsset(null)}
           onSaved={refreshAssets}
         />
@@ -414,7 +409,7 @@ export const AccountsAndChainsPage: React.FC = () => {
       {rechargingAsset && (
         <VoucherRechargeModal
           account={rechargingAsset}
-          revenueAccounts={activeRevenueAccounts}
+          revenueAccounts={revenueAccounts}
           onClose={() => setRechargingAsset(null)}
           onSuccess={refreshAssets}
         />

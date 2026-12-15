@@ -1,6 +1,11 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Check, Plus, User, Users, X } from 'lucide-react';
 import { Person } from '../../types';
+import {
+  hasExpenseSlotConflict,
+  normalizeCurrencyCode,
+  normalizePersonName,
+} from '../accounts/personUtils';
 
 export interface PersonSelection {
   personId: number | null;
@@ -21,15 +26,6 @@ export interface PersonComboboxProps {
   className?: string;
 }
 
-function normCurrency(raw?: string | null): string {
-  const cleaned = raw?.trim().toUpperCase();
-  return cleaned || 'EUR';
-}
-
-function normPersonName(raw: string): string {
-  return raw.trim().toLowerCase().replace(/\s+/g, ' ');
-}
-
 export const PersonCombobox: React.FC<PersonComboboxProps> = ({
   people,
   selectedPersonId,
@@ -45,7 +41,7 @@ export const PersonCombobox: React.FC<PersonComboboxProps> = ({
   const generatedId = useId();
   const inputId = customId || `person-combobox-${generatedId}`;
   const listboxId = `${inputId}-listbox`;
-  const targetCurrency = normCurrency(currentCurrencyCode);
+  const targetCurrency = normalizeCurrencyCode(currentCurrencyCode);
 
   const externalName =
     initialNewName ||
@@ -58,10 +54,8 @@ export const PersonCombobox: React.FC<PersonComboboxProps> = ({
   const [isOpen, setIsOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
 
-  const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listboxRef = useRef<HTMLUListElement>(null);
-  const isClearingRef = useRef(false);
 
   useEffect(() => {
     setSelectedName(externalName);
@@ -70,25 +64,17 @@ export const PersonCombobox: React.FC<PersonComboboxProps> = ({
 
   const trimmed = inputValue.trim();
   const query = trimmed.toLowerCase();
-  const normalizedQuery = normPersonName(inputValue);
+  const normalizedQuery = normalizePersonName(inputValue);
 
   const matchingPeople = people.filter((p) =>
     query ? p.display_name.toLowerCase().includes(query) : true
   );
 
   const exactMatchExists = people.some(
-    (p) => normPersonName(p.display_name) === normalizedQuery
+    (p) => normalizePersonName(p.display_name) === normalizedQuery
   );
 
   const showCreateOption = trimmed.length > 0 && !exactMatchExists;
-
-  const isPersonSlotTaken = (person: Person): boolean =>
-    person.accounts.some(
-      (acc) =>
-        acc.account_type === 'expense' &&
-        normCurrency(acc.currency_code) === targetCurrency &&
-        acc.firefly_account_id !== currentAccountId
-    );
 
   type ComboboxOption =
     | { type: 'unlinked'; disabled: false }
@@ -100,12 +86,18 @@ export const PersonCombobox: React.FC<PersonComboboxProps> = ({
     ...matchingPeople.map((person) => ({
       type: 'person' as const,
       person,
-      disabled: isPersonSlotTaken(person),
+      disabled: hasExpenseSlotConflict(person, targetCurrency, currentAccountId),
     })),
     ...(showCreateOption
       ? [{ type: 'create' as const, name: trimmed, disabled: false as const }]
       : []),
   ];
+
+  const close = () => {
+    setIsOpen(false);
+    setActiveIndex(-1);
+    setInputValue(selectedName);
+  };
 
   const handleSelectOption = (option: ComboboxOption) => {
     if (option.disabled) return;
@@ -138,21 +130,16 @@ export const PersonCombobox: React.FC<PersonComboboxProps> = ({
   const handleClear = (e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
-    isClearingRef.current = true;
-    if (inputRef.current) inputRef.current.value = '';
     setSelectedName('');
     setInputValue('');
     setIsOpen(false);
     setActiveIndex(-1);
     onChange({ personId: null, personName: '', isNew: false });
     inputRef.current?.focus();
-    setTimeout(() => {
-      isClearingRef.current = false;
-    }, 50);
   };
 
   const handleFocus = () => {
-    if (disabled || isClearingRef.current) return;
+    if (disabled) return;
     setIsOpen(true);
   };
 
@@ -187,32 +174,16 @@ export const PersonCombobox: React.FC<PersonComboboxProps> = ({
       case 'Escape':
         if (isOpen) {
           e.preventDefault();
-          setIsOpen(false);
-          setActiveIndex(-1);
-          setInputValue(selectedName);
+          close();
         }
         break;
       case 'Tab':
-        setIsOpen(false);
-        setActiveIndex(-1);
-        setInputValue(selectedName);
+        close();
         break;
       default:
         break;
     }
   };
-
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
-        setActiveIndex(-1);
-        setInputValue(selectedName);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [selectedName]);
 
   useEffect(() => {
     if (isOpen && activeIndex >= 0 && listboxRef.current) {
@@ -224,7 +195,7 @@ export const PersonCombobox: React.FC<PersonComboboxProps> = ({
   const hasValue = inputValue.trim().length > 0 || selectedPersonId !== null;
 
   return (
-    <div ref={containerRef} className={`relative w-full ${className}`}>
+    <div className={`relative w-full ${className}`}>
       <div className="relative">
         <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
           <Users className="w-4 h-4" />
@@ -252,6 +223,7 @@ export const PersonCombobox: React.FC<PersonComboboxProps> = ({
             setActiveIndex(-1);
           }}
           onFocus={handleFocus}
+          onBlur={close}
           onKeyDown={handleKeyDown}
           className={`w-full pl-9 pr-8 py-2 text-sm bg-white border border-slate-300 rounded-lg shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 text-slate-900 placeholder:text-slate-400 ${
             disabled ? 'bg-slate-100 cursor-not-allowed opacity-60' : ''
@@ -308,10 +280,14 @@ export const PersonCombobox: React.FC<PersonComboboxProps> = ({
               const optionIndex = idx + 1;
               const isSelected = person.id === selectedPersonId;
               const isActive = optionIndex === activeIndex;
-              const slotTaken = isPersonSlotTaken(person);
+              const slotTaken = hasExpenseSlotConflict(
+                person,
+                targetCurrency,
+                currentAccountId
+              );
               const expenseCurrencies = person.accounts
                 .filter((acc) => acc.account_type === 'expense')
-                .map((acc) => normCurrency(acc.currency_code));
+                .map((acc) => normalizeCurrencyCode(acc.currency_code));
 
               return (
                 <li

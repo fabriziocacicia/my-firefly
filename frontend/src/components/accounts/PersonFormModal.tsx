@@ -9,6 +9,12 @@ import {
   PersonAccountLink,
   PersonAccountType,
 } from '../../types';
+import {
+  getErrorMessage,
+  normalizeCurrencyCode,
+  PERSON_ACCOUNT_TYPE_META,
+  PERSON_ACCOUNT_TYPE_ORDER,
+} from './personUtils';
 
 interface PersonFormModalProps {
   person: Person | null;
@@ -26,45 +32,24 @@ interface CandidateAccount {
   currency: string;
 }
 
-const TYPE_SECTIONS: ReadonlyArray<{
-  type: PersonAccountType;
-  label: string;
-  badgeClass: string;
-  emptyText: string;
-  placeholder: string;
-}> = [
-  {
-    type: 'expense',
-    label: 'Expense Accounts',
-    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
-    emptyText: 'No expense accounts linked yet.',
-    placeholder: 'Select expense account...',
-  },
-  {
-    type: 'liability',
-    label: 'IOU Liability Accounts',
-    badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
-    emptyText: 'No IOU liability accounts linked yet.',
-    placeholder: 'Select IOU liability account...',
-  },
-  {
-    type: 'revenue',
-    label: 'Margins Revenue Accounts',
-    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    emptyText: 'No Margins revenue accounts linked yet.',
-    placeholder: 'Select Margins revenue account...',
-  },
-];
+function toSortedCandidates<T extends { id: number; name: string; currency_code?: string | null }>(
+  accounts: T[],
+  predicate: (acc: T) => boolean
+): CandidateAccount[] {
+  return accounts
+    .filter(predicate)
+    .map((acc) => ({
+      id: acc.id,
+      name: acc.name,
+      currency: normalizeCurrencyCode(acc.currency_code),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
 
 type BusyAction =
   | { kind: 'saving' }
   | { kind: 'linking' | 'unlinking'; type: PersonAccountType }
   | null;
-
-function normCurrency(raw?: string | null): string {
-  const cleaned = raw?.trim().toUpperCase();
-  return cleaned || 'EUR';
-}
 
 export const PersonFormModal: React.FC<PersonFormModalProps> = ({
   person,
@@ -102,7 +87,7 @@ export const PersonFormModal: React.FC<PersonFormModalProps> = ({
   const occupiedSlots = useMemo(() => {
     const set = new Set<string>();
     for (const link of displayedLinks) {
-      set.add(`${link.account_type}:${normCurrency(link.currency_code)}`);
+      set.add(`${link.account_type}:${normalizeCurrencyCode(link.currency_code)}`);
     }
     return set;
   }, [displayedLinks]);
@@ -115,54 +100,30 @@ export const PersonFormModal: React.FC<PersonFormModalProps> = ({
   const candidatesByType = useMemo<Record<PersonAccountType, CandidateAccount[]>>(() => {
     const ownerId = currentPerson?.id ?? null;
 
-    const expenseCandidates = expenseAccounts
-      .filter(
+    return {
+      expense: toSortedCandidates(
+        expenseAccounts,
         (acc) =>
           acc.active &&
           !linkedAccountIds.has(acc.id) &&
           (acc.person_id == null || acc.person_id === ownerId)
-      )
-      .map((acc) => ({
-        id: acc.id,
-        name: acc.name,
-        currency: normCurrency(acc.currency_code),
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-
-    const liabilityCandidates = liabilityAccounts
-      .filter(
+      ),
+      liability: toSortedCandidates(
+        liabilityAccounts,
         (acc) =>
           acc.active &&
           !linkedAccountIds.has(acc.id) &&
           !refundMappedLiabilityIds.has(acc.id) &&
           (acc.liability_type ?? '').toLowerCase() !== 'loan' &&
           (acc.person_id == null || acc.person_id === ownerId)
-      )
-      .map((acc) => ({
-        id: acc.id,
-        name: acc.name,
-        currency: normCurrency(acc.currency_code),
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-
-    const revenueCandidates = revenueAccounts
-      .filter(
+      ),
+      revenue: toSortedCandidates(
+        revenueAccounts,
         (acc) =>
           acc.active !== false &&
           !linkedAccountIds.has(acc.id) &&
           (acc.person_id == null || acc.person_id === ownerId)
-      )
-      .map((acc) => ({
-        id: acc.id,
-        name: acc.name,
-        currency: normCurrency(acc.currency_code),
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-
-    return {
-      expense: expenseCandidates,
-      liability: liabilityCandidates,
-      revenue: revenueCandidates,
+      ),
     };
   }, [
     currentPerson?.id,
@@ -215,7 +176,7 @@ export const PersonFormModal: React.FC<PersonFormModalProps> = ({
       setSelectedByType((prev) => ({ ...prev, [accountType]: '' }));
       await onSaved();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to link account');
+      setError(getErrorMessage(err, 'Failed to link account'));
     } finally {
       setBusyAction(null);
     }
@@ -246,7 +207,7 @@ export const PersonFormModal: React.FC<PersonFormModalProps> = ({
       );
       await onSaved();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to unlink account');
+      setError(getErrorMessage(err, 'Failed to unlink account'));
     } finally {
       setBusyAction(null);
     }
@@ -283,7 +244,7 @@ export const PersonFormModal: React.FC<PersonFormModalProps> = ({
       await onSaved();
       onClose();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to save person');
+      setError(getErrorMessage(err, 'Failed to save person'));
     } finally {
       setBusyAction(null);
     }
@@ -370,23 +331,24 @@ export const PersonFormModal: React.FC<PersonFormModalProps> = ({
           </div>
 
           <div className="space-y-4 pt-2 border-t border-slate-100">
-            {TYPE_SECTIONS.map((section) => {
+            {PERSON_ACCOUNT_TYPE_ORDER.map((type) => {
+              const section = PERSON_ACCOUNT_TYPE_META[type];
               const sectionLinks = displayedLinks.filter(
-                (link) => link.account_type === section.type
+                (link) => link.account_type === type
               );
-              const candidates = candidatesByType[section.type];
+              const candidates = candidatesByType[type];
               const isLinkingThisSection =
-                busyAction?.kind === 'linking' && busyAction.type === section.type;
+                busyAction?.kind === 'linking' && busyAction.type === type;
 
               return (
                 <section
-                  key={section.type}
-                  aria-label={section.label}
+                  key={type}
+                  aria-label={section.sectionLabel}
                   className="rounded-xl border border-slate-200 p-3.5 bg-slate-50/50 space-y-2.5"
                 >
                   <div className="flex items-center justify-between">
                     <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
-                      {section.label}
+                      {section.sectionLabel}
                     </h3>
                     <span className="text-[11px] text-slate-500">
                       {sectionLinks.length} linked
@@ -430,12 +392,12 @@ export const PersonFormModal: React.FC<PersonFormModalProps> = ({
 
                   <div className="flex gap-2">
                     <select
-                      aria-label={`Choose ${section.label}`}
-                      value={selectedByType[section.type]}
+                      aria-label={`Choose ${section.sectionLabel}`}
+                      value={selectedByType[type]}
                       onChange={(e) =>
                         setSelectedByType((prev) => ({
                           ...prev,
-                          [section.type]: e.target.value,
+                          [type]: e.target.value,
                         }))
                       }
                       disabled={isAnyBusy}
@@ -444,7 +406,7 @@ export const PersonFormModal: React.FC<PersonFormModalProps> = ({
                       <option value="">{section.placeholder}</option>
                       {candidates.map((cand) => {
                         const slotOccupied = occupiedSlots.has(
-                          `${section.type}:${cand.currency}`
+                          `${type}:${cand.currency}`
                         );
                         return (
                           <option
@@ -460,9 +422,9 @@ export const PersonFormModal: React.FC<PersonFormModalProps> = ({
                     </select>
                     <button
                       type="button"
-                      disabled={isAnyBusy || !selectedByType[section.type]}
-                      onClick={() => handleAddAccount(section.type)}
-                      aria-label={`Link ${section.label}`}
+                      disabled={isAnyBusy || !selectedByType[type]}
+                      onClick={() => handleAddAccount(type)}
+                      aria-label={`Link ${section.sectionLabel}`}
                       className="inline-flex items-center px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50 text-slate-700 rounded-lg text-xs font-semibold transition cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5 mr-1" />

@@ -124,7 +124,11 @@ describe('PeopleTab, PersonFormModal & SmartSuggestPeopleModal', () => {
   });
 
   it('enforces multi-currency slot rules and submits atomic person creation', async () => {
-    const requests: Array<{ url: string; method: string; body: any }> = [];
+    const requests: Array<{
+      url: string;
+      method: string;
+      body: Record<string, unknown> | undefined;
+    }> = [];
     spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       const method = init?.method ?? 'GET';
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -209,7 +213,11 @@ describe('PeopleTab, PersonFormModal & SmartSuggestPeopleModal', () => {
   });
 
   it('links and unlinks accounts in edit mode and confirms local-only deletion', async () => {
-    const requests: Array<{ url: string; method: string; body: any }> = [];
+    const requests: Array<{
+      url: string;
+      method: string;
+      body: Record<string, unknown> | undefined;
+    }> = [];
     spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       const method = init?.method ?? 'GET';
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -402,7 +410,11 @@ describe('PeopleTab, PersonFormModal & SmartSuggestPeopleModal', () => {
       },
     ];
 
-    const requests: Array<{ url: string; method: string; body: any }> = [];
+    const requests: Array<{
+      url: string;
+      method: string;
+      body: Record<string, unknown> | undefined;
+    }> = [];
     spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       const method = init?.method ?? 'GET';
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
