@@ -3,6 +3,7 @@ from typing import Iterable, List, Optional
 
 from app.models.account_metadata import AccountMetadata, AccountRole
 from app.models.company import Company, CompanyAccountLink
+from app.models.person import Person, PersonAccountLink
 
 LOCAL_BUSINESS_ROLES = (
     AccountRole.LOCAL_BUSINESS,
@@ -24,6 +25,8 @@ class ResolvedAccountClassification:
     company_id: Optional[int]
     company_name: Optional[str]
     music_store_provider: Optional[str] = None
+    person_id: Optional[int] = None
+    person_name: Optional[str] = None
 
 
 def normalize_business_types(
@@ -66,8 +69,10 @@ def resolve_account_classification(
     meta: Optional[AccountMetadata],
     link: Optional[CompanyAccountLink] = None,
     company_override: Optional[Company] = None,
+    person_link: Optional[PersonAccountLink] = None,
+    person_override: Optional[Person] = None,
 ) -> ResolvedAccountClassification:
-    """Resolve effective role, category, company link, and deduplicated business types for an expense account."""
+    """Resolve effective role, category, company link, person link, and deduplicated business types for an expense account."""
     if meta:
         role = meta.role
         company = company_override or meta.company
@@ -124,6 +129,24 @@ def resolve_account_classification(
                 music_store_provider=meta.music_store_provider,
             )
 
+        if role == AccountRole.PERSON:
+            person = person_override or (person_link.person if person_link else None)
+            resolved_person_id = (
+                person.id if person else (person_link.person_id if person_link else None)
+            )
+            return ResolvedAccountClassification(
+                role=role,
+                category=None,
+                is_inherited_category=False,
+                business_types=[],
+                inherited_business_types=[],
+                effective_business_types=[],
+                company_id=None,
+                company_name=None,
+                person_id=resolved_person_id,
+                person_name=person.display_name if person else None,
+            )
+
         return ResolvedAccountClassification(
             role=role,
             category=None,
@@ -133,6 +156,21 @@ def resolve_account_classification(
             effective_business_types=[],
             company_id=None,
             company_name=None,
+        )
+
+    if person_link:
+        person = person_override or person_link.person
+        return ResolvedAccountClassification(
+            role=AccountRole.PERSON,
+            category=None,
+            is_inherited_category=False,
+            business_types=[],
+            inherited_business_types=[],
+            effective_business_types=[],
+            company_id=None,
+            company_name=None,
+            person_id=person.id if person else person_link.person_id,
+            person_name=person.display_name if person else None,
         )
 
     if link:

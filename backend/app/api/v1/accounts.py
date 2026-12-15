@@ -4,6 +4,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 
 from app.core.database import get_session
@@ -15,6 +16,7 @@ from app.models.account_metadata import (
     RefundAccountMapping,
 )
 from app.models.company import Company
+from app.models.person import Person, PersonAccountLink, PersonAccountType
 from app.services.classification import (
     LOCAL_BUSINESS_ROLES,
     ResolvedAccountClassification,
@@ -23,6 +25,7 @@ from app.services.classification import (
     resolve_account_classification,
 )
 from app.services.firefly import firefly_client
+from app.services.people import resolve_firefly_account_currency
 from app.services.refund_accounts import (
     firefly_account_sync_lock,
     retry_refund_account_history,
@@ -42,6 +45,8 @@ class AccountMetadataResponse(BaseModel):
     company_id: Optional[int] = None
     company_name: Optional[str] = None
     music_store_provider: Optional[str] = None
+    person_id: Optional[int] = None
+    person_name: Optional[str] = None
     notes: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
@@ -123,6 +128,11 @@ async def create_refund_account_mapping(
         payload.liability_account_id, payload.store_account_id
     )
     async with firefly_account_sync_lock:
+        if session.get(PersonAccountLink, payload.liability_account_id):
+            raise HTTPException(
+                status_code=409,
+                detail="Liability account is already linked to a person",
+            )
         if session.get(RefundAccountMapping, payload.liability_account_id):
             raise HTTPException(
                 status_code=409, detail="Liability account is already associated"
@@ -255,10 +265,23 @@ def _build_metadata_response(
         company_id=resolved.company_id,
         company_name=resolved.company_name,
         music_store_provider=resolved.music_store_provider,
+        person_id=resolved.person_id,
+        person_name=resolved.person_name,
         notes=meta.notes if meta else None,
         created_at=meta.created_at if meta else None,
         updated_at=meta.updated_at if meta else None,
     )
+
+
+def _get_expense_person_link(session: Session, account_id: int) -> Optional[PersonAccountLink]:
+    return session.exec(
+        select(PersonAccountLink)
+        .where(
+            PersonAccountLink.firefly_account_id == account_id,
+            PersonAccountLink.account_type == PersonAccountType.EXPENSE,
+        )
+        .options(selectinload(PersonAccountLink.person))
+    ).first()
 
 
 @router.get("/{account_id}/metadata", response_model=AccountMetadataResponse)
@@ -269,12 +292,15 @@ def get_account_metadata(
     """Fetch metadata for a single Firefly account, falling back to unclassified."""
     meta = session.get(AccountMetadata, account_id)
     company = session.get(Company, meta.company_id) if (meta and meta.company_id) else None
-    resolved = resolve_account_classification(meta, company_override=company)
+    person_link = _get_expense_person_link(session, account_id)
+    resolved = resolve_account_classification(
+        meta, company_override=company, person_link=person_link
+    )
     return _build_metadata_response(account_id, meta, resolved)
 
 
 @router.put("/{account_id}/metadata", response_model=AccountMetadataResponse)
-def update_account_metadata(
+async def update_account_metadata(
     account_id: int,
     payload: AccountMetadataUpdate,
     session: Session = Depends(get_session),
@@ -286,7 +312,8 @@ def update_account_metadata(
     - LOCAL_BUSINESS / PHYSICAL_STORE / INDEPENDENT: company_id is cleared; category and business_types are supported.
     - ECOMMERCE / SERVICE: category is supported; business_types are cleared.
     - MUSIC_STORE: requires valid music_store_provider; category, business_types, and company_id are cleared.
-    - PERSON / UNCLASSIFIED: category, business_types, company_id, and music_store_provider are cleared.
+    - PERSON: optionally links/unlinks a Person via PersonAccountLink; clears store/company fields.
+    - UNCLASSIFIED: clears all role-specific fields and removes any PersonAccountLink.
     """
     role = payload.role
     company_id: Optional[int] = None
@@ -294,6 +321,9 @@ def update_account_metadata(
     business_types: List[str] = []
     music_store_provider: Optional[str] = None
     company: Optional[Company] = None
+    person_override: Optional[Person] = None
+    person_link = _get_expense_person_link(session, account_id)
+    now = datetime.now(timezone.utc)
 
     if role == AccountRole.CHAIN:
         if not payload.company_id:
@@ -359,13 +389,73 @@ def update_account_metadata(
         category = None
         business_types = []
         company_id = None
-    elif role in (AccountRole.PERSON, AccountRole.UNCLASSIFIED):
+    elif role == AccountRole.PERSON:
+        category = None
+        business_types = []
+        company_id = None
+        if "person_id" in payload.model_fields_set:
+            if payload.person_id is not None:
+                person_override = session.get(Person, payload.person_id)
+                if person_override is None:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Person #{payload.person_id} not found",
+                    )
+                _, currency_code = await resolve_firefly_account_currency(
+                    account_id, PersonAccountType.EXPENSE
+                )
+                existing_any = session.get(PersonAccountLink, account_id)
+                if existing_any is not None and existing_any.account_type != PersonAccountType.EXPENSE:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            f"Firefly account #{account_id} is already linked as "
+                            f"{existing_any.account_type.value}"
+                        ),
+                    )
+                slot_conflict = session.exec(
+                    select(PersonAccountLink).where(
+                        PersonAccountLink.person_id == person_override.id,
+                        PersonAccountLink.account_type == PersonAccountType.EXPENSE,
+                        PersonAccountLink.currency_code == currency_code,
+                        PersonAccountLink.firefly_account_id != account_id,
+                    )
+                ).first()
+                if slot_conflict is not None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            f"Person '{person_override.display_name}' already has a linked "
+                            f"expense account for currency {currency_code}"
+                        ),
+                    )
+                if person_link is None:
+                    person_link = PersonAccountLink(
+                        firefly_account_id=account_id,
+                        person_id=person_override.id,
+                        account_type=PersonAccountType.EXPENSE,
+                        currency_code=currency_code,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                else:
+                    person_link.person_id = person_override.id
+                    person_link.currency_code = currency_code
+                    person_link.updated_at = now
+                session.add(person_link)
+            elif person_link is not None:
+                session.delete(person_link)
+                person_link = None
+    elif role == AccountRole.UNCLASSIFIED:
         category = None
         business_types = []
         company_id = None
 
+    if role != AccountRole.PERSON and person_link is not None:
+        session.delete(person_link)
+        person_link = None
+
     meta = session.get(AccountMetadata, account_id)
-    now = datetime.now(timezone.utc)
     if not meta:
         meta = AccountMetadata(
             firefly_account_id=account_id,
@@ -399,8 +489,18 @@ def update_account_metadata(
                 status_code=409,
                 detail=f"Music store provider '{music_store_provider}' is already assigned to another account.",
             ) from exc
-        raise
+        raise HTTPException(
+            status_code=409,
+            detail="Account metadata or person link conflicts with an existing record.",
+        ) from exc
     session.refresh(meta)
+    if person_link is not None:
+        session.refresh(person_link)
 
-    resolved = resolve_account_classification(meta, company_override=company)
+    resolved = resolve_account_classification(
+        meta,
+        company_override=company,
+        person_link=person_link,
+        person_override=person_override,
+    )
     return _build_metadata_response(account_id, meta, resolved)

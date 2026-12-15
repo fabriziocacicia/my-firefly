@@ -4,10 +4,11 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, create_engine
 from sqlalchemy.pool import StaticPool
 
-from app.core.database import get_session
+from app.core.database import configure_sqlite_pragmas, get_session
 from app.main import app
 from app.models.account_metadata import AccountRole, AccountMetadata, RefundAccountMapping
 from app.models.company import Company
+from app.models.person import Person, PersonAccountLink, PersonAccountType
 
 
 class AccountClassificationApiTests(unittest.TestCase):
@@ -17,6 +18,7 @@ class AccountClassificationApiTests(unittest.TestCase):
             connect_args={"check_same_thread": False},
             poolclass=StaticPool,
         )
+        configure_sqlite_pragmas(self.engine, foreign_keys=True)
         SQLModel.metadata.create_all(self.engine)
 
         def override_get_session():
@@ -380,8 +382,26 @@ class AccountClassificationApiTests(unittest.TestCase):
         response = self.client.get("/api/v1/firefly/liability-accounts")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), [
-            {"id": 501, "name": "Returns", "active": True},
-            {"id": 502, "name": "Returns", "active": False},
+            {
+                "id": 501,
+                "name": "Returns",
+                "active": True,
+                "currency_code": None,
+                "liability_type": None,
+                "current_balance": None,
+                "person_id": None,
+                "person_name": None,
+            },
+            {
+                "id": 502,
+                "name": "Returns",
+                "active": False,
+                "currency_code": None,
+                "liability_type": None,
+                "current_balance": None,
+                "person_id": None,
+                "person_name": None,
+            },
         ])
 
     @patch("app.api.v1.firefly.firefly_client.get_all_liability_accounts")
@@ -483,6 +503,219 @@ class AccountClassificationApiTests(unittest.TestCase):
         self.assertEqual(meta_res.status_code, 200)
         self.assertEqual(meta_res.json()["role"], "unclassified")
         self.assertIsNone(meta_res.json()["company_id"])
+
+    def test_person_classification_sync_with_person_account_link(self):
+        with Session(self.engine) as session:
+            p1 = Person(display_name="Martina Puccio", normalized_name="martina puccio")
+            p2 = Person(display_name="Enrico Casella", normalized_name="enrico casella")
+            session.add_all([p1, p2])
+            session.commit()
+            session.refresh(p1)
+            session.refresh(p2)
+            p1_id, p2_id = p1.id, p2.id
+
+        firefly_accounts = {
+            101: {"id": "101", "attributes": {"type": "expense", "name": "Martina Puccio", "currency_code": "EUR"}},
+            102: {"id": "102", "attributes": {"type": "expense", "name": "Martina Alt", "currency_code": "EUR"}},
+        }
+
+        async def get_acc(acc_id: int, expected_type=None):
+            acc = firefly_accounts.get(acc_id)
+            if acc and (not expected_type or acc["attributes"]["type"] == expected_type):
+                return acc
+            return None
+
+        with patch("app.services.people.firefly_client.get_account_by_id", new=AsyncMock(side_effect=get_acc)):
+            # 1. Link expense 101 to Martina Puccio via metadata PUT
+            res = self.client.put(
+                "/api/v1/accounts/101/metadata",
+                json={"role": "person", "person_id": p1_id},
+            )
+            self.assertEqual(res.status_code, 200, res.text)
+            body = res.json()
+            self.assertEqual(body["role"], "person")
+            self.assertEqual(body["person_id"], p1_id)
+            self.assertEqual(body["person_name"], "Martina Puccio")
+
+            get_res = self.client.get("/api/v1/accounts/101/metadata")
+            self.assertEqual(get_res.status_code, 200)
+            self.assertEqual(get_res.json()["person_id"], p1_id)
+            self.assertEqual(get_res.json()["person_name"], "Martina Puccio")
+
+            # 2. Second EUR expense account on same person -> 409 Conflict
+            conflict = self.client.put(
+                "/api/v1/accounts/102/metadata",
+                json={"role": "person", "person_id": p1_id},
+            )
+            self.assertEqual(conflict.status_code, 409)
+
+            # 3. Reassign expense 101 to Enrico Casella cleanly
+            reassigned = self.client.put(
+                "/api/v1/accounts/101/metadata",
+                json={"role": "person", "person_id": p2_id},
+            )
+            self.assertEqual(reassigned.status_code, 200)
+            self.assertEqual(reassigned.json()["person_id"], p2_id)
+            self.assertEqual(reassigned.json()["person_name"], "Enrico Casella")
+
+            # 4. Unknown person_id -> 404
+            missing = self.client.put(
+                "/api/v1/accounts/101/metadata",
+                json={"role": "person", "person_id": 99999},
+            )
+            self.assertEqual(missing.status_code, 404)
+
+    def test_person_classification_unlink_and_preserve_semantics(self):
+        with Session(self.engine) as session:
+            p1 = Person(display_name="Martina Puccio", normalized_name="martina puccio")
+            session.add(p1)
+            session.commit()
+            session.refresh(p1)
+            p1_id = p1.id
+            session.add(
+                AccountMetadata(
+                    firefly_account_id=101,
+                    role=AccountRole.PERSON,
+                )
+            )
+            session.add(
+                PersonAccountLink(
+                    firefly_account_id=101,
+                    person_id=p1_id,
+                    account_type=PersonAccountType.EXPENSE,
+                    currency_code="EUR",
+                )
+            )
+            session.commit()
+
+        # 1. Omitting person_id preserves existing PersonAccountLink
+        preserved = self.client.put(
+            "/api/v1/accounts/101/metadata",
+            json={"role": "person"},
+        )
+        self.assertEqual(preserved.status_code, 200)
+        self.assertEqual(preserved.json()["person_id"], p1_id)
+        self.assertEqual(preserved.json()["person_name"], "Martina Puccio")
+
+        # 2. Explicit person_id=None unlinks while keeping role="person"
+        unlinked = self.client.put(
+            "/api/v1/accounts/101/metadata",
+            json={"role": "person", "person_id": None},
+        )
+        self.assertEqual(unlinked.status_code, 200)
+        self.assertEqual(unlinked.json()["role"], "person")
+        self.assertIsNone(unlinked.json()["person_id"])
+        self.assertIsNone(unlinked.json()["person_name"])
+        with Session(self.engine) as session:
+            self.assertIsNone(session.get(PersonAccountLink, 101))
+
+        # Re-link, then switch role away from person -> deletes link
+        with Session(self.engine) as session:
+            session.add(
+                PersonAccountLink(
+                    firefly_account_id=101,
+                    person_id=p1_id,
+                    account_type=PersonAccountType.EXPENSE,
+                    currency_code="EUR",
+                )
+            )
+            session.commit()
+
+        switched = self.client.put(
+            "/api/v1/accounts/101/metadata",
+            json={"role": "service", "category": "Subscriptions"},
+        )
+        self.assertEqual(switched.status_code, 200)
+        self.assertEqual(switched.json()["role"], "service")
+        self.assertIsNone(switched.json()["person_id"])
+        with Session(self.engine) as session:
+            self.assertIsNone(session.get(PersonAccountLink, 101))
+
+    @patch("app.api.v1.firefly.firefly_client.get_all_revenue_accounts", new_callable=AsyncMock)
+    @patch("app.api.v1.firefly.firefly_client.get_all_liability_accounts", new_callable=AsyncMock)
+    @patch("app.api.v1.firefly.firefly_client.get_all_expense_accounts", new_callable=AsyncMock)
+    def test_firefly_directories_include_currency_and_person_enrichment(
+        self, mock_exp, mock_liab, mock_rev
+    ):
+        mock_exp.return_value = [
+            {"id": "101", "attributes": {"name": "Martina Puccio", "active": True, "currency_code": "EUR"}},
+        ]
+        mock_liab.return_value = [
+            {
+                "id": "6291663",
+                "attributes": {
+                    "name": "IOU Enrico Casella USD",
+                    "active": True,
+                    "currency_code": "USD",
+                    "liability_type": "debt",
+                    "current_balance": "12.50",
+                },
+            }
+        ]
+        mock_rev.return_value = [
+            {"id": "6291692", "attributes": {"name": "Margins Martina Puccio", "active": True, "currency_code": "EUR"}},
+            {"id": "6291999", "attributes": {"name": "Margins Old", "active": False, "currency_code": "EUR"}},
+        ]
+
+        with Session(self.engine) as session:
+            martina = Person(display_name="Martina Puccio", normalized_name="martina puccio")
+            enrico = Person(display_name="Enrico Casella", normalized_name="enrico casella")
+            session.add_all([martina, enrico])
+            session.commit()
+            session.refresh(martina)
+            session.refresh(enrico)
+            session.add_all([
+                AccountMetadata(firefly_account_id=101, role=AccountRole.PERSON),
+                PersonAccountLink(
+                    firefly_account_id=101,
+                    person_id=martina.id,
+                    account_type=PersonAccountType.EXPENSE,
+                    currency_code="EUR",
+                ),
+                PersonAccountLink(
+                    firefly_account_id=6291663,
+                    person_id=enrico.id,
+                    account_type=PersonAccountType.LIABILITY,
+                    currency_code="USD",
+                ),
+                PersonAccountLink(
+                    firefly_account_id=6291692,
+                    person_id=martina.id,
+                    account_type=PersonAccountType.REVENUE,
+                    currency_code="EUR",
+                ),
+            ])
+            session.commit()
+            martina_id, enrico_id = martina.id, enrico.id
+
+        exp_res = self.client.get("/api/v1/firefly/expense-accounts")
+        self.assertEqual(exp_res.status_code, 200)
+        self.assertEqual(exp_res.json()[0]["currency_code"], "EUR")
+        self.assertEqual(exp_res.json()[0]["person_id"], martina_id)
+        self.assertEqual(exp_res.json()[0]["person_name"], "Martina Puccio")
+
+        liab_res = self.client.get("/api/v1/firefly/liability-accounts")
+        self.assertEqual(liab_res.status_code, 200)
+        liab = liab_res.json()[0]
+        self.assertEqual(liab["currency_code"], "USD")
+        self.assertEqual(liab["liability_type"], "debt")
+        self.assertEqual(liab["current_balance"], "12.50")
+        self.assertEqual(liab["person_id"], enrico_id)
+        self.assertEqual(liab["person_name"], "Enrico Casella")
+
+        rev_default = self.client.get("/api/v1/firefly/revenue-accounts")
+        self.assertEqual(rev_default.status_code, 200)
+        self.assertEqual(len(rev_default.json()), 1)
+        rev = rev_default.json()[0]
+        self.assertTrue(rev["active"])
+        self.assertEqual(rev["currency_code"], "EUR")
+        self.assertEqual(rev["person_id"], martina_id)
+        self.assertEqual(rev["person_name"], "Martina Puccio")
+
+        rev_all = self.client.get("/api/v1/firefly/revenue-accounts?include_inactive=true")
+        self.assertEqual(rev_all.status_code, 200)
+        self.assertEqual(len(rev_all.json()), 2)
+        self.assertFalse(next(r for r in rev_all.json() if r["id"] == 6291999)["active"])
 
 
 if __name__ == "__main__":
