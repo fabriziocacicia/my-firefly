@@ -10,6 +10,7 @@ from sqlmodel import Session, SQLModel, create_engine
 from app.core.database import get_session
 from app.main import app
 from app.models.account_metadata import RefundAccountMapping
+from app.models.company import Company, CompanyAccountLink
 from app.models.firefly_cache import FireflySyncedSplit
 from app.models.receipt import Receipt, RetiredReceiptPush
 from app.services.firefly import firefly_client
@@ -129,7 +130,7 @@ class RefundAccountProposalTests(unittest.TestCase):
         )
 
         body = self.proposals(
-            [liability(501, "Refund Roma"), liability(502, "Refund Milano")],
+            [liability(501, "Refund Atlantide"), liability(502, "Refund Milano")],
             [store(7, "Esselunga Roma"), store(8, "Coop Roma")],
         )
 
@@ -183,6 +184,110 @@ class RefundAccountProposalTests(unittest.TestCase):
         self.assertEqual(sorted(by_liability), [501, 504])
         self.assertEqual([c["store_account_id"] for c in by_liability[501]["candidates"]], [9])
         self.assertEqual([c["store_account_id"] for c in by_liability[504]["candidates"]], [9])
+
+    def test_name_fallback_ranks_store_and_chain_matches_and_caps_candidates(self):
+        self.add(
+            split(1, 100, 8),
+            split(2, 101, 8),
+            split(3, 102, 7),
+        )
+        with Session(self.engine) as session:
+            chain = Company(name="Esselunga")
+            session.add(chain)
+            session.commit()
+            chain_id = chain.id
+        self.add(CompanyAccountLink(firefly_account_id=10, company_id=chain_id))
+
+        body = self.proposals(
+            [liability(501, "Refund - ESSELUNGA Roma")],
+            [
+                store(7, "Esselunga Roma"),
+                store(8, "Roma Esselunga City"),
+                store(9, "Esselunga City Roma"),
+                store(10, "Market Roma"),
+            ],
+        )
+
+        candidates = body[0]["candidates"]
+        self.assertEqual([candidate["store_account_id"] for candidate in candidates], [7, 8, 9])
+        self.assertEqual(
+            candidates,
+            [
+                {
+                    "store_account_id": account_id,
+                    "basis": "name",
+                    "evidence_count": 0,
+                    "latest_evidence_date": None,
+                }
+                for account_id in (7, 8, 9)
+            ],
+        )
+        self.assertEqual(body[0]["more_candidates"], 1)
+
+    def test_name_fallback_breaks_equal_tier_and_purchase_count_by_name(self):
+        self.add(
+            split(1, 100, 7),
+            split(2, 101, 8),
+        )
+
+        body = self.proposals(
+            [liability(501, "Refund Esselunga Roma")],
+            [store(7, "Roma Esselunga City"), store(8, "Esselunga City Roma")],
+        )
+
+        self.assertEqual(
+            [candidate["store_account_id"] for candidate in body[0]["candidates"]],
+            [8, 7],
+        )
+
+    def test_name_fallback_does_not_suggest_without_words_or_a_match(self):
+        body = self.proposals(
+            [
+                liability(501, "Refund"),
+                liability(502, "RefundRoma"),
+                liability(503, "Refund Atlantis"),
+            ],
+            [store(7, "Esselunga Roma")],
+        )
+
+        self.assertEqual(body, [])
+
+    def test_evidence_wins_over_names_and_ineligible_evidence_blocks_fallback(self):
+        self.add(
+            RefundAccountMapping(liability_account_id=600, store_account_id=9),
+            split(1, 100, 501),
+            split(2, 100, 7),
+            split(3, 200, 502),
+            split(4, 200, 9),
+        )
+
+        body = self.proposals(
+            [liability(501, "Refund Coop"), liability(502, "Refund Carrefour")],
+            [
+                store(7, "Esselunga Roma"),
+                store(8, "Coop Milano"),
+                store(9, "Old Carrefour"),
+                store(10, "Carrefour"),
+            ],
+        )
+
+        self.assertEqual(
+            body,
+            [
+                {
+                    "liability_account_id": 501,
+                    "candidates": [
+                        {
+                            "store_account_id": 7,
+                            "basis": "evidence",
+                            "evidence_count": 1,
+                            "latest_evidence_date": "2026-11-20",
+                        }
+                    ],
+                    "more_candidates": 0,
+                }
+            ],
+        )
 
     def test_unreachable_firefly_returns_502(self):
         with patch.object(

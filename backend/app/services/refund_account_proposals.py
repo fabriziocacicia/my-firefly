@@ -1,11 +1,12 @@
 """Read-only suggestions of a store for each unassociated `Refund …` liability."""
 
+import re
 from collections import defaultdict
 from datetime import date
 from typing import Dict, List, Literal, Optional, Protocol, Sequence, Set
 
 from pydantic import BaseModel
-from sqlmodel import Session, or_, select
+from sqlmodel import Session, func, or_, select
 
 from app.models.account_metadata import RefundAccountMapping
 from app.models.firefly_cache import FireflySyncedSplit
@@ -34,6 +35,10 @@ class FireflyAccount(Protocol):
     active: bool
 
 
+class FireflyExpenseAccount(FireflyAccount, Protocol):
+    company_name: Optional[str]
+
+
 class _Evidence:
     def __init__(self) -> None:
         self.groups: Set[int] = set()
@@ -51,7 +56,7 @@ def _is_refund_account_name(name: str) -> bool:
 def propose_refund_accounts(
     session: Session,
     liabilities: Sequence[FireflyAccount],
-    expense_accounts: Sequence[FireflyAccount],
+    expense_accounts: Sequence[FireflyExpenseAccount],
 ) -> List[RefundProposal]:
     mappings = session.exec(select(RefundAccountMapping)).all()
     mapped_liabilities = {m.liability_account_id for m in mappings}
@@ -76,10 +81,24 @@ def propose_refund_accounts(
     )
 
     proposals: List[RefundProposal] = []
+    needs_name_fallback = any(
+        not evidence.get(account.id) for account in eligible_liabilities
+    )
+    purchase_counts = (
+        _cached_purchase_counts(session, set(eligible_stores))
+        if needs_name_fallback
+        else {}
+    )
     for liability in sorted(
         eligible_liabilities, key=lambda a: (a.name.strip().casefold(), a.id)
     ):
-        ranked = _rank_evidence(evidence.get(liability.id, {}), eligible_stores)
+        liability_evidence = evidence.get(liability.id, {})
+        if liability_evidence:
+            ranked = _rank_evidence(liability_evidence, eligible_stores)
+        else:
+            ranked = _rank_name_matches(
+                liability, eligible_stores, purchase_counts
+            )
         if ranked:
             proposals.append(
                 RefundProposal(
@@ -89,6 +108,66 @@ def propose_refund_accounts(
                 )
             )
     return proposals
+
+
+def _words(text: str) -> List[str]:
+    return re.findall(r"[^\W_]+", text.casefold())
+
+
+def _cached_purchase_counts(session: Session, store_ids: Set[int]) -> Dict[int, int]:
+    if not store_ids:
+        return {}
+    rows = session.exec(
+        select(
+            FireflySyncedSplit.firefly_expense_account_id,
+            func.count(FireflySyncedSplit.id),
+        )
+        .where(FireflySyncedSplit.firefly_expense_account_id.in_(store_ids))
+        .group_by(FireflySyncedSplit.firefly_expense_account_id)
+    ).all()
+    return {account_id: count for account_id, count in rows}
+
+
+def _rank_name_matches(
+    liability: FireflyAccount,
+    eligible_stores: Dict[int, FireflyExpenseAccount],
+    purchase_counts: Dict[int, int],
+) -> List[RefundProposalCandidate]:
+    target_words = set(_words(liability.name)[1:])
+    if not target_words:
+        return []
+
+    ranked = []
+    for store_id, store in eligible_stores.items():
+        store_words = set(_words(store.name))
+        chain_words = set(_words(store.company_name or ""))
+        if target_words == store_words:
+            tier = 0
+        elif target_words.issubset(store_words):
+            tier = 1
+        elif target_words.issubset(store_words | chain_words):
+            tier = 2
+        else:
+            continue
+        ranked.append((tier, store_id, store))
+
+    ranked.sort(
+        key=lambda item: (
+            item[0],
+            -purchase_counts.get(item[1], 0),
+            item[2].name.casefold(),
+            item[1],
+        )
+    )
+    return [
+        RefundProposalCandidate(
+            store_account_id=store_id,
+            basis="name",
+            evidence_count=0,
+            latest_evidence_date=None,
+        )
+        for _, store_id, _ in ranked
+    ]
 
 
 def _collect_evidence(
@@ -149,7 +228,8 @@ def _collect_evidence(
 
 
 def _rank_evidence(
-    evidence_by_store: Dict[int, _Evidence], eligible_stores: Dict[int, FireflyAccount]
+    evidence_by_store: Dict[int, _Evidence],
+    eligible_stores: Dict[int, FireflyExpenseAccount],
 ) -> List[RefundProposalCandidate]:
     ranked = sorted(
         (
