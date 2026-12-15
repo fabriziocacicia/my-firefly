@@ -1,7 +1,7 @@
 # Spec: First-Class Person Entity & Multi-Currency Firefly Account Linking — V1
 
 *   **Author:** Fabrizio & Antigravity
-*   **Status:** Accepted
+*   **Status:** Accepted (Implemented)
 *   **Date:** 2026-12-14
 *   **Issue:** [#92](https://github.com/fabriziocacicia/my-firefly/issues/92) — *feat: first-class Person entity and multi-currency Firefly account linking*
 *   **Draft PR:** [#93](https://github.com/fabriziocacicia/my-firefly/pull/93)
@@ -398,14 +398,14 @@ async def resolve_firefly_account_currency(
 
 ### Success Criteria
 
-- [ ] Migration `0022_people_and_account_links` upgrades and downgrades cleanly on SQLite.
-- [ ] A `Person` can link up to one `expense`, one `liability` (`IOU`), and one `revenue` (`Margins`) account **per currency** (e.g., `IOU Enrico Casella` in `EUR` + `IOU Enrico Casella USD` in `USD` succeed; a second `EUR` `liability` on the same person returns `409 Conflict`).
-- [ ] Linking the same `firefly_account_id` to two people or linking a `RefundAccountMapping` liability to a `Person` returns `409 Conflict`.
-- [ ] `GET /api/v1/people/suggestions` groups unlinked `IOU ...`, `Margins ...`, and matching/person-role `Expense` accounts read-only without mutating Firefly or local DB until confirmed.
-- [ ] `AccountClassificationModal` allows selecting or creating a `Person` when classifying an expense account as `person`, and switching role away from `person` unlinks the expense `PersonAccountLink`.
-- [ ] Deleting a `Person` removes only local records, reverts linked `AccountMetadata(role=person)` rows to `unclassified`, and leaves Firefly III untouched.
-- [ ] `backend/app/services/people.py` exposes `get_person_account_for_currency` and `list_people_with_account_type` ready for Module 2 (`shared-subscriptions`, `#2`).
-- [ ] All backend (`uv run pytest`), frontend (`bun test`, `bun --bun run build`), version sync, and changelog checks pass.
+- [x] Migration `0022_people_and_account_links` upgrades and downgrades cleanly on SQLite.
+- [x] A `Person` can link up to one `expense`, one `liability` (`IOU`), and one `revenue` (`Margins`) account **per currency** (e.g., `IOU Enrico Casella` in `EUR` + `IOU Enrico Casella USD` in `USD` succeed; a second `EUR` `liability` on the same person returns `409 Conflict`).
+- [x] Linking the same `firefly_account_id` to two people or linking a `RefundAccountMapping` liability to a `Person` returns `409 Conflict`.
+- [x] `GET /api/v1/people/suggestions` groups unlinked `IOU ...`, `Margins ...`, and matching/person-role `Expense` accounts read-only without mutating Firefly or local DB until confirmed.
+- [x] `AccountClassificationModal` allows selecting or creating a `Person` when classifying an expense account as `person`, and switching role away from `person` unlinks the expense `PersonAccountLink`.
+- [x] Deleting a `Person` removes only local records, reverts linked `AccountMetadata(role=person)` rows to `unclassified`, and leaves Firefly III untouched.
+- [x] `backend/app/services/people.py` exposes `get_person_account_for_currency` and `list_people_with_account_type` ready for Module 2 (`shared-subscriptions`, `#2`).
+- [x] All backend (`uv run pytest`), frontend (`bun test`, `bun --bun run build`), version sync, and changelog checks pass.
 
 ### Open Questions
 
