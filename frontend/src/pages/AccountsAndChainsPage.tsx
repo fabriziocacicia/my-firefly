@@ -3,9 +3,12 @@ import { api } from '../api/client';
 import {
   FireflyExpenseAccount,
   FireflyAssetAccount,
+  FireflyLiabilityAccount,
   FireflyRevenueAccount,
   Company,
   MusicStoreProvider,
+  Person,
+  RefundAccountMapping,
 } from '../types';
 import { AssetAccountsTab } from '../components/accounts/AssetAccountsTab';
 import { AssetAccountConfigModal } from '../components/accounts/AssetAccountConfigModal';
@@ -14,9 +17,10 @@ import { AccountClassificationModal } from '../components/accounts/AccountClassi
 import { ChainFormModal } from '../components/accounts/ChainFormModal';
 import { ExpenseAccountsTab } from '../components/accounts/ExpenseAccountsTab';
 import { ChainsTab } from '../components/accounts/ChainsTab';
+import { PeopleTab } from '../components/accounts/PeopleTab';
 import { RefundAccountsTab } from '../components/accounts/RefundAccountsTab';
 import { AccountFilter, normalizeRole } from '../components/accounts/roleUtils';
-import { AlertCircle, Building2, RefreshCw, RotateCcw, Store, Wallet } from 'lucide-react';
+import { AlertCircle, Building2, RefreshCw, RotateCcw, Store, Users, Wallet } from 'lucide-react';
 
 const noAccounts: FireflyExpenseAccount[] = [];
 export const AccountsAndChainsPage: React.FC = () => {
@@ -24,12 +28,15 @@ export const AccountsAndChainsPage: React.FC = () => {
   const accounts = expenseDirectory ?? noAccounts;
   const [assetAccounts, setAssetAccounts] = useState<FireflyAssetAccount[]>([]);
   const [revenueAccounts, setRevenueAccounts] = useState<FireflyRevenueAccount[]>([]);
+  const [liabilityAccounts, setLiabilityAccounts] = useState<FireflyLiabilityAccount[]>([]);
+  const [refundMappings, setRefundMappings] = useState<RefundAccountMapping[]>([]);
+  const [people, setPeople] = useState<Person[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<AccountFilter>('all');
-  const [activeTab, setActiveTab] = useState<'accounts' | 'chains' | 'assets' | 'refunds'>('accounts');
+  const [activeTab, setActiveTab] = useState<'accounts' | 'chains' | 'people' | 'assets' | 'refunds'>('accounts');
   const [configuringAsset, setConfiguringAsset] = useState<FireflyAssetAccount | null>(null);
   const [rechargingAsset, setRechargingAsset] = useState<FireflyAssetAccount | null>(null);
 
@@ -46,13 +53,17 @@ export const AccountsAndChainsPage: React.FC = () => {
     setLoading(true);
     setLoadError(null);
     try {
-      const [accsRes, compsRes, catsRes, assetsRes, revsRes] = await Promise.allSettled([
-        api.firefly.listExpenseAccounts(),
-        api.companies.list(),
-        api.categories.list(),
-        api.firefly.getAssetAccounts(),
-        api.firefly.getRevenueAccounts(),
-      ]);
+      const [accsRes, compsRes, catsRes, assetsRes, revsRes, liabsRes, peopleRes, refundsRes] =
+        await Promise.allSettled([
+          api.firefly.listExpenseAccounts(),
+          api.companies.list(),
+          api.categories.list(),
+          api.firefly.getAssetAccounts(),
+          api.firefly.getRevenueAccounts(true),
+          api.firefly.getLiabilityAccounts(),
+          api.people.list(),
+          api.refundMappings.list(),
+        ]);
 
       if (accsRes.status === 'fulfilled') {
         setAccounts(accsRes.value);
@@ -85,6 +96,24 @@ export const AccountsAndChainsPage: React.FC = () => {
         console.error('Failed to load revenue accounts:', revsRes.reason);
       }
 
+      if (liabsRes.status === 'fulfilled') {
+        setLiabilityAccounts(liabsRes.value);
+      } else {
+        console.error('Failed to load liability accounts:', liabsRes.reason);
+      }
+
+      if (peopleRes.status === 'fulfilled') {
+        setPeople(peopleRes.value);
+      } else {
+        console.error('Failed to load people:', peopleRes.reason);
+      }
+
+      if (refundsRes.status === 'fulfilled') {
+        setRefundMappings(refundsRes.value);
+      } else {
+        console.error('Failed to load refund mappings:', refundsRes.reason);
+      }
+
       if (accsRes.status === 'rejected') {
         setLoadError(`Expense accounts error: ${accsRes.reason?.message || 'Failed to fetch'}`);
       } else if (compsRes.status === 'rejected') {
@@ -95,6 +124,8 @@ export const AccountsAndChainsPage: React.FC = () => {
         setLoadError(`Asset accounts error: ${assetsRes.reason?.message || 'Failed to fetch'}`);
       } else if (revsRes.status === 'rejected') {
         setLoadError(`Revenue accounts error: ${revsRes.reason?.message || 'Failed to fetch'}`);
+      } else if (peopleRes.status === 'rejected') {
+        setLoadError(`People error: ${peopleRes.reason?.message || 'Failed to fetch'}`);
       }
     } catch (err: any) {
       console.error('Failed to load accounts, companies, and categories:', err);
@@ -107,11 +138,21 @@ export const AccountsAndChainsPage: React.FC = () => {
   const refreshAssets = async () => {
     const [assetsRes, revsRes] = await Promise.allSettled([
       api.firefly.getAssetAccounts(),
-      api.firefly.getRevenueAccounts(),
+      api.firefly.getRevenueAccounts(true),
     ]);
     if (assetsRes.status === 'fulfilled') setAssetAccounts(assetsRes.value);
     if (revsRes.status === 'fulfilled') setRevenueAccounts(revsRes.value);
   };
+
+  const activeRevenueAccounts = useMemo(
+    () => revenueAccounts.filter((rev) => rev.active !== false),
+    [revenueAccounts]
+  );
+
+  const refundMappedLiabilityIds = useMemo(
+    () => new Set(refundMappings.map((m) => m.liability_account_id)),
+    [refundMappings]
+  );
 
   useEffect(() => {
     loadData();
@@ -184,7 +225,7 @@ export const AccountsAndChainsPage: React.FC = () => {
             Accounts & Chains
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            Manage Firefly III expense accounts, chains, asset accounts, meal vouchers and store refund accounts.
+            Manage Firefly III expense accounts, chains, people, asset accounts, meal vouchers and store refund accounts.
           </p>
         </div>
 
@@ -242,6 +283,18 @@ export const AccountsAndChainsPage: React.FC = () => {
         </button>
 
         <button
+          onClick={() => setActiveTab('people')}
+          className={`pb-3 border-b-2 flex items-center gap-2 transition ${
+            activeTab === 'people'
+              ? 'border-indigo-600 text-indigo-600'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          People ({people.length})
+        </button>
+
+        <button
           onClick={() => setActiveTab('assets')}
           className={`pb-3 border-b-2 flex items-center gap-2 transition ${
             activeTab === 'assets'
@@ -284,6 +337,16 @@ export const AccountsAndChainsPage: React.FC = () => {
           onDeleteChain={handleDeleteCompany}
           onViewBranches={handleViewBranches}
         />
+      ) : activeTab === 'people' ? (
+        <PeopleTab
+          people={people}
+          loading={loading}
+          expenseAccounts={accounts}
+          liabilityAccounts={liabilityAccounts}
+          revenueAccounts={revenueAccounts}
+          refundMappedLiabilityIds={refundMappedLiabilityIds}
+          onChanged={loadData}
+        />
       ) : activeTab === 'refunds' ? (
         loading ? <p role="status" className="mt-6">Loading account directories…</p> :
           expenseDirectory && <RefundAccountsTab stores={expenseDirectory} />
@@ -323,7 +386,7 @@ export const AccountsAndChainsPage: React.FC = () => {
       {configuringAsset && (
         <AssetAccountConfigModal
           account={configuringAsset}
-          revenueAccounts={revenueAccounts}
+          revenueAccounts={activeRevenueAccounts}
           onClose={() => setConfiguringAsset(null)}
           onSaved={refreshAssets}
         />
@@ -332,7 +395,7 @@ export const AccountsAndChainsPage: React.FC = () => {
       {rechargingAsset && (
         <VoucherRechargeModal
           account={rechargingAsset}
-          revenueAccounts={revenueAccounts}
+          revenueAccounts={activeRevenueAccounts}
           onClose={() => setRechargingAsset(null)}
           onSuccess={refreshAssets}
         />

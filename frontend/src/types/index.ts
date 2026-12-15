@@ -30,6 +30,8 @@ export interface AccountMetadata {
   company_id?: number | null;
   company_name?: string | null;
   music_store_provider?: MusicStoreProvider | null;
+  person_id?: number | null;
+  person_name?: string | null;
   notes?: string | null;
   created_at?: string;
   updated_at?: string;
@@ -41,6 +43,7 @@ export interface AccountMetadataUpdate {
   business_types?: string[];
   company_id?: number | null;
   music_store_provider?: MusicStoreProvider | null;
+  person_id?: number | null;
   notes?: string | null;
 }
 
@@ -194,6 +197,11 @@ export interface FireflyLiabilityAccount {
   id: number;
   name: string;
   active: boolean;
+  currency_code?: string | null;
+  liability_type?: string | null;
+  current_balance?: string | null;
+  person_id?: number | null;
+  person_name?: string | null;
 }
 
 export interface RefundAccountMapping {
@@ -216,6 +224,9 @@ export interface FireflyExpenseAccount {
   company_id?: number | null;
   company_name?: string | null;
   music_store_provider?: MusicStoreProvider | null;
+  currency_code?: string | null;
+  person_id?: number | null;
+  person_name?: string | null;
 }
 
 export const COMMON_BUSINESS_TYPES = [
@@ -270,6 +281,10 @@ export interface FireflyAssetAccount {
 export interface FireflyRevenueAccount {
   id: number;
   name: string;
+  active?: boolean;
+  currency_code?: string | null;
+  person_id?: number | null;
+  person_name?: string | null;
 }
 
 export interface AssetAccountMetadataUpdate {
@@ -793,4 +808,59 @@ export interface MusicOrderSyncResponse {
   updated: number;
   unchanged: number;
   skipped_non_track: number;
+}
+
+export type PersonAccountType = 'expense' | 'liability' | 'revenue';
+
+export interface PersonAccountLinkCreate {
+  firefly_account_id: number;
+  account_type: PersonAccountType;
+}
+
+export interface PersonAccountLink {
+  firefly_account_id: number;
+  account_type: PersonAccountType;
+  currency_code: string;
+  account_name: string | null;
+  active: boolean | null;
+  current_balance: string | null;
+  created_at: string;
+}
+
+export interface Person {
+  id: number;
+  display_name: string;
+  notes?: string | null;
+  created_at: string;
+  updated_at: string;
+  firefly_enriched: boolean;
+  accounts: PersonAccountLink[];
+}
+
+export interface PersonCreatePayload {
+  display_name: string;
+  notes?: string | null;
+  accounts?: PersonAccountLinkCreate[];
+}
+
+export interface PersonUpdatePayload {
+  display_name?: string;
+  notes?: string | null;
+}
+
+export interface PersonSuggestedAccount {
+  firefly_account_id: number;
+  account_type: PersonAccountType;
+  account_name: string;
+  currency_code: string;
+  slot_conflict: boolean;
+  conflict_reason?: string | null;
+  selected_by_default: boolean;
+}
+
+export interface PersonSuggestion {
+  mode: 'attach_existing' | 'create_new';
+  existing_person_id?: number | null;
+  suggested_name: string;
+  accounts: PersonSuggestedAccount[];
 }
