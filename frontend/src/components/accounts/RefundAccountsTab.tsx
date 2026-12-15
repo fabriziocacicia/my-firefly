@@ -2,12 +2,11 @@ import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
 import type { FireflyExpenseAccount, FireflyLiabilityAccount, RefundAccountMapping } from '../../types';
 import { accountLabel } from './AccountCombobox';
-import { actionClass, RefundAccountForm } from './RefundAccountForm';
+import { actionClass, errorMessage, panelClass, RefundAccountForm } from './RefundAccountForm';
+import { RefundSuggestions } from './RefundSuggestions';
 
 type Directory = { liabilities: FireflyLiabilityAccount[]; mappings: RefundAccountMapping[] };
 type RowAction = { id: number; kind: 'change' | 'remove' };
-const message = (error: unknown) => error instanceof Error ? error.message : 'Request failed';
-const panelClass = 'rounded-xl border border-slate-200 bg-white p-4 sm:p-5';
 
 export function RefundAccountsTab({
   stores,
@@ -20,6 +19,7 @@ export function RefundAccountsTab({
   const [readError, setReadError] = useState('');
   const [writeError, setWriteError] = useState('');
   const [reload, setReload] = useState(0);
+  const [writes, setWrites] = useState(0);
   const [busy, setBusy] = useState(false);
   const [action, setAction] = useState<RowAction | null>(null);
   const [notice, setNotice] = useState('');
@@ -28,7 +28,7 @@ export function RefundAccountsTab({
     let active = true;
     Promise.all([api.firefly.getLiabilityAccounts(), api.refundMappings.list()])
       .then(([liabilities, mappings]) => { if (active) setData({ liabilities, mappings }); })
-      .catch(error => { if (active) setReadError(message(error)); });
+      .catch(error => { if (active) setReadError(errorMessage(error)); });
     return () => { active = false; };
   }, [reload]);
 
@@ -48,7 +48,7 @@ export function RefundAccountsTab({
       setNotice(success);
       await onMappingsChanged?.();
     } catch (error) {
-      setWriteError(message(error));
+      setWriteError(errorMessage(error));
       // Creation can commit before its history request fails. Re-read; never replay a write.
       try {
         const mappings = await api.refundMappings.list();
@@ -56,11 +56,12 @@ export function RefundAccountsTab({
         setAction(current => mappings.some(m => m.liability_account_id === current?.id) ? current : null);
       } catch (readFailure) {
         setData(null);
-        setReadError(message(readFailure));
+        setReadError(errorMessage(readFailure));
         setAction(null);
       }
     } finally {
       setBusy(false);
+      setWrites(n => n + 1);
     }
   };
 
@@ -95,6 +96,8 @@ export function RefundAccountsTab({
       </div>
       {writeError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{writeError}</p>}
       <p role="status" className="empty:hidden text-sm font-medium text-slate-700">{busy ? 'Updating association…' : notice}</p>
+      <RefundSuggestions hidden={!!action} reload={writes} liabilities={freeLiabilities} stores={freeStores}
+        onConfirm={(id, store) => mutate(id, () => api.refundMappings.create(id, store), 'Association confirmed.')} />
       {!action && <section className={panelClass}>
         <h3 className="mb-3 font-semibold text-slate-900">New association</h3>
         <RefundAccountForm key={data.mappings.length} liabilities={freeLiabilities} stores={freeStores}

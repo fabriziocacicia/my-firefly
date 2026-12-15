@@ -211,6 +211,17 @@ export interface RefundAccountMapping {
   history_error: string | null;
 }
 
+export type RefundProposalCandidate = { store_account_id: number } & (
+  | { basis: 'evidence'; evidence_count: number; latest_evidence_date: string }
+  | { basis: 'name'; evidence_count: 0; latest_evidence_date: null }
+);
+
+export interface RefundProposal {
+  liability_account_id: number;
+  candidates: RefundProposalCandidate[];
+  more_candidates: number;
+}
+
 export interface FireflyExpenseAccount {
   id: number;
   name: string;
