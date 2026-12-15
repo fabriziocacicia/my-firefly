@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Refund Account Suggestions**: Accounts & Chains now suggests likely stores for unassociated refund accounts using transaction evidence first and account names as a fallback; each suggestion still requires confirmation.
+
 ## [v0.2.0] - 2026-12-13
 
 ### Added

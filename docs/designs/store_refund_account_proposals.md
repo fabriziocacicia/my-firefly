@@ -1,6 +1,6 @@
 # Spec Delta: Suggested store for each refund account
 
-**Status:** Approved (2026-12-14)  
+**Status:** Implemented (2026-12-15). Approved 2026-12-14.
 **Issue:** [#53](https://github.com/fabriziocacicia/my-firefly/issues/53)  
 **Extends:** [store refund accounts and kept purchases — V1](./store_refund_accounts.md),
 section 1 (“Confirm which account represents a store's returns”).

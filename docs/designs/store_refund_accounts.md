@@ -51,6 +51,11 @@ to the available history, not just future purchases. Removing an association
 restores ordinary treatment under existing rules; it does not un-ignore a
 manually ignored split or undo a voucher merge.
 
+The form may also show ranked store suggestions based on cached transaction and
+receipt evidence, with a name-based fallback when there is no evidence. A
+suggestion never creates a mapping on its own; the user must confirm it through
+the existing association flow. See the [suggested store delta](./store_refund_account_proposals.md).
+
 **2. Distinguish the two movements by direction.** Apply these rules once the
 companion has observed the Firefly change, without waiting for the money to arrive:
 
