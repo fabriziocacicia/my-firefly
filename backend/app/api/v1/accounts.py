@@ -24,14 +24,15 @@ from app.services.classification import (
     resolve_account_classification,
 )
 from app.services.firefly import firefly_client
-from app.services.refund_account_proposals import (
-    RefundProposal,
-    propose_refund_accounts,
 from app.services.people import (
     get_expense_person_link,
     has_person_account_link,
     sync_expense_person_link,
     unlink_expense_person_link,
+)
+from app.services.refund_account_proposals import (
+    RefundProposal,
+    propose_refund_accounts,
 )
 from app.services.refund_accounts import (
     firefly_account_sync_lock,
@@ -127,7 +128,7 @@ def list_refund_account_mappings(session: Session = Depends(get_session)):
     response_model=List[RefundProposal],
 )
 async def list_refund_account_proposals(session: Session = Depends(get_session)):
-    liabilities = await list_liability_accounts()
+    liabilities = await list_liability_accounts(session)
     expense_accounts = await list_expense_accounts(session)
     return propose_refund_accounts(session, liabilities, expense_accounts)
 
