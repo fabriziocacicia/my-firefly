@@ -1,5 +1,5 @@
 import React from 'react';
-import { Building2, Music, Tag as TagIcon } from 'lucide-react';
+import { Building2, Music, Tag as TagIcon, User } from 'lucide-react';
 import { FireflyExpenseAccount } from '../../types';
 import { BusinessTypePills } from './BusinessTypePills';
 import { getMusicStoreProviderLabel, normalizeRole, ROLE_META } from './roleUtils';
@@ -110,6 +110,18 @@ export const AccountsGridView: React.FC<AccountsGridViewProps> = ({
                           >
                             <Music className="w-2.5 h-2.5 opacity-70" />
                             {getMusicStoreProviderLabel(acc.music_store_provider)}
+                          </span>
+                        )}
+                        {effectiveRole === 'person' && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
+                              acc.person_name
+                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200/70'
+                                : 'bg-amber-50 text-amber-800 border border-amber-200/70'
+                            }`}
+                          >
+                            <User className="w-2.5 h-2.5 opacity-70" />
+                            {acc.person_name || 'Unlinked'}
                           </span>
                         )}
                       </div>

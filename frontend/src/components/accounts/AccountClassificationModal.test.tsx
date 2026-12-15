@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { FireflyExpenseAccount } from '../../types';
+import type { FireflyExpenseAccount, Person } from '../../types';
 import { AccountClassificationModal } from './AccountClassificationModal';
 import { ExpenseAccountsTab } from './ExpenseAccountsTab';
 import {
@@ -270,5 +270,253 @@ describe('ExpenseAccountsTab Music Stores filter and badges', () => {
     fireEvent.click(screen.getByRole('button', { name: /table view/i }));
     expect(screen.getByText('Provider')).toBeTruthy();
     expect(screen.getByText('Beatport')).toBeTruthy();
+  });
+});
+
+describe('AccountClassificationModal Person linking & badges', () => {
+  const samplePeople: Person[] = [
+    {
+      id: 1,
+      display_name: 'Martina Puccio',
+      notes: null,
+      created_at: '2026-12-14T10:00:00Z',
+      updated_at: '2026-12-14T10:00:00Z',
+      firefly_enriched: true,
+      accounts: [
+        {
+          firefly_account_id: 6291689,
+          account_type: 'liability',
+          currency_code: 'EUR',
+          account_name: 'IOU Martina Puccio',
+          active: true,
+          current_balance: '-2.58',
+          created_at: '2026-12-14T10:00:00Z',
+        },
+      ],
+    },
+    {
+      id: 2,
+      display_name: 'Alberto Cacicia',
+      notes: null,
+      created_at: '2026-12-14T10:00:00Z',
+      updated_at: '2026-12-14T10:00:00Z',
+      firefly_enriched: true,
+      accounts: [
+        {
+          firefly_account_id: 888,
+          account_type: 'expense',
+          currency_code: 'EUR',
+          account_name: 'Alberto EUR',
+          active: true,
+          current_balance: null,
+          created_at: '2026-12-14T10:00:00Z',
+        },
+      ],
+    },
+  ];
+
+  it('pre-fills creating a new Person and links via POST /people + PUT metadata', async () => {
+    const calls: Array<{ url: string; method: string; body: any }> = [];
+    spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      const method = init?.method ?? 'GET';
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url: String(url), method, body });
+      if (String(url) === '/api/v1/people' && method === 'POST') {
+        return Response.json(
+          {
+            id: 42,
+            display_name: body.display_name,
+            notes: null,
+            created_at: '2026-12-14T10:00:00Z',
+            updated_at: '2026-12-14T10:00:00Z',
+            firefly_enriched: true,
+            accounts: [],
+          },
+          { status: 201 }
+        );
+      }
+      if (String(url) === '/api/v1/accounts/102/metadata' && method === 'PUT') {
+        return Response.json({
+          firefly_account_id: 102,
+          role: 'person',
+          person_id: body.person_id,
+          person_name: 'Enrico Casella',
+        });
+      }
+      throw new Error(`Unexpected ${method} ${url}`);
+    });
+
+    const account: FireflyExpenseAccount = {
+      id: 102,
+      name: 'Enrico Casella',
+      active: true,
+      currency_code: 'EUR',
+      role: 'unclassified',
+    };
+
+    render(
+      <AccountClassificationModal
+        account={account}
+        companies={[]}
+        categories={[]}
+        allAvailableBusinessTypes={[]}
+        people={samplePeople}
+        onClose={() => {}}
+        onSaved={async () => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^person/i }));
+    const combobox = screen.getByRole('combobox', { name: /linked person/i }) as HTMLInputElement;
+    expect(combobox.value).toBe('Enrico Casella');
+
+    fireEvent.click(screen.getByRole('button', { name: /save classification/i }));
+    await waitFor(() => expect(calls.length).toBe(2));
+
+    expect(calls).toEqual([
+      { url: '/api/v1/people', method: 'POST', body: { display_name: 'Enrico Casella' } },
+      {
+        url: '/api/v1/accounts/102/metadata',
+        method: 'PUT',
+        body: {
+          role: 'person',
+          company_id: null,
+          category: null,
+          business_types: [],
+          music_store_provider: null,
+          person_id: 42,
+        },
+      },
+    ]);
+  });
+
+  it('selects an existing Person, blocks taken currency slots, and supports unlinking', async () => {
+    const calls: Array<{ url: string; method: string; body: any }> = [];
+    spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      const method = init?.method ?? 'GET';
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url: String(url), method, body });
+      return Response.json({ firefly_account_id: 102, role: 'person', person_id: body.person_id });
+    });
+
+    const unclassifiedAccount: FireflyExpenseAccount = {
+      id: 102,
+      name: 'Some Peer',
+      active: true,
+      currency_code: 'EUR',
+      role: 'unclassified',
+    };
+
+    const { unmount } = render(
+      <AccountClassificationModal
+        account={unclassifiedAccount}
+        companies={[]}
+        categories={[]}
+        allAvailableBusinessTypes={[]}
+        people={samplePeople}
+        onClose={() => {}}
+        onSaved={async () => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^person/i }));
+    const combobox = screen.getByRole('combobox', { name: /linked person/i });
+    fireEvent.focus(combobox);
+    fireEvent.change(combobox, { target: { value: '' } });
+
+    // Alberto already has an EUR expense account -> option disabled
+    const albertoOpt = screen.getByRole('option', { name: /Alberto Cacicia/i });
+    expect(albertoOpt.getAttribute('aria-disabled')).toBe('true');
+
+    // Martina Puccio has no expense account -> selectable
+    fireEvent.mouseDown(screen.getByRole('option', { name: /Martina Puccio/i }));
+    fireEvent.click(screen.getByRole('button', { name: /save classification/i }));
+
+    await waitFor(() => expect(calls.length).toBe(1));
+    expect(calls[0]).toEqual({
+      url: '/api/v1/accounts/102/metadata',
+      method: 'PUT',
+      body: {
+        role: 'person',
+        company_id: null,
+        category: null,
+        business_types: [],
+        music_store_provider: null,
+        person_id: 1,
+      },
+    });
+
+    unmount();
+
+    // Unlink an already-linked Person account by picking "(Unlinked person)"
+    const linkedAccount: FireflyExpenseAccount = {
+      id: 888,
+      name: 'Alberto EUR',
+      active: true,
+      currency_code: 'EUR',
+      role: 'person',
+      person_id: 2,
+      person_name: 'Alberto Cacicia',
+    };
+    render(
+      <AccountClassificationModal
+        account={linkedAccount}
+        companies={[]}
+        categories={[]}
+        allAvailableBusinessTypes={[]}
+        people={samplePeople}
+        onClose={() => {}}
+        onSaved={async () => {}}
+      />
+    );
+
+    const linkedCombobox = screen.getByRole('combobox', { name: /linked person/i });
+    fireEvent.focus(linkedCombobox);
+    fireEvent.mouseDown(screen.getByRole('option', { name: /\(Unlinked person\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: /save classification/i }));
+
+    await waitFor(() => expect(calls.length).toBe(2));
+    expect(calls[1].body.person_id).toBeNull();
+  });
+
+  it('renders linked person_name and unlinked badges in Grid and Table views', () => {
+    const accounts: FireflyExpenseAccount[] = [
+      {
+        id: 101,
+        name: 'Martina Expense',
+        active: true,
+        role: 'person',
+        person_id: 1,
+        person_name: 'Martina Puccio',
+      },
+      {
+        id: 109,
+        name: 'Legacy Peer',
+        active: true,
+        role: 'person',
+        person_id: null,
+        person_name: null,
+      },
+    ];
+
+    render(
+      <ExpenseAccountsTab
+        accounts={accounts}
+        loading={false}
+        search=""
+        filter="person"
+        onSearchChange={() => {}}
+        onFilterChange={() => {}}
+        onEditAccount={() => {}}
+      />
+    );
+
+    expect(screen.getByText('Martina Puccio')).toBeTruthy();
+    expect(screen.getByText('Unlinked')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /table view/i }));
+    expect(screen.getByText('Linked Person')).toBeTruthy();
+    expect(screen.getByText('Martina Puccio')).toBeTruthy();
+    expect(screen.getByText('Unlinked')).toBeTruthy();
   });
 });

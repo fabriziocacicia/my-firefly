@@ -367,6 +367,7 @@ export const AccountsAndChainsPage: React.FC = () => {
           companies={companies}
           categories={categories}
           allAvailableBusinessTypes={allExistingBusinessTypes}
+          people={people}
           assignedMusicProviders={assignedMusicProviders}
           onClose={() => setClassifyingAccount(null)}
           onSaved={loadData}

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Building2, Music, Tag as TagIcon } from 'lucide-react';
+import { Building2, Music, Tag as TagIcon, User } from 'lucide-react';
 import { FireflyExpenseAccount } from '../../types';
 import { BusinessTypePills } from './BusinessTypePills';
 import { AccountFilter, getMusicStoreProviderLabel, normalizeRole, ROLE_META } from './roleUtils';
@@ -25,6 +25,7 @@ export const AccountsTableView: React.FC<AccountsTableViewProps> = ({
     filter === 'ecommerce' ||
     filter === 'service';
   const showProviderCol = filter === 'music_store';
+  const showPersonCol = filter === 'person';
 
   return (
     <div className="mt-6 overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
@@ -39,6 +40,7 @@ export const AccountsTableView: React.FC<AccountsTableViewProps> = ({
             {showBusinessTypesCol && <th className="py-3 px-4">Business Types</th>}
             {showCategoryCol && <th className="py-3 px-4">Category / Sector Tag</th>}
             {showProviderCol && <th className="py-3 px-4">Provider</th>}
+            {showPersonCol && <th className="py-3 px-4">Linked Person</th>}
             <th className="py-3 px-4 text-right">Actions</th>
           </tr>
         </thead>
@@ -91,6 +93,18 @@ export const AccountsTableView: React.FC<AccountsTableViewProps> = ({
                           >
                             <Music className="w-3 h-3 opacity-70" />
                             {getMusicStoreProviderLabel(acc.music_store_provider)}
+                          </span>
+                        )}
+                        {effectiveRole === 'person' && !showPersonCol && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${
+                              acc.person_name
+                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200/70'
+                                : 'bg-amber-50 text-amber-800 border border-amber-200/70'
+                            }`}
+                          >
+                            <User className="w-3 h-3 opacity-70" />
+                            {acc.person_name || 'Unlinked'}
                           </span>
                         )}
                       </div>
@@ -154,6 +168,21 @@ export const AccountsTableView: React.FC<AccountsTableViewProps> = ({
                     ) : (
                       <span className="text-slate-400 text-xs">—</span>
                     )}
+                  </td>
+                )}
+
+                {showPersonCol && (
+                  <td className="py-3 px-4">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${
+                        acc.person_name
+                          ? 'bg-indigo-50 text-indigo-700 border border-indigo-200/70'
+                          : 'bg-amber-50 text-amber-800 border border-amber-200/70'
+                      }`}
+                    >
+                      <User className="w-3 h-3 opacity-70" />
+                      {acc.person_name || 'Unlinked'}
+                    </span>
                   </td>
                 )}
 

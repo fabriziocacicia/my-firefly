@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle, HelpCircle, Music, User, X } from 'lucide-react';
 import { api } from '../../api/client';
-import { Company, FireflyExpenseAccount, MusicStoreProvider } from '../../types';
+import { Company, FireflyExpenseAccount, MusicStoreProvider, Person } from '../../types';
 import { BusinessTypesTagInput } from '../common/BusinessTypesTagInput';
 import { CategoryCombobox } from '../common/CategoryCombobox';
 import { CompanyCombobox, CompanySelection } from '../common/CompanyCombobox';
+import { PersonCombobox, PersonSelection } from '../common/PersonCombobox';
 import {
   EffectiveAccountRole,
   inferMusicStoreProviderFromName,
@@ -23,6 +24,7 @@ interface AccountClassificationModalProps {
   companies: Company[];
   categories: string[];
   allAvailableBusinessTypes: string[];
+  people?: Person[];
   assignedMusicProviders?: AssignedMusicProvidersMap;
   onClose: () => void;
   onSaved: () => Promise<void>;
@@ -49,6 +51,7 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
   companies,
   categories,
   allAvailableBusinessTypes,
+  people = [],
   assignedMusicProviders = {},
   onClose,
   onSaved,
@@ -76,6 +79,11 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
       ? account.music_store_provider
       : ''
   );
+  const [modalPersonSelection, setModalPersonSelection] = useState<PersonSelection>(() => ({
+    personId: account.person_id ?? null,
+    personName: account.person_name ?? '',
+    isNew: false,
+  }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -134,6 +142,7 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
       let businessTypes: string[] = [];
       let musicStoreProvider: MusicStoreProvider | null = null;
 
+      let personId: number | null | undefined;
       if (modalRole === 'chain') {
         if (
           !modalCompanySelection?.companyId &&
@@ -189,6 +198,15 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
           return;
         }
         musicStoreProvider = modalMusicProvider;
+      } else if (modalRole === 'person') {
+        if (modalPersonSelection.isNew && modalPersonSelection.personName.trim()) {
+          const created = await api.people.create({
+            display_name: modalPersonSelection.personName.trim(),
+          });
+          personId = created.id;
+        } else {
+          personId = modalPersonSelection.personId ?? null;
+        }
       }
 
       await api.accounts.updateMetadata(account.id, {
@@ -197,6 +215,7 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
         category,
         business_types: businessTypes,
         music_store_provider: musicStoreProvider,
+        ...(modalRole === 'person' ? { person_id: personId ?? null } : {}),
       });
 
       await onSaved();
@@ -274,6 +293,37 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
                         const inferred = inferMusicStoreProviderFromName(account.name);
                         if (inferred && !otherAssignedProviders[inferred]) {
                           setModalMusicProvider(inferred);
+                        }
+                      }
+                      if (
+                        roleKey === 'person' &&
+                        !modalPersonSelection.personId &&
+                        !modalPersonSelection.personName
+                      ) {
+                        const targetCur = (account.currency_code || 'EUR').trim().toUpperCase();
+                        const exactMatch = people.find(
+                          (p) =>
+                            p.display_name.trim().toLowerCase() ===
+                              account.name.trim().toLowerCase() &&
+                            !p.accounts.some(
+                              (a) =>
+                                a.account_type === 'expense' &&
+                                (a.currency_code || 'EUR').trim().toUpperCase() === targetCur &&
+                                a.firefly_account_id !== account.id
+                            )
+                        );
+                        if (exactMatch) {
+                          setModalPersonSelection({
+                            personId: exactMatch.id,
+                            personName: exactMatch.display_name,
+                            isNew: false,
+                          });
+                        } else if (account.name.trim()) {
+                          setModalPersonSelection({
+                            personId: null,
+                            personName: account.name.trim(),
+                            isNew: true,
+                          });
                         }
                       }
                     }}
@@ -440,12 +490,34 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
           )}
 
           {modalRole === 'person' && (
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 flex items-center gap-2">
-              <User className="w-4 h-4 text-slate-500 shrink-0" />
-              <span>
-                Marked as a person. Excluded from retail chain and business type
-                categorization.
-              </span>
+            <div className="space-y-2.5 pt-2">
+              <div>
+                <label
+                  htmlFor="person-combobox-input"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  Linked Person (Optional)
+                </label>
+                <PersonCombobox
+                  id="person-combobox-input"
+                  people={people}
+                  selectedPersonId={modalPersonSelection.personId}
+                  initialNewName={
+                    modalPersonSelection.isNew ? modalPersonSelection.personName : ''
+                  }
+                  currentAccountId={account.id}
+                  currentCurrencyCode={account.currency_code}
+                  onChange={setModalPersonSelection}
+                  placeholder="Search or create person (or leave unlinked)..."
+                />
+              </div>
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 flex items-center gap-2">
+                <User className="w-4 h-4 text-slate-500 shrink-0" />
+                <span>
+                  Marked as a person. Link to a Person profile to connect this expense account
+                  with their IOU &amp; Margins accounts.
+                </span>
+              </div>
             </div>
           )}
 
