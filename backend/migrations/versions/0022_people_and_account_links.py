@@ -24,6 +24,8 @@ def upgrade() -> None:
             sa.Column("created_at", sa.DateTime(), nullable=False),
             sa.Column("updated_at", sa.DateTime(), nullable=False),
         )
+    person_indexes = {idx["name"] for idx in inspector.get_indexes("person")}
+    if "ix_person_normalized_name" not in person_indexes:
         op.create_index(
             "ix_person_normalized_name",
             "person",
@@ -46,18 +48,22 @@ def upgrade() -> None:
             sa.Column("created_at", sa.DateTime(), nullable=False),
             sa.Column("updated_at", sa.DateTime(), nullable=False),
         )
+    link_indexes = {idx["name"] for idx in inspector.get_indexes("person_account_link")}
+    if "ix_person_account_link_person_id" not in link_indexes:
         op.create_index(
             "ix_person_account_link_person_id",
             "person_account_link",
             ["person_id"],
             unique=False,
         )
+    if "ix_person_account_link_account_type" not in link_indexes:
         op.create_index(
             "ix_person_account_link_account_type",
             "person_account_link",
             ["account_type"],
             unique=False,
         )
+    if "uq_person_account_link_type_currency" not in link_indexes:
         op.create_index(
             "uq_person_account_link_type_currency",
             "person_account_link",

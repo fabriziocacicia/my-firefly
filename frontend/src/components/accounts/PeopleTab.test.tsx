@@ -234,6 +234,9 @@ describe('PeopleTab, PersonFormModal & SmartSuggestPeopleModal', () => {
           { status: 201 }
         );
       }
+      if (method === 'PATCH' && String(url) === '/api/v1/people/1') {
+        return Response.json({ ...samplePeople[0], display_name: body.display_name });
+      }
       if (method === 'DELETE') {
         return new Response(null, { status: 204 });
       }
@@ -271,18 +274,74 @@ describe('PeopleTab, PersonFormModal & SmartSuggestPeopleModal', () => {
 
     fireEvent.click(within(editDialog).getByRole('button', { name: 'Cancel' }));
 
+    // Edit-mode PATCH submission (display_name + notes)
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Martina Puccio' }));
+    const editPatchDialog = screen.getByRole('dialog', { name: /Edit Person: Martina Puccio/i });
+    fireEvent.change(within(editPatchDialog).getByLabelText('Display Name *'), {
+      target: { value: 'Martina P.' },
+    });
+    fireEvent.click(within(editPatchDialog).getByRole('button', { name: 'Update Person' }));
+    await waitFor(() => expect(changedCount).toBe(3));
+
     // Delete Martina Puccio
     fireEvent.click(screen.getByRole('button', { name: 'Delete Martina Puccio' }));
     const deleteDialog = screen.getByRole('dialog', { name: /Delete "Martina Puccio"\?/i });
     expect(within(deleteDialog).getByText(/Firefly III accounts or transactions are never deleted/i)).toBeTruthy();
     fireEvent.click(within(deleteDialog).getByRole('button', { name: 'Confirm Delete' }));
-    await waitFor(() => expect(changedCount).toBe(3));
+    await waitFor(() => expect(changedCount).toBe(4));
 
     expect(requests.map((r) => [r.method, r.url])).toEqual([
       ['DELETE', '/api/v1/people/1/accounts/101'],
       ['POST', '/api/v1/people/1/accounts'],
+      ['PATCH', '/api/v1/people/1'],
       ['DELETE', '/api/v1/people/1'],
     ]);
+  });
+
+  it('surfaces errors in PersonFormModal and SmartSuggest retry flow', async () => {
+    let suggestAttempt = 0;
+    spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (String(url) === '/api/v1/people') {
+        return Response.json({ detail: "Person 'Martina Puccio' already exists" }, { status: 409 });
+      }
+      if (String(url) === '/api/v1/people/suggestions') {
+        suggestAttempt += 1;
+        if (suggestAttempt === 1) {
+          return Response.json({ detail: 'Firefly offline' }, { status: 502 });
+        }
+        return Response.json([]);
+      }
+      throw new Error(`Unexpected ${url}`);
+    });
+
+    render(
+      <PeopleTab
+        people={samplePeople}
+        loading={false}
+        expenseAccounts={expenseAccounts}
+        liabilityAccounts={liabilityAccounts}
+        revenueAccounts={revenueAccounts}
+        refundMappedLiabilityIds={new Set([6291688])}
+        onChanged={async () => {}}
+      />
+    );
+
+    // 409 conflict error shown in PersonFormModal
+    fireEvent.click(screen.getByRole('button', { name: /New Person/i }));
+    const formDialog = screen.getByRole('dialog', { name: /New Person/i });
+    fireEvent.change(within(formDialog).getByLabelText('Display Name *'), {
+      target: { value: 'Martina Puccio' },
+    });
+    fireEvent.click(within(formDialog).getByRole('button', { name: 'Create Person' }));
+    await within(formDialog).findByText(/already exists/i);
+    fireEvent.click(within(formDialog).getByRole('button', { name: 'Cancel' }));
+
+    // SmartSuggest 502 error + Retry recovery
+    fireEvent.click(screen.getByRole('button', { name: /Smart Suggest/i }));
+    const suggestDialog = await screen.findByRole('dialog', { name: /Smart Suggest/i });
+    await within(suggestDialog).findByText(/Firefly offline/i);
+    fireEvent.click(within(suggestDialog).getByRole('button', { name: /Retry/i }));
+    await within(suggestDialog).findByText(/All matching IOU/i);
   });
 
   it('runs SmartSuggestPeopleModal, enforces slot conflicts, and confirms attach & create', async () => {
@@ -298,6 +357,7 @@ describe('PeopleTab, PersonFormModal & SmartSuggestPeopleModal', () => {
             account_name: 'IOU Martina USD',
             currency_code: 'USD',
             slot_conflict: false,
+            conflict_kind: null,
             conflict_reason: null,
             selected_by_default: true,
           },
@@ -307,6 +367,7 @@ describe('PeopleTab, PersonFormModal & SmartSuggestPeopleModal', () => {
             account_name: 'IOU: Martina Puccio',
             currency_code: 'EUR',
             slot_conflict: true,
+            conflict_kind: 'existing_person_slot',
             conflict_reason: 'Person already has a linked liability account for EUR',
             selected_by_default: false,
           },
@@ -323,6 +384,7 @@ describe('PeopleTab, PersonFormModal & SmartSuggestPeopleModal', () => {
             account_name: 'IOU Duplicato Test',
             currency_code: 'EUR',
             slot_conflict: false,
+            conflict_kind: null,
             conflict_reason: null,
             selected_by_default: true,
           },
@@ -332,6 +394,7 @@ describe('PeopleTab, PersonFormModal & SmartSuggestPeopleModal', () => {
             account_name: 'IOU: Duplicato Test',
             currency_code: 'EUR',
             slot_conflict: true,
+            conflict_kind: 'duplicate_in_group',
             conflict_reason: 'Duplicate liability suggestion for EUR',
             selected_by_default: false,
           },
@@ -399,20 +462,21 @@ describe('PeopleTab, PersonFormModal & SmartSuggestPeopleModal', () => {
     expect(dup2.checked).toBe(false);
     expect(dup2.disabled).toBe(true);
 
-    // Unchecking dup1 unlocks dup2; select dup2 instead
+    // Unchecking dup1 unlocks dup2; selecting dup2 clears its amber duplicate badge
     fireEvent.click(dup1);
     expect(dup2.disabled).toBe(false);
     fireEvent.click(dup2);
     expect(dup2.checked).toBe(true);
+    expect(within(dialog).queryByText('Duplicate liability suggestion for EUR')).toBeNull();
 
-    // Rename create_new suggestion and confirm both cards
+    // Rename create_new suggestion and confirm both cards in a single page refresh
     fireEvent.change(within(dialog).getByLabelText('Display name for Duplicato Test'), {
       target: { value: 'Duplicato Renamed' },
     });
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm All Selected' }));
 
-    await waitFor(() => expect(changedCount).toBe(2));
+    await waitFor(() => expect(changedCount).toBe(1));
     expect(requests.slice(1)).toEqual([
       {
         url: '/api/v1/people/1/accounts/bulk',

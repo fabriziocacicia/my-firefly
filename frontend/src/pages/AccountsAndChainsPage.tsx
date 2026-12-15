@@ -124,12 +124,16 @@ export const AccountsAndChainsPage: React.FC = () => {
         setLoadError(`Asset accounts error: ${assetsRes.reason?.message || 'Failed to fetch'}`);
       } else if (revsRes.status === 'rejected') {
         setLoadError(`Revenue accounts error: ${revsRes.reason?.message || 'Failed to fetch'}`);
+      } else if (liabsRes.status === 'rejected') {
+        setLoadError(`Liability accounts error: ${liabsRes.reason?.message || 'Failed to fetch'}`);
       } else if (peopleRes.status === 'rejected') {
         setLoadError(`People error: ${peopleRes.reason?.message || 'Failed to fetch'}`);
+      } else if (refundsRes.status === 'rejected') {
+        setLoadError(`Refund mappings error: ${refundsRes.reason?.message || 'Failed to fetch'}`);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Failed to load accounts, companies, and categories:', err);
-      setLoadError(err.message || 'Failed to load data');
+      setLoadError(err instanceof Error ? err.message : 'Failed to load data');
     } finally {
       setLoading(false);
     }
@@ -142,6 +146,15 @@ export const AccountsAndChainsPage: React.FC = () => {
     ]);
     if (assetsRes.status === 'fulfilled') setAssetAccounts(assetsRes.value);
     if (revsRes.status === 'fulfilled') setRevenueAccounts(revsRes.value);
+  };
+
+  const refreshRefundMappings = async () => {
+    const [liabsRes, refundsRes] = await Promise.allSettled([
+      api.firefly.getLiabilityAccounts(),
+      api.refundMappings.list(),
+    ]);
+    if (liabsRes.status === 'fulfilled') setLiabilityAccounts(liabsRes.value);
+    if (refundsRes.status === 'fulfilled') setRefundMappings(refundsRes.value);
   };
 
   const activeRevenueAccounts = useMemo(
@@ -349,7 +362,12 @@ export const AccountsAndChainsPage: React.FC = () => {
         />
       ) : activeTab === 'refunds' ? (
         loading ? <p role="status" className="mt-6">Loading account directories…</p> :
-          expenseDirectory && <RefundAccountsTab stores={expenseDirectory} />
+          expenseDirectory && (
+            <RefundAccountsTab
+              stores={expenseDirectory}
+              onMappingsChanged={refreshRefundMappings}
+            />
+          )
       ) : (
         /* TAB 3: Asset Accounts Management */
         <AssetAccountsTab

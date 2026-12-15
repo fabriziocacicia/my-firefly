@@ -9,7 +9,13 @@ type RowAction = { id: number; kind: 'change' | 'remove' };
 const message = (error: unknown) => error instanceof Error ? error.message : 'Request failed';
 const panelClass = 'rounded-xl border border-slate-200 bg-white p-4 sm:p-5';
 
-export function RefundAccountsTab({ stores }: { stores: FireflyExpenseAccount[] }) {
+export function RefundAccountsTab({
+  stores,
+  onMappingsChanged,
+}: {
+  stores: FireflyExpenseAccount[];
+  onMappingsChanged?: () => Promise<void> | void;
+}) {
   const [data, setData] = useState<Directory | null>(null);
   const [readError, setReadError] = useState('');
   const [writeError, setWriteError] = useState('');
@@ -40,6 +46,7 @@ export function RefundAccountsTab({ stores }: { stores: FireflyExpenseAccount[] 
       });
       setAction(null);
       setNotice(success);
+      await onMappingsChanged?.();
     } catch (error) {
       setWriteError(message(error));
       // Creation can commit before its history request fails. Re-read; never replay a write.

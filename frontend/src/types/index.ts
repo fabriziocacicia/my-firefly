@@ -848,12 +848,15 @@ export interface PersonUpdatePayload {
   notes?: string | null;
 }
 
+export type PersonSuggestionConflictKind = 'existing_person_slot' | 'duplicate_in_group';
+
 export interface PersonSuggestedAccount {
   firefly_account_id: number;
   account_type: PersonAccountType;
   account_name: string;
   currency_code: string;
   slot_conflict: boolean;
+  conflict_kind?: PersonSuggestionConflictKind | null;
   conflict_reason?: string | null;
   selected_by_default: boolean;
 }

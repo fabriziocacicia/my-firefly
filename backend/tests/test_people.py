@@ -10,8 +10,15 @@ from app.core.database import configure_sqlite_pragmas, get_session
 from app.main import app
 from app.models.account_metadata import AccountMetadata, AccountRole, RefundAccountMapping
 from app.models.company import Company, CompanyAccountLink
-from app.models.person import Person, PersonAccountLink, PersonAccountType
+from app.models.person import (
+    Person,
+    PersonAccountLink,
+    PersonAccountType,
+    PersonAccountTypeDecorator,
+)
 from app.services.people import (
+    extract_person_candidate_name,
+    firefly_client as people_firefly_client,
     get_person_account_for_currency,
     list_people_with_account_type,
 )
@@ -801,10 +808,13 @@ class PeopleApiAndServiceTests(unittest.TestCase):
         enrico_by_id = {a["firefly_account_id"]: a for a in enrico_sug["accounts"]}
         self.assertEqual(set(enrico_by_id.keys()), {6291663, 6291777, 6291779})
         self.assertFalse(enrico_by_id[6291663]["slot_conflict"])
+        self.assertIsNone(enrico_by_id[6291663]["conflict_kind"])
         self.assertTrue(enrico_by_id[6291663]["selected_by_default"])
         self.assertFalse(enrico_by_id[6291777]["slot_conflict"])
+        self.assertIsNone(enrico_by_id[6291777]["conflict_kind"])
         self.assertTrue(enrico_by_id[6291777]["selected_by_default"])
         self.assertTrue(enrico_by_id[6291779]["slot_conflict"])
+        self.assertEqual(enrico_by_id[6291779]["conflict_kind"], "existing_person_slot")
         self.assertFalse(enrico_by_id[6291779]["selected_by_default"])
         self.assertIsNotNone(enrico_by_id[6291779]["conflict_reason"])
 
@@ -819,8 +829,10 @@ class PeopleApiAndServiceTests(unittest.TestCase):
         dup_sug = suggestions[2]
         self.assertEqual(len(dup_sug["accounts"]), 2)
         self.assertFalse(dup_sug["accounts"][0]["slot_conflict"])
+        self.assertIsNone(dup_sug["accounts"][0]["conflict_kind"])
         self.assertTrue(dup_sug["accounts"][0]["selected_by_default"])
         self.assertTrue(dup_sug["accounts"][1]["slot_conflict"])
+        self.assertEqual(dup_sug["accounts"][1]["conflict_kind"], "duplicate_in_group")
         self.assertFalse(dup_sug["accounts"][1]["selected_by_default"])
 
         # Martina Puccio: excluded 203 (chain) -> expense 101 + IOU 6291689 + Margins 6291692
@@ -842,6 +854,186 @@ class PeopleApiAndServiceTests(unittest.TestCase):
         ):
             res = self.client.get("/api/v1/people/suggestions")
             self.assertEqual(res.status_code, 502)
+
+    def test_validation_edges_relink_unlink_and_write_perf(self):
+        with self._mock_firefly():
+            # Non-positive firefly_account_id fails fast with 422
+            bad_id = self.client.post(
+                "/api/v1/people",
+                json={
+                    "display_name": "Bad Id",
+                    "accounts": [{"firefly_account_id": 0, "account_type": "liability"}],
+                },
+            )
+            self.assertEqual(bad_id.status_code, 422)
+
+            # Duplicate firefly_account_id in same create/bulk payload -> 400
+            dup_in_req = self.client.post(
+                "/api/v1/people",
+                json={
+                    "display_name": "Enrico Casella",
+                    "accounts": [
+                        {"firefly_account_id": 6291662, "account_type": "liability"},
+                        {"firefly_account_id": 6291662, "account_type": "liability"},
+                    ],
+                },
+            )
+            self.assertEqual(dup_in_req.status_code, 400)
+
+            # Intra-batch (account_type, currency_code) slot conflict -> 409
+            dup_batch_slot = self.client.post(
+                "/api/v1/people",
+                json={
+                    "display_name": "Enrico Casella",
+                    "accounts": [
+                        {"firefly_account_id": 6291662, "account_type": "liability"},
+                        {"firefly_account_id": 6291689, "account_type": "liability"},
+                    ],
+                },
+            )
+            self.assertEqual(dup_batch_slot.status_code, 409)
+
+        # Create multi-account person and assert 0 full-directory sweeps occur on write path
+        with self._mock_firefly():
+            created = self.client.post(
+                "/api/v1/people",
+                json={
+                    "display_name": "Enrico Casella",
+                    "notes": "Shared",
+                    "accounts": [
+                        {"firefly_account_id": 6291662, "account_type": "liability"},
+                        {"firefly_account_id": 6291663, "account_type": "liability"},
+                        {"firefly_account_id": 6291777, "account_type": "revenue"},
+                    ],
+                },
+            )
+            self.assertEqual(created.status_code, 201, created.text)
+            self.assertEqual(len(created.json()["accounts"]), 3)
+            self.assertEqual(people_firefly_client.get_all_expense_accounts.await_count, 0)
+            self.assertEqual(people_firefly_client.get_all_liability_accounts.await_count, 0)
+            self.assertEqual(people_firefly_client.get_all_revenue_accounts.await_count, 0)
+
+            enrico_id = created.json()["id"]
+            martina_id = self.client.post(
+                "/api/v1/people", json={"display_name": "Martina Puccio"}
+            ).json()["id"]
+
+            # Re-link account already owned by the SAME person -> 409 ("already linked to this person")
+            relink_same = self.client.post(
+                f"/api/v1/people/{enrico_id}/accounts",
+                json={"firefly_account_id": 6291662, "account_type": "liability"},
+            )
+            self.assertEqual(relink_same.status_code, 409)
+            self.assertIn("this person", relink_same.json()["detail"])
+
+            # DELETE account owned by ANOTHER person -> 404
+            del_wrong_owner = self.client.delete(
+                f"/api/v1/people/{martina_id}/accounts/6291662"
+            )
+            self.assertEqual(del_wrong_owner.status_code, 404)
+
+            # Unlink non-expense (liability) keeps unrelated AccountMetadata untouched
+            with Session(self.engine) as session:
+                session.add(AccountMetadata(firefly_account_id=101, role=AccountRole.SERVICE))
+                session.commit()
+            self.assertEqual(
+                self.client.delete(
+                    f"/api/v1/people/{enrico_id}/accounts/6291662"
+                ).status_code,
+                204,
+            )
+            with Session(self.engine) as session:
+                self.assertEqual(session.get(AccountMetadata, 101).role, AccountRole.SERVICE)
+
+            # PATCH with explicit display_name=null -> 400; omitted notes preserves existing notes
+            self.assertEqual(
+                self.client.patch(
+                    f"/api/v1/people/{enrico_id}",
+                    json={"display_name": None},
+                ).status_code,
+                400,
+            )
+            patched = self.client.patch(
+                f"/api/v1/people/{enrico_id}",
+                json={"display_name": "Enrico C."},
+            )
+            self.assertEqual(patched.status_code, 200)
+            self.assertEqual(patched.json()["notes"], "Shared")
+
+        # ValueError from Firefly malformed JSON on link -> 502
+        with patch(
+            "app.services.people.firefly_client.get_account_by_id",
+            new=AsyncMock(side_effect=ValueError("invalid json")),
+        ):
+            r_json = self.client.post(
+                f"/api/v1/people/{martina_id}/accounts",
+                json={"firefly_account_id": 101, "account_type": "expense"},
+            )
+            self.assertEqual(r_json.status_code, 502)
+
+    def test_candidate_name_suffix_case_and_type_decorator(self):
+        # Preserve Titlecase 3-letter surname even when matching currency token; strip uppercase ISO token
+        self.assertEqual(
+            extract_person_candidate_name("IOU Anna Ron", PersonAccountType.LIABILITY, "RON"),
+            "Anna Ron",
+        )
+        self.assertEqual(
+            extract_person_candidate_name("IOU Anna Ron RON", PersonAccountType.LIABILITY, "RON"),
+            "Anna Ron",
+        )
+
+        # PersonAccountTypeDecorator deserializes case-insensitively and rejects invalid strings
+        dec = PersonAccountTypeDecorator()
+        self.assertEqual(dec.process_result_value("LIABILITY", None), PersonAccountType.LIABILITY)
+        with self.assertRaises(ValueError):
+            dec.process_result_value("unknown", None)
+
+    def test_coherence_with_companies_assignment_and_legacy_company_links(self):
+        with Session(self.engine) as session:
+            comp = Company(name="Esselunga")
+            session.add(comp)
+            session.commit()
+            session.refresh(comp)
+            comp_id = comp.id
+            # Legacy CompanyAccountLink without AccountMetadata override
+            session.add(CompanyAccountLink(firefly_account_id=101, company_id=comp_id))
+            session.commit()
+
+        # Linking expense 101 to Person clears legacy CompanyAccountLink so company store_count drops to 0
+        with self._mock_firefly():
+            martina = self.client.post(
+                "/api/v1/people",
+                json={
+                    "display_name": "Martina Puccio",
+                    "accounts": [{"firefly_account_id": 101, "account_type": "expense"}],
+                },
+            )
+            self.assertEqual(martina.status_code, 201)
+
+        with Session(self.engine) as session:
+            self.assertIsNone(session.get(CompanyAccountLink, 101))
+        companies = self.client.get("/api/v1/companies/").json()
+        self.assertEqual(companies[0]["store_count"], 0)
+
+        # Assigning a company via PUT /companies/accounts/101/company removes EXPENSE PersonAccountLink
+        with patch(
+            "app.api.v1.companies.firefly_client.get_expense_account",
+            new=AsyncMock(
+                return_value={
+                    "id": "101",
+                    "attributes": {"type": "expense", "name": "Martina Puccio", "active": True},
+                }
+            ),
+        ):
+            assign_res = self.client.put(
+                "/api/v1/companies/accounts/101/company",
+                json={"company_id": comp_id},
+            )
+            self.assertEqual(assign_res.status_code, 200, assign_res.text)
+
+        with Session(self.engine) as session:
+            self.assertIsNone(session.get(PersonAccountLink, 101))
+            self.assertEqual(session.get(AccountMetadata, 101).role, AccountRole.CHAIN)
 
 
 if __name__ == "__main__":

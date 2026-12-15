@@ -899,6 +899,31 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.aclose()
 
+    async def test_get_default_currency_code_handles_null_and_non_dict_payloads(self):
+        payloads = [
+            {"data": None},
+            {"data": {"attributes": None}},
+            [],
+        ]
+        idx = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal idx
+            body = payloads[idx]
+            idx += 1
+            return httpx.Response(200, json=body)
+
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            for _ in payloads:
+                self.assertEqual(await client.get_default_currency_code(), "EUR")
+        finally:
+            await client.aclose()
+
 
 if __name__ == "__main__":
     unittest.main()

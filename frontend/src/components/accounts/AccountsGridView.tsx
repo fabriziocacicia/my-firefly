@@ -114,14 +114,15 @@ export const AccountsGridView: React.FC<AccountsGridViewProps> = ({
                         )}
                         {effectiveRole === 'person' && (
                           <span
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
+                            title={acc.person_name ?? undefined}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 max-w-[60%] ${
                               acc.person_name
                                 ? 'bg-indigo-50 text-indigo-700 border border-indigo-200/70'
                                 : 'bg-amber-50 text-amber-800 border border-amber-200/70'
                             }`}
                           >
-                            <User className="w-2.5 h-2.5 opacity-70" />
-                            {acc.person_name || 'Unlinked'}
+                            <User className="w-2.5 h-2.5 opacity-70 shrink-0" />
+                            <span className="truncate">{acc.person_name || 'Unlinked'}</span>
                           </span>
                         )}
                       </div>

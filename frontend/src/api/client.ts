@@ -624,6 +624,10 @@ export const api = {
       request<void>(`/people/${personId}/accounts/${fireflyAccountId}`, {
         method: 'DELETE',
       }),
-    suggestions: () => request<PersonSuggestion[]>('/people/suggestions'),
+    suggestions: (signal?: AbortSignal) =>
+      request<PersonSuggestion[]>(
+        '/people/suggestions',
+        signal ? { signal } : undefined
+      ),
   },
 };

@@ -21,6 +21,7 @@ from app.services.classification import (
     normalize_business_types,
 )
 from app.services.firefly import firefly_client
+from app.services.people import unlink_expense_person_link
 
 router = APIRouter(prefix="/companies", tags=["Companies"])
 
@@ -227,6 +228,7 @@ async def assign_or_clear_account_company(
             meta.company_id = None
             meta.updated_at = datetime.now(timezone.utc)
             session.add(meta)
+            unlink_expense_person_link(session, firefly_account_id)
         session.commit()
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -306,6 +308,7 @@ async def assign_or_clear_account_company(
         )
         session.add(meta)
 
+    unlink_expense_person_link(session, firefly_account_id)
     session.commit()
     session.refresh(link)
 

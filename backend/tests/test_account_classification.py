@@ -717,6 +717,49 @@ class AccountClassificationApiTests(unittest.TestCase):
         self.assertEqual(len(rev_all.json()), 2)
         self.assertFalse(next(r for r in rev_all.json() if r["id"] == 6291999)["active"])
 
+    @patch("app.api.v1.firefly.firefly_client.get_expense_account")
+    def test_get_single_expense_account_includes_currency_and_person(self, mock_get_one):
+        mock_get_one.return_value = {
+            "id": "101",
+            "attributes": {"name": "Martina Puccio", "active": True, "currency_code": "EUR"},
+        }
+        with Session(self.engine) as session:
+            martina = Person(display_name="Martina Puccio", normalized_name="martina puccio")
+            session.add(martina)
+            session.commit()
+            session.refresh(martina)
+            session.add(AccountMetadata(firefly_account_id=101, role=AccountRole.PERSON))
+            session.add(
+                PersonAccountLink(
+                    firefly_account_id=101,
+                    person_id=martina.id,
+                    account_type=PersonAccountType.EXPENSE,
+                    currency_code="EUR",
+                )
+            )
+            session.commit()
+            martina_id = martina.id
+
+        res = self.client.get("/api/v1/firefly/expense-accounts/101")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["currency_code"], "EUR")
+        self.assertEqual(data["person_id"], martina_id)
+        self.assertEqual(data["person_name"], "Martina Puccio")
+
+    @patch("app.api.v1.firefly.firefly_client.get_all_revenue_accounts")
+    @patch("app.api.v1.firefly.load_person_link_map")
+    def test_list_revenue_accounts_does_not_mask_local_db_errors_as_502(
+        self, mock_load_links, mock_rev
+    ):
+        mock_rev.return_value = [
+            {"id": "6291692", "attributes": {"name": "Margins Martina", "active": True}},
+        ]
+        mock_load_links.side_effect = RuntimeError("local sqlite failure")
+        local_client = TestClient(app, raise_server_exceptions=False)
+        res = local_client.get("/api/v1/firefly/revenue-accounts")
+        self.assertEqual(res.status_code, 500)
+
 
 if __name__ == "__main__":
     unittest.main()

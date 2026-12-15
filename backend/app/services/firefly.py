@@ -66,12 +66,10 @@ class FireflyClient:
                     headers=self.headers,
                 )
                 if resp.status_code == 200:
-                    raw_code = (
-                        resp.json()
-                        .get("data", {})
-                        .get("attributes", {})
-                        .get("code")
-                    )
+                    payload = resp.json()
+                    data = payload.get("data") if isinstance(payload, dict) else None
+                    attrs = data.get("attributes") if isinstance(data, dict) else None
+                    raw_code = attrs.get("code") if isinstance(attrs, dict) else None
                     if raw_code and str(raw_code).strip():
                         normalized = str(raw_code).strip().upper()
                         self._default_currency_cache = (normalized, now + self._cache_ttl)

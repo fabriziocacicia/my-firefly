@@ -53,7 +53,14 @@ function isHardOccupiedConflict(
   return (
     suggestion.mode === 'attach_existing' &&
     acc.slot_conflict &&
-    (acc.conflict_reason ?? '').startsWith('Person already has')
+    (acc.conflict_kind
+      ? acc.conflict_kind === 'existing_person_slot'
+      : !suggestion.accounts.some(
+          (other) =>
+            other.firefly_account_id !== acc.firefly_account_id &&
+            slotKey(other) === slotKey(acc) &&
+            !other.slot_conflict
+        ))
   );
 }
 
@@ -70,11 +77,12 @@ export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = (
   const [loadError, setLoadError] = useState<string | null>(null);
   const [applyingAll, setApplyingAll] = useState(false);
 
-  const loadSuggestions = async () => {
+  const loadSuggestions = async (signal?: AbortSignal) => {
     setLoading(true);
     setLoadError(null);
     try {
-      const items = await api.people.suggestions();
+      const items = await api.people.suggestions(signal);
+      if (signal?.aborted) return;
       setDrafts(
         items.map((suggestion, idx) => ({
           key: `${suggestion.mode}:${suggestion.existing_person_id ?? idx}:${suggestion.suggested_name}`,
@@ -87,15 +95,22 @@ export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = (
           error: null,
         }))
       );
-    } catch (err: any) {
-      setLoadError(err?.message || 'Failed to load Smart Suggest groups from Firefly');
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      setLoadError(
+        err instanceof Error ? err.message : 'Failed to load Smart Suggest groups from Firefly'
+      );
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadSuggestions();
+    const controller = new AbortController();
+    loadSuggestions(controller.signal);
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
@@ -154,7 +169,10 @@ export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = (
     }));
   };
 
-  const applyDraft = async (draft: SuggestionDraft): Promise<boolean> => {
+  const applyDraft = async (
+    draft: SuggestionDraft,
+    { refresh = true }: { refresh?: boolean } = {}
+  ): Promise<boolean> => {
     const selectedAccounts: PersonAccountLinkCreate[] = draft.suggestion.accounts
       .filter((acc) => draft.selectedIds.includes(acc.firefly_account_id))
       .map((acc) => ({
@@ -190,13 +208,15 @@ export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = (
         });
       }
       updateDraft(draft.key, (current) => ({ ...current, status: 'applied', error: null }));
-      await onApplied();
+      if (refresh) {
+        await onApplied();
+      }
       return true;
-    } catch (err: any) {
+    } catch (err: unknown) {
       updateDraft(draft.key, (current) => ({
         ...current,
         status: 'error',
-        error: err?.message || 'Failed to apply suggestion',
+        error: err instanceof Error ? err.message : 'Failed to apply suggestion',
       }));
       return false;
     }
@@ -210,10 +230,18 @@ export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = (
 
     setApplyingAll(true);
     let allSucceeded = true;
+    let anySucceeded = false;
     try {
       for (const draft of pending) {
-        const ok = await applyDraft(draft);
-        if (!ok) allSucceeded = false;
+        const ok = await applyDraft(draft, { refresh: false });
+        if (ok) {
+          anySucceeded = true;
+        } else {
+          allSucceeded = false;
+        }
+      }
+      if (anySucceeded) {
+        await onApplied();
       }
       if (allSucceeded) {
         onClose();
@@ -250,14 +278,16 @@ export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = (
                 type="text"
                 aria-label={`Display name for ${suggestion.suggested_name}`}
                 value={draft.displayName}
-                disabled={isApplied || isSaving}
+                disabled={isApplied || isSaving || applyingAll}
                 onChange={(e) =>
                   updateDraft(draft.key, (current) => ({
                     ...current,
                     displayName: e.target.value,
+                    status: current.status === 'error' ? 'pending' : current.status,
+                    error: null,
                   }))
                 }
-                className="w-full max-w-sm px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm font-semibold text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full max-w-sm px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm font-semibold text-slate-900 bg-white disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             ) : (
               <div className="flex items-center gap-2">
@@ -303,8 +333,13 @@ export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = (
             const checked = selectedSet.has(acc.firefly_account_id);
             const hardConflict = isHardOccupiedConflict(suggestion, acc);
             const siblingBlocked = !checked && selectedSlots.has(slotKey(acc));
-            const disabled = isApplied || isSaving || hardConflict || siblingBlocked;
+            const disabled =
+              isApplied || isSaving || applyingAll || hardConflict || siblingBlocked;
             const meta = ACCOUNT_TYPE_LABELS[acc.account_type];
+            const showConflictBadge = hardConflict || siblingBlocked;
+            const conflictBadgeText = hardConflict
+              ? acc.conflict_reason ?? `Already has ${acc.currency_code} slot`
+              : `${acc.currency_code} slot already selected`;
 
             return (
               <label
@@ -336,10 +371,10 @@ export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = (
                   </span>
                 </div>
 
-                {(acc.slot_conflict || siblingBlocked) && (
+                {showConflictBadge && (
                   <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md shrink-0">
                     <AlertTriangle className="w-3 h-3" />
-                    {acc.conflict_reason ?? `${acc.currency_code} slot already selected`}
+                    {conflictBadgeText}
                   </span>
                 )}
               </label>
@@ -375,9 +410,10 @@ export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = (
           </div>
           <button
             type="button"
+            disabled={applyingAll}
             onClick={onClose}
             aria-label="Close modal"
-            className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer"
+            className="text-slate-400 hover:text-slate-600 disabled:opacity-50 p-1 rounded-lg cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -399,7 +435,7 @@ export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = (
               </div>
               <button
                 type="button"
-                onClick={loadSuggestions}
+                onClick={() => loadSuggestions()}
                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-red-200 font-semibold text-red-800 hover:bg-red-100 cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />

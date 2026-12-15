@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Edit2,
@@ -96,16 +96,25 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
     setModalOpen(true);
   };
 
+  useEffect(() => {
+    if (!deletingPerson) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deleteBusy) setDeletingPerson(null);
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [deletingPerson, deleteBusy]);
+
   const handleConfirmDelete = async () => {
     if (!deletingPerson) return;
     setDeleteBusy(true);
     setDeleteError(null);
     try {
       await api.people.delete(deletingPerson.id);
-      setDeletingPerson(null);
       await onChanged();
-    } catch (err: any) {
-      setDeleteError(err?.message || 'Failed to delete person');
+      setDeletingPerson(null);
+    } catch (err: unknown) {
+      setDeleteError(err instanceof Error ? err.message : 'Failed to delete person');
     } finally {
       setDeleteBusy(false);
     }

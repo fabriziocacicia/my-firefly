@@ -30,6 +30,8 @@ interface AccountClassificationModalProps {
   onSaved: () => Promise<void>;
 }
 
+const EMPTY_PEOPLE: Person[] = [];
+
 function getInitialBusinessTypes(
   account: FireflyExpenseAccount,
   effectiveRole: EffectiveAccountRole,
@@ -51,7 +53,7 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
   companies,
   categories,
   allAvailableBusinessTypes,
-  people = [],
+  people = EMPTY_PEOPLE,
   assignedMusicProviders = {},
   onClose,
   onSaved,
@@ -89,6 +91,7 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKey);
@@ -200,13 +203,15 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
         musicStoreProvider = modalMusicProvider;
       } else if (modalRole === 'person') {
         if (modalPersonSelection.isNew && modalPersonSelection.personName.trim()) {
-          const created = await api.people.create({
+          await api.people.create({
             display_name: modalPersonSelection.personName.trim(),
+            accounts: [{ firefly_account_id: account.id, account_type: 'expense' }],
           });
-          personId = created.id;
-        } else {
-          personId = modalPersonSelection.personId ?? null;
+          await onSaved();
+          onClose();
+          return;
         }
+        personId = modalPersonSelection.personId ?? null;
       }
 
       await api.accounts.updateMetadata(account.id, {
@@ -220,8 +225,8 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
 
       await onSaved();
       onClose();
-    } catch (err: any) {
-      setError(err.message || 'Failed to save classification');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to save classification');
     } finally {
       setSaving(false);
     }
@@ -301,23 +306,31 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
                         !modalPersonSelection.personName
                       ) {
                         const targetCur = (account.currency_code || 'EUR').trim().toUpperCase();
-                        const exactMatch = people.find(
+                        const normalizedAccountName = account.name
+                          .trim()
+                          .toLowerCase()
+                          .replace(/\s+/g, ' ');
+                        const nameMatch = people.find(
                           (p) =>
-                            p.display_name.trim().toLowerCase() ===
-                              account.name.trim().toLowerCase() &&
-                            !p.accounts.some(
-                              (a) =>
-                                a.account_type === 'expense' &&
-                                (a.currency_code || 'EUR').trim().toUpperCase() === targetCur &&
-                                a.firefly_account_id !== account.id
-                            )
+                            p.display_name.trim().toLowerCase().replace(/\s+/g, ' ') ===
+                            normalizedAccountName
                         );
-                        if (exactMatch) {
-                          setModalPersonSelection({
-                            personId: exactMatch.id,
-                            personName: exactMatch.display_name,
-                            isNew: false,
-                          });
+                        if (nameMatch) {
+                          const slotTaken = nameMatch.accounts.some(
+                            (a) =>
+                              a.account_type === 'expense' &&
+                              (a.currency_code || 'EUR').trim().toUpperCase() === targetCur &&
+                              a.firefly_account_id !== account.id
+                          );
+                          setModalPersonSelection(
+                            slotTaken
+                              ? { personId: null, personName: '', isNew: false }
+                              : {
+                                  personId: nameMatch.id,
+                                  personName: nameMatch.display_name,
+                                  isNew: false,
+                                }
+                          );
                         } else if (account.name.trim()) {
                           setModalPersonSelection({
                             personId: null,

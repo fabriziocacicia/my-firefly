@@ -315,7 +315,7 @@ describe('AccountClassificationModal Person linking & badges', () => {
     },
   ];
 
-  it('pre-fills creating a new Person and links via POST /people + PUT metadata', async () => {
+  it('creates a new Person atomically with expense account when name is new', async () => {
     const calls: Array<{ url: string; method: string; body: any }> = [];
     spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       const method = init?.method ?? 'GET';
@@ -330,18 +330,10 @@ describe('AccountClassificationModal Person linking & badges', () => {
             created_at: '2026-12-14T10:00:00Z',
             updated_at: '2026-12-14T10:00:00Z',
             firefly_enriched: true,
-            accounts: [],
+            accounts: body.accounts ?? [],
           },
           { status: 201 }
         );
-      }
-      if (String(url) === '/api/v1/accounts/102/metadata' && method === 'PUT') {
-        return Response.json({
-          firefly_account_id: 102,
-          role: 'person',
-          person_id: body.person_id,
-          person_name: 'Enrico Casella',
-        });
       }
       throw new Error(`Unexpected ${method} ${url}`);
     });
@@ -371,23 +363,111 @@ describe('AccountClassificationModal Person linking & badges', () => {
     expect(combobox.value).toBe('Enrico Casella');
 
     fireEvent.click(screen.getByRole('button', { name: /save classification/i }));
-    await waitFor(() => expect(calls.length).toBe(2));
+    await waitFor(() => expect(calls.length).toBe(1));
 
     expect(calls).toEqual([
-      { url: '/api/v1/people', method: 'POST', body: { display_name: 'Enrico Casella' } },
       {
-        url: '/api/v1/accounts/102/metadata',
-        method: 'PUT',
+        url: '/api/v1/people',
+        method: 'POST',
         body: {
-          role: 'person',
-          company_id: null,
-          category: null,
-          business_types: [],
-          music_store_provider: null,
-          person_id: 42,
+          display_name: 'Enrico Casella',
+          accounts: [{ firefly_account_id: 102, account_type: 'expense' }],
         },
       },
     ]);
+  });
+
+  it('keeps selection unlinked on name match when currency slot is taken and handles Escape/Tab/role switch', async () => {
+    const calls: Array<{ url: string; method: string; body: any }> = [];
+    spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      const method = init?.method ?? 'GET';
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url: String(url), method, body });
+      return Response.json({ firefly_account_id: 901, role: body.role });
+    });
+
+    // Account name collides with Alberto Cacicia who already has an EUR expense account (#888)
+    const collidingAccount: FireflyExpenseAccount = {
+      id: 901,
+      name: '  alberto   cacicia ',
+      active: true,
+      currency_code: 'EUR',
+      role: 'unclassified',
+    };
+    let closeCount = 0;
+    const { unmount } = render(
+      <AccountClassificationModal
+        account={collidingAccount}
+        companies={[]}
+        categories={[]}
+        allAvailableBusinessTypes={[]}
+        people={samplePeople}
+        onClose={() => {
+          closeCount += 1;
+        }}
+        onSaved={async () => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^person/i }));
+    const combobox = screen.getByRole('combobox', { name: /linked person/i }) as HTMLInputElement;
+    // Must stay unlinked rather than prefilling isNew=true (which would 409)
+    expect(combobox.value).toBe('');
+
+    // Typing then Escape while open must close only the combobox listbox, not the modal
+    fireEvent.focus(combobox);
+    fireEvent.change(combobox, { target: { value: 'Temp Draft' } });
+    expect(screen.getByRole('listbox')).toBeTruthy();
+    fireEvent.keyDown(combobox, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(closeCount).toBe(0);
+    expect(combobox.value).toBe('');
+
+    // Typing then Tab resets uncommitted text back to selectedName
+    fireEvent.focus(combobox);
+    fireEvent.change(combobox, { target: { value: 'Uncommitted' } });
+    fireEvent.keyDown(combobox, { key: 'Tab' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(combobox.value).toBe('');
+
+    unmount();
+
+    // Switching role away from person sends PUT metadata with new role
+    const linkedPersonAccount: FireflyExpenseAccount = {
+      id: 901,
+      name: 'Martina Expense',
+      active: true,
+      currency_code: 'EUR',
+      role: 'person',
+      person_id: 1,
+      person_name: 'Martina Puccio',
+    };
+    render(
+      <AccountClassificationModal
+        account={linkedPersonAccount}
+        companies={[]}
+        categories={[]}
+        allAvailableBusinessTypes={[]}
+        people={samplePeople}
+        onClose={() => {}}
+        onSaved={async () => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^unclassified/i }));
+    fireEvent.click(screen.getByRole('button', { name: /save classification/i }));
+    await waitFor(() => expect(calls.length).toBe(1));
+    expect(calls[0]).toEqual({
+      url: '/api/v1/accounts/901/metadata',
+      method: 'PUT',
+      body: {
+        role: 'unclassified',
+        company_id: null,
+        category: null,
+        business_types: [],
+        music_store_provider: null,
+      },
+    });
   });
 
   it('selects an existing Person, blocks taken currency slots, and supports unlinking', async () => {

@@ -26,6 +26,10 @@ function normCurrency(raw?: string | null): string {
   return cleaned || 'EUR';
 }
 
+function normPersonName(raw: string): string {
+  return raw.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
 export const PersonCombobox: React.FC<PersonComboboxProps> = ({
   people,
   selectedPersonId,
@@ -43,17 +47,14 @@ export const PersonCombobox: React.FC<PersonComboboxProps> = ({
   const listboxId = `${inputId}-listbox`;
   const targetCurrency = normCurrency(currentCurrencyCode);
 
-  const getInitialName = () => {
-    if (initialNewName) return initialNewName;
-    if (selectedPersonId) {
-      const match = people.find((p) => p.id === selectedPersonId);
-      if (match) return match.display_name;
-    }
-    return '';
-  };
+  const externalName =
+    initialNewName ||
+    (selectedPersonId
+      ? people.find((p) => p.id === selectedPersonId)?.display_name ?? ''
+      : '');
 
-  const [inputValue, setInputValue] = useState(getInitialName);
-  const [selectedName, setSelectedName] = useState(getInitialName);
+  const [inputValue, setInputValue] = useState(externalName);
+  const [selectedName, setSelectedName] = useState(externalName);
   const [isOpen, setIsOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
 
@@ -63,20 +64,20 @@ export const PersonCombobox: React.FC<PersonComboboxProps> = ({
   const isClearingRef = useRef(false);
 
   useEffect(() => {
-    const updated = getInitialName();
-    setSelectedName(updated);
-    setInputValue(updated);
-  }, [selectedPersonId, initialNewName, people]);
+    setSelectedName(externalName);
+    setInputValue(externalName);
+  }, [externalName]);
 
   const trimmed = inputValue.trim();
   const query = trimmed.toLowerCase();
+  const normalizedQuery = normPersonName(inputValue);
 
   const matchingPeople = people.filter((p) =>
     query ? p.display_name.toLowerCase().includes(query) : true
   );
 
   const exactMatchExists = people.some(
-    (p) => p.display_name.trim().toLowerCase() === query
+    (p) => normPersonName(p.display_name) === normalizedQuery
   );
 
   const showCreateOption = trimmed.length > 0 && !exactMatchExists;
@@ -184,13 +185,17 @@ export const PersonCombobox: React.FC<PersonComboboxProps> = ({
         }
         break;
       case 'Escape':
-        e.preventDefault();
-        setIsOpen(false);
-        setActiveIndex(-1);
-        setInputValue(selectedName);
+        if (isOpen) {
+          e.preventDefault();
+          setIsOpen(false);
+          setActiveIndex(-1);
+          setInputValue(selectedName);
+        }
         break;
       case 'Tab':
         setIsOpen(false);
+        setActiveIndex(-1);
+        setInputValue(selectedName);
         break;
       default:
         break;
@@ -304,6 +309,9 @@ export const PersonCombobox: React.FC<PersonComboboxProps> = ({
               const isSelected = person.id === selectedPersonId;
               const isActive = optionIndex === activeIndex;
               const slotTaken = isPersonSlotTaken(person);
+              const expenseCurrencies = person.accounts
+                .filter((acc) => acc.account_type === 'expense')
+                .map((acc) => normCurrency(acc.currency_code));
 
               return (
                 <li
@@ -336,6 +344,14 @@ export const PersonCombobox: React.FC<PersonComboboxProps> = ({
                     <span className="truncate">{person.display_name}</span>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                    {expenseCurrencies.map((cur) => (
+                      <span
+                        key={cur}
+                        className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200"
+                      >
+                        {cur}
+                      </span>
+                    ))}
                     {slotTaken && (
                       <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
                         {targetCurrency} expense slot taken

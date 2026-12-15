@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional, Sequence
 
@@ -56,7 +57,7 @@ async def resolve_firefly_account_currency(
         account = await firefly_client.get_account_by_id(
             firefly_account_id, expected_type=expected_type
         )
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, ValueError) as exc:
         raise HTTPException(
             status_code=502, detail=f"Unable to validate Firefly account: {exc}"
         ) from exc
@@ -68,7 +69,7 @@ async def resolve_firefly_account_currency(
         )
 
     attrs = account.get("attributes", {})
-    raw_currency = attrs.get("currency_code")
+    raw_currency = attrs.get("currency_code") if isinstance(attrs, dict) else None
     if raw_currency and str(raw_currency).strip():
         return account, str(raw_currency).strip().upper()
 
@@ -106,12 +107,132 @@ async def fetch_firefly_account_lookup(
     return lookup, True
 
 
+def load_person_link_map(
+    session: Session,
+    account_type: PersonAccountType,
+    account_id: Optional[int] = None,
+) -> dict[int, PersonAccountLink]:
+    """Load PersonAccountLink rows keyed by firefly_account_id with eager-loaded Person."""
+    stmt = (
+        select(PersonAccountLink)
+        .where(PersonAccountLink.account_type == account_type)
+        .options(selectinload(PersonAccountLink.person))
+    )
+    if account_id is not None:
+        stmt = stmt.where(PersonAccountLink.firefly_account_id == account_id)
+    return {link.firefly_account_id: link for link in session.exec(stmt).all()}
+
+
+def get_expense_person_link(
+    session: Session,
+    account_id: int,
+) -> Optional[PersonAccountLink]:
+    """Return the PersonAccountLink for an expense account if one exists."""
+    return load_person_link_map(
+        session, PersonAccountType.EXPENSE, account_id=account_id
+    ).get(account_id)
+
+
+def has_person_account_link(
+    session: Session,
+    account_id: int,
+) -> bool:
+    """Return True if a Firefly account (of any type) is linked to any Person."""
+    return session.get(PersonAccountLink, account_id) is not None
+
+
+def unlink_expense_person_link(session: Session, account_id: int) -> None:
+    """Delete any EXPENSE PersonAccountLink for account_id without committing."""
+    link = session.exec(
+        select(PersonAccountLink).where(
+            PersonAccountLink.firefly_account_id == account_id,
+            PersonAccountLink.account_type == PersonAccountType.EXPENSE,
+        )
+    ).first()
+    if link is not None:
+        session.delete(link)
+
+
+async def sync_expense_person_link(
+    session: Session,
+    account_id: int,
+    person_id: Optional[int],
+    existing_link: Optional[PersonAccountLink],
+    now: datetime,
+) -> tuple[Optional[PersonAccountLink], Optional[Person]]:
+    """
+    Validate and upsert/unlink an EXPENSE PersonAccountLink for account_id without committing.
+    Returns the updated (link, person_override) pair.
+    """
+    if person_id is None:
+        if existing_link is not None:
+            session.delete(existing_link)
+        return None, None
+
+    person_override = session.get(Person, person_id)
+    if person_override is None:
+        raise HTTPException(status_code=404, detail=f"Person #{person_id} not found")
+
+    _, currency_code = await resolve_firefly_account_currency(
+        account_id, PersonAccountType.EXPENSE
+    )
+    existing_any = session.get(PersonAccountLink, account_id)
+    if existing_any is not None and existing_any.account_type != PersonAccountType.EXPENSE:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Firefly account #{account_id} is already linked as "
+                f"{existing_any.account_type.value}"
+            ),
+        )
+
+    slot_conflict = session.exec(
+        select(PersonAccountLink).where(
+            PersonAccountLink.person_id == person_override.id,
+            PersonAccountLink.account_type == PersonAccountType.EXPENSE,
+            PersonAccountLink.currency_code == currency_code,
+            PersonAccountLink.firefly_account_id != account_id,
+        )
+    ).first()
+    if slot_conflict is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Person '{person_override.display_name}' already has a linked "
+                f"expense account for currency {currency_code}"
+            ),
+        )
+
+    if existing_link is None:
+        link = PersonAccountLink(
+            firefly_account_id=account_id,
+            person_id=person_override.id,
+            account_type=PersonAccountType.EXPENSE,
+            currency_code=currency_code,
+            created_at=now,
+            updated_at=now,
+        )
+    else:
+        link = existing_link
+        link.person_id = person_override.id
+        link.currency_code = currency_code
+        link.updated_at = now
+    person_override.updated_at = now
+    session.add(person_override)
+    session.add(link)
+    return link, person_override
+
+
 def sync_expense_account_metadata_as_person(
     session: Session,
     firefly_account_id: int,
     now: datetime,
 ) -> None:
     """Ensure local AccountMetadata for a linked expense account reflects AccountRole.PERSON."""
+    legacy_company_link = session.get(CompanyAccountLink, firefly_account_id)
+    if legacy_company_link is not None:
+        session.delete(legacy_company_link)
+
     meta = session.get(AccountMetadata, firefly_account_id)
     if meta is None:
         meta = AccountMetadata(
@@ -147,15 +268,25 @@ def reset_expense_account_metadata_if_person(
         session.add(meta)
 
 
+@dataclass(frozen=True)
+class ResolvedAccountLink:
+    """Validated Firefly account + resolved currency ready for persistence and response enrichment."""
+
+    firefly_account_id: int
+    account_type: PersonAccountType
+    currency_code: str
+    firefly_account: dict[str, Any]
+
+
 async def prepare_resolved_account_links(
     session: Session,
     items: Sequence[tuple[int, PersonAccountType]],
     *,
     person_id: Optional[int] = None,
-) -> list[tuple[int, PersonAccountType, str]]:
+) -> list[ResolvedAccountLink]:
     """
-    Validate uniqueness invariants and resolve live Firefly currencies for a batch of links
-    before mutating database state.
+    Validate uniqueness invariants and resolve live Firefly currencies in parallel for a batch
+    of links before mutating database state.
     """
     if not items:
         return []
@@ -169,10 +300,18 @@ async def prepare_resolved_account_links(
             )
         seen_ids.add(acc_id)
 
-    resolved: list[tuple[int, PersonAccountType, str]] = []
-    for acc_id, acc_type in items:
-        _, currency_code = await resolve_firefly_account_currency(acc_id, acc_type)
-        resolved.append((acc_id, acc_type, currency_code))
+    fetched = await asyncio.gather(
+        *(resolve_firefly_account_currency(acc_id, acc_type) for acc_id, acc_type in items)
+    )
+    resolved: list[ResolvedAccountLink] = [
+        ResolvedAccountLink(
+            firefly_account_id=acc_id,
+            account_type=acc_type,
+            currency_code=currency_code,
+            firefly_account=account,
+        )
+        for (acc_id, acc_type), (account, currency_code) in zip(items, fetched)
+    ]
 
     existing_slots: set[tuple[PersonAccountType, str]] = set()
     if person_id is not None:
@@ -182,7 +321,10 @@ async def prepare_resolved_account_links(
         existing_slots = {(link.account_type, link.currency_code) for link in person_links}
 
     batch_slots: set[tuple[PersonAccountType, str]] = set()
-    for acc_id, acc_type, currency_code in resolved:
+    for entry in resolved:
+        acc_id = entry.firefly_account_id
+        acc_type = entry.account_type
+        currency_code = entry.currency_code
         if acc_type == PersonAccountType.LIABILITY:
             if session.get(RefundAccountMapping, acc_id) is not None:
                 raise HTTPException(
@@ -216,39 +358,146 @@ async def prepare_resolved_account_links(
     return resolved
 
 
+def build_preloaded_lookup(
+    resolved: Sequence[ResolvedAccountLink],
+) -> dict[tuple[PersonAccountType, int], dict[str, Any]]:
+    """Index already-fetched Firefly account payloads by (account_type, firefly_account_id)."""
+    return {
+        (entry.account_type, entry.firefly_account_id): entry.firefly_account
+        for entry in resolved
+    }
+
+
 def attach_resolved_links(
     session: Session,
     person: Person,
-    resolved: Sequence[tuple[int, PersonAccountType, str]],
+    resolved: Sequence[ResolvedAccountLink],
     now: datetime,
 ) -> list[PersonAccountLink]:
     """Persist validated PersonAccountLink rows and sync expense metadata."""
     created: list[PersonAccountLink] = []
-    for acc_id, acc_type, currency_code in resolved:
+    for entry in resolved:
         link = PersonAccountLink(
-            firefly_account_id=acc_id,
+            firefly_account_id=entry.firefly_account_id,
             person_id=person.id,
-            account_type=acc_type,
-            currency_code=currency_code,
+            account_type=entry.account_type,
+            currency_code=entry.currency_code,
             created_at=now,
             updated_at=now,
         )
         session.add(link)
-        if acc_type == PersonAccountType.EXPENSE:
-            sync_expense_account_metadata_as_person(session, acc_id, now)
+        if entry.account_type == PersonAccountType.EXPENSE:
+            sync_expense_account_metadata_as_person(session, entry.firefly_account_id, now)
         created.append(link)
     return created
+
+
+async def create_person_record(
+    session: Session,
+    *,
+    display_name: str,
+    notes: Optional[str],
+    items: Sequence[tuple[int, PersonAccountType]],
+) -> tuple[Person, dict[tuple[PersonAccountType, int], dict[str, Any]]]:
+    """Create a Person record and atomically attach validated Firefly accounts."""
+    cleaned_name = clean_display_name(display_name)
+    normalized_name = normalize_person_name(cleaned_name)
+    cleaned_notes = notes.strip() if notes and notes.strip() else None
+
+    existing = session.exec(
+        select(Person).where(Person.normalized_name == normalized_name)
+    ).first()
+    if existing is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Person '{existing.display_name}' already exists",
+        )
+
+    resolved_links = await prepare_resolved_account_links(session, items)
+
+    now = datetime.now(timezone.utc)
+    person = Person(
+        display_name=cleaned_name,
+        normalized_name=normalized_name,
+        notes=cleaned_notes,
+        created_at=now,
+        updated_at=now,
+    )
+    session.add(person)
+    try:
+        session.flush()
+        if resolved_links:
+            attach_resolved_links(session, person, resolved_links, now)
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Person name or account link conflicts with an existing record",
+        ) from exc
+
+    return person, build_preloaded_lookup(resolved_links)
+
+
+def update_person_record(
+    session: Session,
+    person_id: int,
+    *,
+    display_name: Optional[str],
+    update_display_name: bool,
+    notes: Optional[str],
+    update_notes: bool,
+) -> Person:
+    """Update Person display_name and/or notes with normalized uniqueness checks."""
+    person = session.get(Person, person_id)
+    if person is None:
+        raise HTTPException(status_code=404, detail=f"Person #{person_id} not found")
+
+    if update_display_name:
+        if display_name is None:
+            raise HTTPException(status_code=400, detail="Person display_name cannot be null")
+        cleaned_name = clean_display_name(display_name)
+        normalized_name = normalize_person_name(cleaned_name)
+        conflict = session.exec(
+            select(Person).where(
+                Person.normalized_name == normalized_name,
+                Person.id != person_id,
+            )
+        ).first()
+        if conflict is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Person '{conflict.display_name}' already exists",
+            )
+        person.display_name = cleaned_name
+        person.normalized_name = normalized_name
+
+    if update_notes:
+        person.notes = notes.strip() if notes and notes.strip() else None
+
+    person.updated_at = datetime.now(timezone.utc)
+    session.add(person)
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(
+            status_code=409, detail="Person name conflicts with an existing person"
+        ) from exc
+    return person
 
 
 async def attach_accounts_to_person(
     session: Session,
     person: Person,
     items: Sequence[tuple[int, PersonAccountType]],
-) -> list[PersonAccountLink]:
+) -> tuple[list[PersonAccountLink], dict[tuple[PersonAccountType, int], dict[str, Any]]]:
     """Validate and persist one or more Firefly account links onto an existing Person."""
     resolved = await prepare_resolved_account_links(session, items, person_id=person.id)
     now = datetime.now(timezone.utc)
     links = attach_resolved_links(session, person, resolved, now)
+    person.updated_at = now
+    session.add(person)
     try:
         session.commit()
     except IntegrityError as exc:
@@ -257,7 +506,7 @@ async def attach_accounts_to_person(
             status_code=409,
             detail="Account link conflicts with an existing person or currency slot",
         ) from exc
-    return links
+    return links, build_preloaded_lookup(resolved)
 
 
 def unlink_person_account(
@@ -281,6 +530,8 @@ def unlink_person_account(
     if link.account_type == PersonAccountType.EXPENSE:
         reset_expense_account_metadata_if_person(session, firefly_account_id, now)
 
+    person.updated_at = now
+    session.add(person)
     session.delete(link)
     session.commit()
 
@@ -378,9 +629,14 @@ def extract_person_candidate_name(
     if len(tokens) >= 2:
         last = tokens[-1]
         expected_currency = currency_code.strip().upper() if currency_code else None
-        if last.isalpha() and len(last) == 3 and (
-            (expected_currency and last.upper() == expected_currency)
-            or last in _KNOWN_TRAILING_CURRENCY_TOKENS
+        if (
+            last.isalpha()
+            and len(last) == 3
+            and last.isupper()
+            and (
+                (expected_currency and last == expected_currency)
+                or last in _KNOWN_TRAILING_CURRENCY_TOKENS
+            )
         ):
             tokens = tokens[:-1]
 
@@ -569,18 +825,21 @@ async def suggest_people_from_firefly(session: Session) -> list[dict[str, Any]]:
             slot = (item["account_type"], item["currency_code"])
             if slot in initial_occupied:
                 slot_conflict = True
+                conflict_kind = "existing_person_slot"
                 conflict_reason = (
                     f"Person already has a linked {item['account_type'].value} account "
                     f"for {item['currency_code']}"
                 )
             elif slot in claimed_slots:
                 slot_conflict = True
+                conflict_kind = "duplicate_in_group"
                 conflict_reason = (
                     f"Duplicate {item['account_type'].value} suggestion for "
                     f"{item['currency_code']}"
                 )
             else:
                 slot_conflict = False
+                conflict_kind = None
                 conflict_reason = None
                 claimed_slots.add(slot)
 
@@ -591,6 +850,7 @@ async def suggest_people_from_firefly(session: Session) -> list[dict[str, Any]]:
                     "account_name": item["account_name"],
                     "currency_code": item["currency_code"],
                     "slot_conflict": slot_conflict,
+                    "conflict_kind": conflict_kind,
                     "conflict_reason": conflict_reason,
                     "selected_by_default": not slot_conflict,
                 }
