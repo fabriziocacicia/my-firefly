@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { AlertCircle, Plus, Save, Tag as TagIcon, Users, X } from 'lucide-react';
+import { AlertCircle, Plus, Save, Search, Tag as TagIcon, Users, X } from 'lucide-react';
 import { api } from '../../api/client';
 import {
   FireflyAssetAccount,
@@ -312,6 +312,7 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
   const [defaultRoundingTargetPersonId, setDefaultRoundingTargetPersonId] = useState<number | null>(
     subscription.default_rounding_target_person_id ?? null
   );
+  const [memberSearchQuery, setMemberSearchQuery] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -366,6 +367,23 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
   }
 
   const selectedPeople = people.filter((person) => memberWeights[person.id] !== undefined);
+  const trimmedMemberQuery = memberSearchQuery.trim();
+  const memberQueryLower = trimmedMemberQuery.toLowerCase();
+  const filteredPeople = memberQueryLower
+    ? people.filter((person) => {
+        const liability = getPersonLiabilityForCurrency(
+          person,
+          subscription.currency_code
+        );
+        const iouLabel = liability
+          ? liability.account_name || `#${liability.firefly_account_id}`
+          : '';
+        return (
+          person.display_name.toLowerCase().includes(memberQueryLower) ||
+          iouLabel.toLowerCase().includes(memberQueryLower)
+        );
+      })
+    : people;
 
   const toggleMember = (person: Person, checked: boolean) => {
     setError(null);
@@ -697,7 +715,9 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
                 <span>Shared Members (People with {subscription.currency_code} IOU)</span>
               </span>
               <span className="text-[11px] text-slate-500">
-                {selectedPeople.length} selected
+                {trimmedMemberQuery
+                  ? `Showing ${filteredPeople.length} of ${people.length} • ${selectedPeople.length} selected`
+                  : `${selectedPeople.length} selected`}
               </span>
             </div>
 
@@ -708,77 +728,126 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
                 <strong>Accounts &amp; Chains → People</strong>.
               </div>
             ) : (
-              <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 max-h-56 overflow-y-auto">
-                {people.map((person) => {
-                  const liability = getPersonLiabilityForCurrency(
-                    person,
-                    subscription.currency_code
-                  );
-                  const hasValidLiability =
-                    liability !== null && liability.active !== false;
-                  const isSelected = memberWeights[person.id] !== undefined;
-                  const checkboxDisabled = !hasValidLiability && !isSelected;
-
-                  return (
-                    <div
-                      key={person.id}
-                      className="px-3 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50/70"
+              <div className="space-y-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5 pointer-events-none" />
+                  <input
+                    id="sub-config-member-filter"
+                    type="text"
+                    aria-label="Filter shared members by name or IOU account"
+                    value={memberSearchQuery}
+                    onChange={(e) => setMemberSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape' && memberSearchQuery) {
+                        e.preventDefault();
+                        e.nativeEvent.preventDefault?.();
+                        setMemberSearchQuery('');
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                      }
+                    }}
+                    placeholder="Filter by person or IOU account..."
+                    className="w-full pl-8 pr-8 py-1.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
+                  />
+                  {memberSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setMemberSearchQuery('')}
+                      aria-label="Clear member filter"
+                      className="absolute right-2 top-1.5 p-0.5 text-slate-400 hover:text-slate-600 rounded"
                     >
-                      <label className="flex items-start space-x-2.5 flex-1 min-w-0 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          disabled={checkboxDisabled}
-                          onChange={(e) => toggleMember(person, e.target.checked)}
-                          aria-label={`Include ${person.display_name}`}
-                          className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
-                        />
-                        <span className="min-w-0 block">
-                          <span className="block text-xs font-semibold text-slate-800 truncate">
-                            {person.display_name}
-                          </span>
-                          {hasValidLiability ? (
-                            <span className="block text-[11px] text-emerald-700 truncate">
-                              IOU: {liability.account_name || `#${liability.firefly_account_id}`}
-                            </span>
-                          ) : (
-                            <span className="block text-[11px] text-amber-700">
-                              {liability
-                                ? `Inactive ${subscription.currency_code} IOU — update in Accounts & Chains → People`
-                                : `No ${subscription.currency_code} IOU linked — configure in Accounts & Chains → People`}
-                            </span>
-                          )}
-                        </span>
-                      </label>
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
 
-                      {isSelected && (
-                        <div className="flex items-center space-x-1.5 shrink-0">
-                          <label
-                            htmlFor={`member-weight-${person.id}`}
-                            className="text-[11px] text-slate-500"
-                          >
-                            Shares
+                {filteredPeople.length === 0 ? (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-center justify-between gap-2">
+                    <span>No people match &quot;{trimmedMemberQuery}&quot;.</span>
+                    <button
+                      type="button"
+                      onClick={() => setMemberSearchQuery('')}
+                      className="text-indigo-600 hover:text-indigo-800 font-semibold shrink-0"
+                    >
+                      Clear filter
+                    </button>
+                  </div>
+                ) : (
+                  <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 max-h-56 overflow-y-auto">
+                    {filteredPeople.map((person) => {
+                      const liability = getPersonLiabilityForCurrency(
+                        person,
+                        subscription.currency_code
+                      );
+                      const hasValidLiability =
+                        liability !== null && liability.active !== false;
+                      const isSelected = memberWeights[person.id] !== undefined;
+                      const checkboxDisabled = !hasValidLiability && !isSelected;
+
+                      return (
+                        <div
+                          key={person.id}
+                          className="px-3 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50/70"
+                        >
+                          <label className="flex items-start space-x-2.5 flex-1 min-w-0 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              disabled={checkboxDisabled}
+                              onChange={(e) => toggleMember(person, e.target.checked)}
+                              aria-label={`Include ${person.display_name}`}
+                              className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
+                            />
+                            <span className="min-w-0 block">
+                              <span className="block text-xs font-semibold text-slate-800 truncate">
+                                {person.display_name}
+                              </span>
+                              {hasValidLiability ? (
+                                <span className="block text-[11px] text-emerald-700 truncate">
+                                  IOU:{' '}
+                                  {liability.account_name ||
+                                    `#${liability.firefly_account_id}`}
+                                </span>
+                              ) : (
+                                <span className="block text-[11px] text-amber-700">
+                                  {liability
+                                    ? `Inactive ${subscription.currency_code} IOU — update in Accounts & Chains → People`
+                                    : `No ${subscription.currency_code} IOU linked — configure in Accounts & Chains → People`}
+                                </span>
+                              )}
+                            </span>
                           </label>
-                          <input
-                            id={`member-weight-${person.id}`}
-                            type="number"
-                            min={1}
-                            step={1}
-                            value={memberWeights[person.id]}
-                            onChange={(e) =>
-                              setMemberWeights((prev) => ({
-                                ...prev,
-                                [person.id]: e.target.value,
-                              }))
-                            }
-                            aria-label={`Shares for ${person.display_name}`}
-                            className="w-16 px-2 py-1 border border-slate-300 rounded-md text-xs text-center font-semibold"
-                          />
+
+                          {isSelected && (
+                            <div className="flex items-center space-x-1.5 shrink-0">
+                              <label
+                                htmlFor={`member-weight-${person.id}`}
+                                className="text-[11px] text-slate-500"
+                              >
+                                Shares
+                              </label>
+                              <input
+                                id={`member-weight-${person.id}`}
+                                type="number"
+                                min={1}
+                                step={1}
+                                value={memberWeights[person.id]}
+                                onChange={(e) =>
+                                  setMemberWeights((prev) => ({
+                                    ...prev,
+                                    [person.id]: e.target.value,
+                                  }))
+                                }
+                                aria-label={`Shares for ${person.display_name}`}
+                                className="w-16 px-2 py-1 border border-slate-300 rounded-md text-xs text-center font-semibold"
+                              />
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>

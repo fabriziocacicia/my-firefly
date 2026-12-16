@@ -631,10 +631,23 @@ describe('SharedSubscriptionsSection', () => {
     fireEvent.click(iouCatOption);
 
     fireEvent.click(modal.getByRole('checkbox', { name: 'Include Martina Puccio' }));
+
+    // Filter shared members by IOU account name without losing Martina's selection
+    const memberFilterInput = modal.getByLabelText(
+      'Filter shared members by name or IOU account'
+    );
+    fireEvent.change(memberFilterInput, { target: { value: 'IOU Riccardo' } });
+    expect(modal.queryByRole('checkbox', { name: 'Include Martina Puccio' })).toBeNull();
+    expect(modal.getByText('Showing 1 of 3 • 1 selected')).toBeTruthy();
+
     fireEvent.click(modal.getByRole('checkbox', { name: 'Include Riccardo' }));
     fireEvent.change(modal.getByLabelText('Shares for Riccardo'), {
       target: { value: '2' },
     });
+
+    fireEvent.click(modal.getByRole('button', { name: 'Clear member filter' }));
+    expect(modal.getByRole('checkbox', { name: 'Include Martina Puccio' })).toBeTruthy();
+    expect(modal.getByText('2 selected')).toBeTruthy();
 
     const personalTagsInput = modal.getByRole('combobox', {
       name: /Personal Split Tags/i,
