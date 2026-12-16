@@ -281,6 +281,11 @@ class FireflyCategoryBrief(BaseModel):
     name: str
 
 
+class FireflyTagBrief(BaseModel):
+    id: int
+    name: str
+
+
 class FireflyBillBrief(BaseModel):
     id: int
     name: str
@@ -471,6 +476,35 @@ async def list_firefly_categories():
                 if not name:
                     continue
                 results.append(FireflyCategoryBrief(id=cat_id, name=name))
+            except (ValueError, TypeError):
+                continue
+        results.sort(key=lambda x: x.name.lower())
+        return results
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Firefly API error: {str(e)}")
+
+
+@router.get("/tags", response_model=List[FireflyTagBrief])
+async def list_firefly_tags():
+    try:
+        tags = await firefly_client.get_all_tags()
+        results: List[FireflyTagBrief] = []
+        seen_lower: set[str] = set()
+        for tag in tags:
+            try:
+                if not isinstance(tag, dict):
+                    continue
+                tag_id = int(tag.get("id"))
+                raw_attr = tag.get("attributes")
+                attr = raw_attr if isinstance(raw_attr, dict) else {}
+                name = str(attr.get("tag") or attr.get("name") or "").strip()
+                if not name:
+                    continue
+                lower_name = name.lower()
+                if lower_name in seen_lower:
+                    continue
+                seen_lower.add(lower_name)
+                results.append(FireflyTagBrief(id=tag_id, name=name))
             except (ValueError, TypeError):
                 continue
         results.sort(key=lambda x: x.name.lower())

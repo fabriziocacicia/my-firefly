@@ -27,6 +27,7 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
   const [peopleLoadError, setPeopleLoadError] = useState<string | null>(null);
   const [bills, setBills] = useState<FireflyBillBrief[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
+  const [availableTags, setAvailableTags] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -46,11 +47,12 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
     setWarningMessage(null);
 
     try {
-      const [subsRes, peopleRes, billsRes, catsRes] = await Promise.allSettled([
+      const [subsRes, peopleRes, billsRes, catsRes, tagsRes] = await Promise.allSettled([
         api.sharedSubscriptions.list(),
         api.people.list(),
         api.firefly.getBills(false),
         api.firefly.getCategories(),
+        api.firefly.getTags(),
       ]);
 
       if (seq !== requestSeqRef.current) {
@@ -94,6 +96,11 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
         setCategories(catsRes.value.map((cat) => cat.name));
       } else {
         warnings.push('Firefly categories list could not be loaded.');
+      }
+      if (tagsRes.status === 'fulfilled') {
+        setAvailableTags(tagsRes.value.map((tag) => tag.name));
+      } else {
+        warnings.push('Firefly tags list could not be loaded.');
       }
       if (warnings.length > 0) {
         setWarningMessage(warnings.join(' '));
@@ -203,6 +210,7 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
           bills={bills}
           assetAccounts={assetAccounts}
           categories={categories}
+          availableTags={availableTags}
           onClose={() => setEditingSub(null)}
           onSaved={handleSavedConfig}
         />

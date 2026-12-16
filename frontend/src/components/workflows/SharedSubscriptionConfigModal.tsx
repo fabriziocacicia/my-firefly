@@ -21,6 +21,7 @@ interface TagListEditorProps {
   id: string;
   label: string;
   tags: string[];
+  availableTags: string[];
   onChange: (nextTags: string[]) => void;
   placeholder?: string;
 }
@@ -29,37 +30,125 @@ const TagListEditor: React.FC<TagListEditorProps> = ({
   id,
   label,
   tags,
+  availableTags,
   onChange,
-  placeholder = 'Add tag...',
+  placeholder = 'Search or add Firefly tags...',
 }) => {
+  const listboxId = `${id}-listbox`;
+  const containerRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState('');
+  const [isOpen, setIsOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
 
-  const addDraftTags = () => {
-    const incoming = draft
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean);
-    if (incoming.length === 0) return;
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setIsOpen(false);
+        setActiveIndex(-1);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
+
+  const addTagsList = (items: string[]) => {
+    const cleaned = items.map((item) => item.trim()).filter(Boolean);
+    if (cleaned.length === 0) return;
 
     const merged = [...tags];
-    for (const tag of incoming) {
+    for (const tag of cleaned) {
       if (!merged.some((existing) => existing.toLowerCase() === tag.toLowerCase())) {
         merged.push(tag);
       }
     }
     onChange(merged);
     setDraft('');
+    setActiveIndex(-1);
+  };
+
+  const addDraftTags = () => {
+    addTagsList(draft.split(','));
+  };
+
+  const selectedLower = new Set(tags.map((t) => t.toLowerCase()));
+  const trimmed = draft.trim();
+  const queryLower = trimmed.toLowerCase();
+
+  const matchingTags = availableTags
+    .filter(
+      (tag) =>
+        !selectedLower.has(tag.toLowerCase()) &&
+        (!queryLower || tag.toLowerCase().includes(queryLower))
+    )
+    .slice(0, 30);
+
+  const exactSelectedOrSuggested =
+    trimmed.length === 0 ||
+    selectedLower.has(queryLower) ||
+    matchingTags.some((t) => t.toLowerCase() === queryLower);
+
+  const showCreateOption = trimmed.length > 0 && !exactSelectedOrSuggested && !trimmed.includes(',');
+
+  type TagOption =
+    | { type: 'existing'; name: string }
+    | { type: 'create'; name: string };
+
+  const options: TagOption[] = [
+    ...matchingTags.map((name) => ({ type: 'existing' as const, name })),
+    ...(showCreateOption ? [{ type: 'create' as const, name: trimmed }] : []),
+  ];
+
+  const handleSelectOption = (option: TagOption) => {
+    addTagsList([option.name]);
+    setIsOpen(false);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!isOpen) {
+        setIsOpen(true);
+        setActiveIndex(options.length > 0 ? 0 : -1);
+      } else if (options.length > 0) {
+        setActiveIndex((prev) => (prev < options.length - 1 ? prev + 1 : 0));
+      }
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!isOpen) {
+        setIsOpen(true);
+        setActiveIndex(options.length > 0 ? options.length - 1 : -1);
+      } else if (options.length > 0) {
+        setActiveIndex((prev) => (prev > 0 ? prev - 1 : options.length - 1));
+      }
+      return;
+    }
+    if (e.key === 'Escape' && isOpen) {
+      e.preventDefault();
+      e.nativeEvent.preventDefault?.();
+      setIsOpen(false);
+      setActiveIndex(-1);
+      return;
+    }
+    if (e.key === 'Tab') {
+      setIsOpen(false);
+      setActiveIndex(-1);
+      return;
+    }
     if (e.key === 'Enter') {
       e.preventDefault();
-      addDraftTags();
+      if (isOpen && activeIndex >= 0 && activeIndex < options.length) {
+        handleSelectOption(options[activeIndex]);
+      } else {
+        addDraftTags();
+        setIsOpen(false);
+      }
     }
   };
 
   return (
-    <div>
+    <div ref={containerRef} className="relative">
       <label htmlFor={id} className="block text-xs font-semibold text-slate-700 mb-1">
         {label}
       </label>
@@ -69,16 +158,71 @@ const TagListEditor: React.FC<TagListEditorProps> = ({
           <input
             id={id}
             type="text"
+            role="combobox"
+            aria-expanded={isOpen}
+            aria-controls={listboxId}
+            aria-autocomplete="list"
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onFocus={() => setIsOpen(true)}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              setIsOpen(true);
+              setActiveIndex(-1);
+            }}
             onKeyDown={handleKeyDown}
             placeholder={placeholder}
             className="w-full pl-8 pr-3 py-1.5 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
           />
+
+          {isOpen && options.length > 0 && (
+            <div className="absolute z-50 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-lg shadow-lg overflow-hidden max-h-48 overflow-y-auto">
+              <ul
+                id={listboxId}
+                role="listbox"
+                aria-label={`${label} suggestions`}
+                className="divide-y divide-slate-100 text-xs py-1"
+              >
+                {options.map((opt, idx) => {
+                  const isActive = activeIndex === idx;
+                  return (
+                    <li
+                      key={`${opt.type}-${opt.name}`}
+                      role="option"
+                      aria-selected={isActive}
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleSelectOption(opt);
+                      }}
+                      className={`px-3 py-1.5 flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        opt.type === 'create'
+                          ? 'bg-indigo-50/60 text-indigo-700 font-medium'
+                          : isActive
+                            ? 'bg-indigo-50 text-indigo-900'
+                            : 'text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {opt.type === 'create' ? (
+                        <>
+                          <Plus className="w-3 h-3 shrink-0" />
+                          <span>Add &quot;{opt.name}&quot;</span>
+                        </>
+                      ) : (
+                        <span>{opt.name}</span>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
         </div>
         <button
           type="button"
-          onClick={addDraftTags}
+          onClick={() => {
+            addDraftTags();
+            setIsOpen(false);
+          }}
           disabled={!draft.trim()}
           className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 rounded-lg text-xs font-medium inline-flex items-center space-x-1 transition"
         >
@@ -117,6 +261,7 @@ export interface SharedSubscriptionConfigModalProps {
   bills: FireflyBillBrief[];
   assetAccounts: FireflyAssetAccount[];
   categories: string[];
+  availableTags?: string[];
   onClose: () => void;
   onSaved: (updated: SharedSubscription) => void;
 }
@@ -128,6 +273,7 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
   bills,
   assetAccounts,
   categories,
+  availableTags = [],
   onClose,
   onSaved,
 }) => {
@@ -530,15 +676,17 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
               id="sub-config-personal-tags"
               label="Personal Split Tags"
               tags={personalTags}
+              availableTags={availableTags}
               onChange={setPersonalTags}
-              placeholder="e.g. abbonamenti"
+              placeholder="e.g. Subscription"
             />
             <TagListEditor
               id="sub-config-member-tags"
               label="Member IOU Split Tags"
               tags={memberTags}
+              availableTags={availableTags}
               onChange={setMemberTags}
-              placeholder="e.g. split, famiglia"
+              placeholder="e.g. Splitwise"
             />
           </div>
 

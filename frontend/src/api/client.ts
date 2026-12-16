@@ -12,7 +12,7 @@ import {
   MusicStoreInfo, MusicOrderParseResponse, MusicOrderCreateRequest, MusicOrderRead,
   MusicOrderUpdateRequest, MusicOrderSyncResponse,
   Person, PersonCreatePayload, PersonUpdatePayload, PersonAccountLinkCreate, PersonSuggestion,
-  FireflyBillBrief, SharedSubscription, SharedSubscriptionConfigUpdate,
+  FireflyBillBrief, FireflyTagBrief, SharedSubscription, SharedSubscriptionConfigUpdate,
   SubscriptionPreviewRequest, SubscriptionPreviewResponse,
   SubscriptionExecuteRequest, SubscriptionExecuteResponse
 } from '../types';
@@ -94,6 +94,7 @@ export const api = {
       ),
     getLiabilityAccounts: () => request<FireflyLiabilityAccount[]>('/firefly/liability-accounts'),
     getCategories: () => request<FireflyCategoryBrief[]>('/firefly/categories'),
+    getTags: () => request<FireflyTagBrief[]>('/firefly/tags'),
     getBills: (includeInactive: boolean = false) =>
       request<FireflyBillBrief[]>(
         includeInactive ? '/firefly/bills?include_inactive=true' : '/firefly/bills'

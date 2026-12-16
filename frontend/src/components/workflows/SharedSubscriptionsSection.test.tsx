@@ -541,6 +541,13 @@ describe('SharedSubscriptionsSection', () => {
           { id: 11, name: 'Purchase for others' },
         ]);
       }
+      if (req.url === '/api/v1/firefly/tags' && req.method === 'GET') {
+        return jsonResponse([
+          { id: 20, name: 'Apple' },
+          { id: 21, name: 'Splitwise' },
+          { id: 22, name: 'Subscription' },
+        ]);
+      }
       if (req.url.startsWith('/api/v1/firefly/expense-accounts/search')) {
         const results: FireflyExpenseAccountBrief[] = [{ id: 501, name: 'Apple' }];
         return jsonResponse(results);
@@ -629,12 +636,29 @@ describe('SharedSubscriptionsSection', () => {
       target: { value: '2' },
     });
 
-    fireEvent.change(modal.getByLabelText('Personal Split Tags'), {
-      target: { value: 'apple' },
+    const personalTagsInput = modal.getByRole('combobox', {
+      name: /Personal Split Tags/i,
     });
-    fireEvent.keyDown(modal.getByLabelText('Personal Split Tags'), {
-      key: 'Enter',
+    fireEvent.focus(personalTagsInput);
+    const personalTagsListbox = await modal.findByRole('listbox', {
+      name: 'Personal Split Tags suggestions',
     });
+    const appleTagOption = await within(personalTagsListbox).findByRole('option', {
+      name: 'Apple',
+    });
+    fireEvent.mouseDown(appleTagOption);
+
+    const memberTagsInput = modal.getByRole('combobox', {
+      name: /Member IOU Split Tags/i,
+    });
+    fireEvent.focus(memberTagsInput);
+    const memberTagsListbox = await modal.findByRole('listbox', {
+      name: 'Member IOU Split Tags suggestions',
+    });
+    const splitwiseTagOption = await within(memberTagsListbox).findByRole('option', {
+      name: 'Splitwise',
+    });
+    fireEvent.mouseDown(splitwiseTagOption);
 
     fireEvent.click(modal.getByRole('button', { name: 'Save Configuration' }));
     expect(modal.queryByRole('alert')?.textContent ?? null).toBeNull();
@@ -655,8 +679,8 @@ describe('SharedSubscriptionsSection', () => {
         credit_asset_account_id: 201,
         personal_category_name: 'Subscriptions',
         member_category_name: 'Purchase for others',
-        personal_tags: ['apple'],
-        member_tags: [],
+        personal_tags: ['Apple'],
+        member_tags: ['Splitwise'],
         members: [
           { person_id: 1, weight: 1 },
           { person_id: 2, weight: 2 },
@@ -678,6 +702,7 @@ describe('SharedSubscriptionsSection', () => {
       if (req.url === '/api/v1/people') return jsonResponse(samplePeople);
       if (req.url === '/api/v1/firefly/bills') return jsonResponse(sampleBills);
       if (req.url === '/api/v1/firefly/categories') return jsonResponse([]);
+      if (req.url === '/api/v1/firefly/tags') return jsonResponse([]);
       if (req.url === '/api/v1/shared-subscriptions/spotify/preview') {
         return jsonResponse(
           buildPreviewFromRequest('spotify', req.body as SubscriptionPreviewRequest)
@@ -746,6 +771,7 @@ describe('SharedSubscriptionsSection', () => {
       if (req.url === '/api/v1/people') return jsonResponse(samplePeople);
       if (req.url === '/api/v1/firefly/bills') return jsonResponse(sampleBills);
       if (req.url === '/api/v1/firefly/categories') return jsonResponse([]);
+      if (req.url === '/api/v1/firefly/tags') return jsonResponse([]);
       if (req.url === '/api/v1/shared-subscriptions/spotify/preview') {
         return jsonResponse(
           buildPreviewFromRequest('spotify', req.body as SubscriptionPreviewRequest)
@@ -795,6 +821,7 @@ describe('SharedSubscriptionsSection', () => {
       if (req.url === '/api/v1/people') return jsonResponse(samplePeople);
       if (req.url === '/api/v1/firefly/bills') return jsonResponse(sampleBills);
       if (req.url === '/api/v1/firefly/categories') return jsonResponse([]);
+      if (req.url === '/api/v1/firefly/tags') return jsonResponse([]);
       if (req.url === '/api/v1/shared-subscriptions/icloud/preview') {
         const body = req.body as SubscriptionPreviewRequest;
         return jsonResponse(
@@ -929,6 +956,7 @@ describe('SharedSubscriptionsSection', () => {
       if (req.url === '/api/v1/people') return jsonResponse(samplePeople);
       if (req.url === '/api/v1/firefly/bills') return jsonResponse(sampleBills);
       if (req.url === '/api/v1/firefly/categories') return jsonResponse([]);
+      if (req.url === '/api/v1/firefly/tags') return jsonResponse([]);
       if (req.url === '/api/v1/shared-subscriptions/icloud/preview') {
         return jsonResponse(
           buildPreviewFromRequest('icloud', req.body as SubscriptionPreviewRequest)
@@ -968,6 +996,7 @@ describe('SharedSubscriptionsSection', () => {
       }
       if (req.url === '/api/v1/firefly/bills') return jsonResponse(sampleBills);
       if (req.url === '/api/v1/firefly/categories') return jsonResponse([]);
+      if (req.url === '/api/v1/firefly/tags') return jsonResponse([]);
       if (req.url === '/api/v1/shared-subscriptions/spotify/preview') {
         return jsonResponse(
           buildPreviewFromRequest('spotify', req.body as SubscriptionPreviewRequest)

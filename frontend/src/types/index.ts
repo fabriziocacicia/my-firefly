@@ -98,6 +98,11 @@ export interface FireflyCategoryBrief {
   name: string;
 }
 
+export interface FireflyTagBrief {
+  id: number;
+  name: string;
+}
+
 export interface ItemFireflyAlias {
   id: number;
   product_id: number;

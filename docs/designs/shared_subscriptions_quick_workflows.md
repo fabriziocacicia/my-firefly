@@ -342,7 +342,7 @@ class SubscriptionExecuteRequest(SubscriptionPreviewRequest):
 
 - Retain the existing header (`Quick Workflows & Automation`) and the **Buoni Pasto / Split Payment Wizard** card on the left.
 - Replace *Family Subscription Replicator* with `<SharedSubscriptionsSection />` rendering the configured **Spotify** and **iCloud+** cards side-by-side (or stacked cleanly within the workflows grid/section so each subscription card has comfortable breathing room for its live split preview).
-- Fetch `api.firefly.getAssetAccounts()` and `api.sharedSubscriptions.list()` in parallel (plus `api.people.list()`, `api.firefly.listExpenseAccounts()`, `api.firefly.getBills()`, `api.firefly.getCategories()` when opening **Configure**, or in parallel lazily/with caching).
+- Fetch `api.firefly.getAssetAccounts()` and `api.sharedSubscriptions.list()` in parallel (plus `api.people.list()`, `api.firefly.listExpenseAccounts()`, `api.firefly.getBills()`, `api.firefly.getCategories()`, `api.firefly.getTags()` when opening **Configure**, or in parallel lazily/with caching).
 
 ### 7.2 Quick Add Card UX (`SharedSubscriptionCard.tsx`)
 
@@ -369,7 +369,7 @@ class SubscriptionExecuteRequest(SubscriptionPreviewRequest):
 ### 7.3 Configuration Modal (`SharedSubscriptionConfigModal.tsx`)
 
 Accessible via the card's **Configure** button:
-- Editable `Total Amount (€)`, `Self Weight`, `Default -0.01 € Target` (`Self` or one of the selected members), `Personal Expense Account` (`StoreCombobox`), `Firefly Bill` (select from `GET /api/v1/firefly/bills`, optional), `Credit Asset Account` (shown when `supports_mixed_credit`, filtered to active asset accounts, optional), `Personal Category` & `Member Category` (`CategoryCombobox` populated from `GET /api/v1/firefly/categories`), `Personal Tags` & `Member Tags` (chip/tag input or comma-separated synced cleanly), and **Co-Subscribers (`Members`)** picker:
+- Editable `Total Amount (€)`, `Self Weight`, `Default -0.01 € Target` (`Self` or one of the selected members), `Personal Expense Account` (`StoreCombobox`), `Firefly Bill` (select from `GET /api/v1/firefly/bills`, optional), `Credit Asset Account` (shown when `supports_mixed_credit`, filtered to active asset accounts, optional), `Personal Category` & `Member Category` (`CategoryCombobox` populated from `GET /api/v1/firefly/categories`), `Personal Tags` & `Member Tags` (autocomplete combobox populated from `GET /api/v1/firefly/tags`, allowing selection or custom tags), and **Co-Subscribers (`Members`)** picker:
   - Lists all `People` from `GET /api/v1/people` alongside their `EUR` `IOU` liability link status (disabling or linking to `Accounts & Chains → People` if a person lacks an `IOU` link in `currency_code`).
   - Add/remove members and set integer weights (`>= 1`).
   - Previews the read-only Firefly title template (`Abbonamento Spotify <Mese> <Anno>` / `Abbonamento iCloud+ <Mese> <Anno>`) so the user sees how `Personal` and `Members` config maps to Firefly.
