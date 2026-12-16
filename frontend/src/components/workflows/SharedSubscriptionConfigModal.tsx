@@ -9,6 +9,7 @@ import {
 } from '../../types';
 import { CategoryCombobox } from '../common/CategoryCombobox';
 import { StoreCombobox } from '../common/StoreCombobox';
+import { FireflyBillCombobox } from './FireflyBillCombobox';
 import { FireflyTagCombobox } from './FireflyTagCombobox';
 import { SharedMembersPicker } from './SharedMembersPicker';
 import {
@@ -409,22 +410,12 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
                 >
                   Firefly Bill (Optional, attached to your share)
                 </label>
-                <select
+                <FireflyBillCombobox
                   id="sub-config-bill"
-                  value={billId ?? ''}
-                  onChange={(e) =>
-                    setBillId(e.target.value ? Number(e.target.value) : null)
-                  }
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
-                >
-                  <option value="">No bill linked</option>
-                  {billOptions.map((bill) => (
-                    <option key={bill.id} value={bill.id}>
-                      {bill.name}
-                      {bill.active === false ? ' (Inactive)' : ''}
-                    </option>
-                  ))}
-                </select>
+                  value={billId}
+                  bills={billOptions}
+                  onChange={setBillId}
+                />
               </div>
 
               {subscription.supports_mixed_credit && (

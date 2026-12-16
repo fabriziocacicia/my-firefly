@@ -605,9 +605,18 @@ describe('SharedSubscriptionsSection', () => {
     });
     fireEvent.mouseDown(appleOption);
 
-    fireEvent.change(modal.getByLabelText(/Firefly Bill/i), {
-      target: { value: '302' },
+    const billInput = modal.getByRole('combobox', { name: /Firefly Bill/i });
+    fireEvent.focus(billInput);
+    fireEvent.change(billInput, { target: { value: 'iCloud' } });
+    const billListbox = await screen.findByRole('listbox', {
+      name: 'Firefly bill suggestions',
     });
+    const icloudBillOption = await within(billListbox).findByRole('option', {
+      name: /iCloud\+ 2TB/,
+    });
+    fireEvent.mouseDown(icloudBillOption);
+    expect(modal.getByText('€9.99 • monthly')).toBeTruthy();
+
     fireEvent.change(modal.getByLabelText(/Apple \/ Digital Credit Asset Account/i), {
       target: { value: '201' },
     });
