@@ -1,7 +1,7 @@
 # Spec: Shared Subscriptions in Quick Workflows (Spotify & iCloud+) — V1
 
 *   **Author:** Fabrizio & Antigravity
-*   **Status:** Proposed
+*   **Status:** Accepted
 *   **Date:** 2026-12-16
 *   **Issue:** [#2](https://github.com/fabriziocacicia/my-firefly/issues/2) — *feat: shortcuts page* (Shared Subscriptions V1)
 *   **Prerequisite:** [#92](https://github.com/fabriziocacicia/my-firefly/issues/92) / [PR #93](https://github.com/fabriziocacicia/my-firefly/pull/93) — `people` module *(merged into `main`)*
@@ -482,4 +482,4 @@ def compute_weighted_cents_shares(
 
 ### Open Questions
 
-- **Split `description` inside multi-split Firefly transactions (default already chosen, confirm if different):** In Firefly III split withdrawals, `group_title` is the main transaction title (`Abbonamento Spotify Dicembre 2026`), and by default each individual split inside the group reuses the same string (`"Abbonamento Spotify Dicembre 2026"`) since destination account (`Spotify` vs `IOU Martina Puccio`) already identifies the recipient. Let me know during Spec approval if you prefer per-split suffixes on member splits (e.g. `Abbonamento Spotify Dicembre 2026 - Martina Puccio`).
+- *Nessuna domanda bloccante aperta:* tutte le scelte su configurabilità 100% UI, mese/anno editabile nel Quick Add con suggerimento automatico, guardia `409 Conflict` sulla cancellazione di `Person`, `Bill` su entrambe le split personali nei pagamenti misti (Opzione A) e descrizione split identica al titolo del gruppo sono state confermate dall'utente prima dell'avvio della Fase 2 (`planning-and-task-breakdown`).
