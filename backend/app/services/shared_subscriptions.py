@@ -21,22 +21,20 @@ from app.services.people import (
 )
 from app.services.vouchers import to_cents
 
-logger = logging.getLogger(__name__)
-
-ITALIAN_MONTHS: tuple[str, ...] = (
-    "Gennaio",
-    "Febbraio",
-    "Marzo",
-    "Aprile",
-    "Maggio",
-    "Giugno",
-    "Luglio",
-    "Agosto",
-    "Settembre",
-    "Ottobre",
-    "Novembre",
-    "Dicembre",
+from app.services.shared_subscription_planner import (
+    ITALIAN_MONTHS,
+    ParticipantShare,
+    PlannedSplit,
+    PlannedTransactionGroup,
+    PlannerWarning,
+    clean_optional_category,
+    compute_weighted_cents_shares,
+    format_subscription_title,
+    plan_mixed_payment,
+    sanitize_tags,
 )
+
+logger = logging.getLogger(__name__)
 
 BUILTIN_SUBSCRIPTION_SLOTS: tuple[dict[str, Any], ...] = (
     {
@@ -65,45 +63,6 @@ def _attrs(obj: Any) -> dict[str, Any]:
         if isinstance(attrs, dict):
             return attrs
     return {}
-
-
-def format_subscription_title(
-    title_template: str,
-    billing_month: int,
-    billing_year: int,
-) -> str:
-    """Render localized subscription title (e.g. 'Abbonamento iCloud+ Gennaio 2027')."""
-    if billing_month < 1 or billing_month > 12:
-        raise HTTPException(
-            status_code=400, detail=f"billing_month must be between 1 and 12 (got {billing_month})"
-        )
-    if billing_year < 2000 or billing_year > 2100:
-        raise HTTPException(
-            status_code=400, detail=f"billing_year out of supported range: {billing_year}"
-        )
-    month_name = ITALIAN_MONTHS[billing_month - 1]
-    return title_template.format(month=month_name, year=billing_year)
-
-
-def sanitize_tags(tags: Sequence[str]) -> list[str]:
-    """Strip whitespace, remove blanks, and deduplicate tags case-insensitively."""
-    cleaned: list[str] = []
-    seen: set[str] = set()
-    for raw in tags:
-        val = str(raw).strip()
-        if not val:
-            continue
-        key = val.lower()
-        if key not in seen:
-            seen.add(key)
-            cleaned.append(val)
-    return cleaned
-
-
-def clean_optional_category(category: Optional[str]) -> Optional[str]:
-    """Strip whitespace from optional Firefly category name, returning None if empty."""
-    cleaned = category.strip() if category else ""
-    return cleaned or None
 
 
 def _load_all_subscriptions(session: Session) -> list[SharedSubscription]:
@@ -162,318 +121,103 @@ def get_subscription_by_slug(session: Session, slug: str) -> SharedSubscription:
     )
 
 
-@dataclass(frozen=True)
-class ParticipantShare:
-    """Resolved share allocation for self or a co-subscriber member."""
-
-    recipient_key: str
-    person_id: Optional[int]
-    display_name: str
-    weight: int
-    amount_cents: int
-    is_rounding_recipient: bool
-    destination_account_id: int
-    destination_account_name: str
-    is_self: bool
-
-
-@dataclass(frozen=True)
-class PlannedSplit:
-    """Concrete Firefly split payload descriptor ready for preview & execution."""
-
-    recipient_key: str
-    display_name: str
-    is_self: bool
-    amount_cents: int
-    destination_account_id: int
-    destination_account_name: str
-    category_name: Optional[str]
-    bill_id: Optional[int]
-    tags: list[str]
-
-
-@dataclass(frozen=True)
-class PlannedTransactionGroup:
-    """One Firefly withdrawal group (funded either by credit asset or fallback card)."""
-
-    role: Literal["credit", "card"]
-    source_account_id: int
-    source_account_name: str
-    total_cents: int
-    splits: list[PlannedSplit]
-
-
-@dataclass(frozen=True)
-class PlannerWarning:
-    """Structured non-fatal warning surfaced during preview/planning."""
-
-    code: str
-    message: str
-
-
-def compute_weighted_cents_shares(
+def _resolve_member_ious(
+    session: Session,
+    entries: Sequence[tuple[int, int, Optional[Person]]],
+    currency_code: str,
     *,
-    total_cents: int,
-    weights: Sequence[tuple[str, int]],
-    rounding_recipient_key: str,
-) -> tuple[int, int, dict[str, int]]:
-    """
-    Divide total_cents across weighted participants in integer cents.
-    Uses unit_ceil = ceil(total_cents / total_weight) and subtracts the rounding
-    remainder (unit_ceil * total_weight - total_cents) from rounding_recipient_key.
-    """
-    if total_cents <= 0:
-        raise HTTPException(status_code=400, detail="total_amount_cents must be greater than 0")
-
-    for key, w in weights:
-        if w < 0:
-            raise HTTPException(status_code=400, detail=f"Weight for '{key}' cannot be negative")
-
-    total_weight = sum(w for _, w in weights)
-    if total_weight <= 0:
-        raise HTTPException(status_code=400, detail="Total share weight must be at least 1")
-
-    unit_ceil = (total_cents + total_weight - 1) // total_weight
-    remainder = unit_ceil * total_weight - total_cents
-    shares = {key: weight * unit_ceil for key, weight in weights if weight > 0}
-    if rounding_recipient_key not in shares:
-        raise HTTPException(
-            status_code=400, detail="Rounding target must have weight greater than 0"
-        )
-    shares[rounding_recipient_key] -= remainder
-    if shares[rounding_recipient_key] <= 0:
-        raise HTTPException(
-            status_code=400,
-            detail="Total amount is too small for the configured share weights",
-        )
-    return unit_ceil, remainder, shares
-
-
-def plan_mixed_payment(
-    *,
-    self_share: Optional[ParticipantShare],
-    member_shares: Sequence[ParticipantShare],
-    credit_cents: int,
-    credit_asset_account_id: Optional[int],
-    credit_asset_account_name: Optional[str],
-    fallback_asset_account_id: Optional[int],
-    fallback_asset_account_name: Optional[str],
-    personal_category_name: Optional[str],
-    member_category_name: Optional[str],
-    personal_tags: Sequence[str],
-    member_tags: Sequence[str],
-    bill_id: Optional[int],
-) -> tuple[list[PlannedTransactionGroup], list[PlannerWarning]]:
-    """
-    Plan 1 or 2 Firefly withdrawal groups covering shares with credit_cents + fallback card.
-    When both sources are used, keeps friend shares whole whenever possible by splitting the
-    personal self share first and attaching bill_id to both personal splits (Option A).
-    """
-    active_self = self_share if (self_share and self_share.amount_cents > 0) else None
-    active_members = [m for m in member_shares if m.amount_cents > 0]
-    all_shares = ([active_self] if active_self else []) + active_members
-    total_cents = sum(s.amount_cents for s in all_shares)
-    if total_cents <= 0:
-        raise HTTPException(status_code=400, detail="Planned total amount must be greater than 0")
-
-    if credit_cents < 0 or credit_cents > total_cents:
-        raise HTTPException(
-            status_code=400,
-            detail=f"credit_amount_cents ({credit_cents}) must be between 0 and {total_cents}",
-        )
-    if credit_cents > 0 and credit_asset_account_id is None:
-        raise HTTPException(
-            status_code=400,
-            detail="A credit asset account must be configured to apply credit",
-        )
-    if credit_cents < total_cents and fallback_asset_account_id is None:
-        raise HTTPException(
-            status_code=400,
-            detail="A card / fallback asset account is required when credit does not cover 100%",
-        )
-    if (
-        0 < credit_cents < total_cents
-        and credit_asset_account_id == fallback_asset_account_id
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="Credit account and fallback card account must be different for mixed payment",
-        )
-
-    personal_tags_clean = list(personal_tags)
-    member_tags_clean = list(member_tags)
-
-    def _split_for(share: ParticipantShare, cents: int) -> PlannedSplit:
-        if share.is_self:
-            return PlannedSplit(
-                recipient_key=share.recipient_key,
-                display_name=share.display_name,
-                is_self=True,
-                amount_cents=cents,
-                destination_account_id=share.destination_account_id,
-                destination_account_name=share.destination_account_name,
-                category_name=personal_category_name,
-                bill_id=bill_id,
-                tags=personal_tags_clean,
-            )
-        return PlannedSplit(
-            recipient_key=share.recipient_key,
-            display_name=share.display_name,
-            is_self=False,
-            amount_cents=cents,
-            destination_account_id=share.destination_account_id,
-            destination_account_name=share.destination_account_name,
-            category_name=member_category_name,
-            bill_id=None,
-            tags=member_tags_clean,
-        )
-
-    credit_name = credit_asset_account_name or (
-        f"Account #{credit_asset_account_id}" if credit_asset_account_id else ""
+    require_iou_when_zero_weight: bool = False,
+) -> list[tuple[Person, int, int]]:
+    """Batch-validate Person existence and IOU liability links for weighted members."""
+    if not entries:
+        return []
+    missing_ids = sorted({pid for pid, _, person in entries if person is None})
+    fetched_people = (
+        {
+            p.id: p
+            for p in session.exec(select(Person).where(Person.id.in_(missing_ids))).all()
+            if p.id is not None
+        }
+        if missing_ids
+        else {}
     )
-    fallback_name = fallback_asset_account_name or (
-        f"Account #{fallback_asset_account_id}" if fallback_asset_account_id else ""
+    iou_target_ids = [
+        pid for pid, weight, _ in entries if require_iou_when_zero_weight or weight > 0
+    ]
+    iou_by_person = get_people_accounts_for_currency(
+        session, iou_target_ids, PersonAccountType.LIABILITY, currency_code
     )
-
-    if credit_cents == 0:
-        return (
-            [
-                PlannedTransactionGroup(
-                    role="card",
-                    source_account_id=fallback_asset_account_id,  # type: ignore[arg-type]
-                    source_account_name=fallback_name,
-                    total_cents=total_cents,
-                    splits=[_split_for(s, s.amount_cents) for s in all_shares],
-                )
-            ],
-            [],
-        )
-
-    if credit_cents == total_cents:
-        return (
-            [
-                PlannedTransactionGroup(
-                    role="credit",
-                    source_account_id=credit_asset_account_id,  # type: ignore[arg-type]
-                    source_account_name=credit_name,
-                    total_cents=total_cents,
-                    splits=[_split_for(s, s.amount_cents) for s in all_shares],
-                )
-            ],
-            [],
-        )
-
-    # Mixed payment: 0 < credit_cents < total_cents
-    self_cents = active_self.amount_cents if active_self else 0
-    credit_splits: list[PlannedSplit] = []
-    card_splits: list[PlannedSplit] = []
-    warnings: list[PlannerWarning] = []
-
-    # Step A: Exact subset-sum DP searching whole friend shares S in [min_member_sum, credit_cents]
-    reachable: dict[int, tuple[int, ...]] = {0: ()}
-    for idx, member in enumerate(active_members):
-        amt = member.amount_cents
-        for prev_sum, prev_idxs in list(reachable.items()):
-            nxt = prev_sum + amt
-            if nxt > credit_cents:
-                continue
-            cand = prev_idxs + (idx,)
-            existing = reachable.get(nxt)
-            if existing is None or (len(cand), cand) < (len(existing), existing):
-                reachable[nxt] = cand
-
-    min_member_sum = max(0, credit_cents - self_cents)
-    valid_sums = [s for s in reachable if min_member_sum <= s <= credit_cents]
-
-    if valid_sums:
-        def _subset_rank(s: int) -> tuple[int, int, int, tuple[int, ...]]:
-            idxs = reachable[s]
-            # 1) When credit fits inside self share alone, keep all friends on Card TX (s == 0)
-            prefer_self_only = 0 if (credit_cents <= self_cents and s == 0) else 1
-            # 2) Otherwise prefer whole-boundary fits where self is not split either
-            self_credit_tmp = credit_cents - s
-            avoids_splitting_self = 0 if self_credit_tmp in (0, self_cents) else 1
-            return (prefer_self_only, avoids_splitting_self, len(idxs), idxs)
-
-        best_sum = min(valid_sums, key=_subset_rank)
-        credit_member_indices = set(reachable[best_sum])
-        self_credit = credit_cents - best_sum
-        self_card = self_cents - self_credit
-
-        if active_self and self_credit > 0:
-            credit_splits.append(_split_for(active_self, self_credit))
-        if active_self and self_card > 0:
-            card_splits.append(_split_for(active_self, self_card))
-
-        for idx, member in enumerate(active_members):
-            if idx in credit_member_indices:
-                credit_splits.append(_split_for(member, member.amount_cents))
-            else:
-                card_splits.append(_split_for(member, member.amount_cents))
-    else:
-        # Step B: No whole-member subset avoids splitting a friend; consume self first, then pack
-        rem = credit_cents
-        if active_self:
-            credit_splits.append(_split_for(active_self, active_self.amount_cents))
-            rem -= active_self.amount_cents
-
-        ordered_indices = sorted(
-            range(len(active_members)), key=lambda i: (active_members[i].amount_cents, i)
-        )
-        whole_credit_indices: set[int] = set()
-        remaining_indices: list[int] = []
-        for idx in ordered_indices:
-            amt = active_members[idx].amount_cents
-            if amt <= rem:
-                whole_credit_indices.add(idx)
-                rem -= amt
-            else:
-                remaining_indices.append(idx)
-
-        split_idx = remaining_indices[0]
-        split_member = active_members[split_idx]
-        credit_part = rem
-        card_part = split_member.amount_cents - credit_part
-        warnings.append(
-            PlannerWarning(
-                code="member_share_split",
-                message=(
-                    f"{split_member.display_name}'s share (€{split_member.amount_cents / 100:.2f}) "
-                    f"was split across Credit (€{credit_part / 100:.2f}) and Card "
-                    f"(€{card_part / 100:.2f}) because no whole-share subset matches "
-                    f"€{credit_cents / 100:.2f}."
+    resolved: list[tuple[Person, int, int]] = []
+    for pid, weight, preloaded_person in entries:
+        person = preloaded_person or fetched_people.get(pid)
+        if person is None:
+            raise HTTPException(status_code=404, detail=f"Person #{pid} not found")
+        if weight == 0 and not require_iou_when_zero_weight:
+            continue
+        link = iou_by_person.get(pid)
+        if link is None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Person '{person.display_name}' does not have a linked IOU liability "
+                    f"account for {currency_code}. Link one in Accounts & Chains → People first."
                 ),
             )
-        )
+        resolved.append((person, weight, link.firefly_account_id))
+    return resolved
 
-        for idx, member in enumerate(active_members):
-            if idx in whole_credit_indices:
-                credit_splits.append(_split_for(member, member.amount_cents))
-            elif idx == split_idx:
-                credit_splits.append(_split_for(member, credit_part))
-                card_splits.append(_split_for(member, card_part))
-            else:
-                card_splits.append(_split_for(member, member.amount_cents))
 
-    return (
-        [
-            PlannedTransactionGroup(
-                role="credit",
-                source_account_id=credit_asset_account_id,  # type: ignore[arg-type]
-                source_account_name=credit_name,
-                total_cents=credit_cents,
-                splits=credit_splits,
-            ),
-            PlannedTransactionGroup(
-                role="card",
-                source_account_id=fallback_asset_account_id,  # type: ignore[arg-type]
-                source_account_name=fallback_name,
-                total_cents=total_cents - credit_cents,
-                splits=card_splits,
-            ),
-        ],
-        warnings,
-    )
+def _resolve_active_members(
+    session: Session,
+    sub: SharedSubscription,
+    member_overrides: Optional[Sequence[tuple[int, int]]],
+) -> list[tuple[Person, int, int]]:
+    """Resolve active weighted members using either one-off overrides or saved config."""
+    if member_overrides is not None:
+        seen_override_ids: set[int] = set()
+        entries: list[tuple[int, int, Optional[Person]]] = []
+        for person_id, weight in member_overrides:
+            if person_id in seen_override_ids:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Duplicate member override for person #{person_id}",
+                )
+            if weight < 0:
+                raise HTTPException(
+                    status_code=400, detail=f"Member #{person_id} weight cannot be negative"
+                )
+            seen_override_ids.add(person_id)
+            entries.append((person_id, weight, None))
+        return _resolve_member_ious(session, entries, sub.currency_code)
+
+    saved_entries = [
+        (member.person_id, member.weight, member.person)
+        for member in sub.members
+        if member.weight > 0
+    ]
+    return _resolve_member_ious(session, saved_entries, sub.currency_code)
+
+
+def _resolve_rounding_target(
+    sub: SharedSubscription,
+    resolved_members: Sequence[tuple[Person, int, int]],
+    *,
+    effective_self_weight: int,
+    rounding_target_person_id: Optional[int],
+    use_default_rounding_target: bool,
+) -> tuple[Optional[int], str]:
+    """Select active recipient person ID (or None for self) and rounding key."""
+    if not use_default_rounding_target:
+        target_person_id = rounding_target_person_id
+    else:
+        active_member_ids = {person.id for person, _, _ in resolved_members if person.id is not None}
+        target_person_id = sub.default_rounding_target_person_id
+        if target_person_id is not None and target_person_id not in active_member_ids:
+            target_person_id = None
+        if target_person_id is None and effective_self_weight == 0 and resolved_members:
+            target_person_id = resolved_members[0][0].id
+    rounding_key = f"person:{target_person_id}" if target_person_id is not None else "self"
+    return target_person_id, rounding_key
 
 
 async def _validate_firefly_account(
@@ -566,7 +310,7 @@ async def _save_subscription_config_with_preloaded(
         )
 
     seen_person_ids: set[int] = set()
-    ordered_person_ids: list[int] = []
+    member_entries: list[tuple[int, int, Optional[Person]]] = []
     for person_id, weight in members:
         if person_id in seen_person_ids:
             raise HTTPException(
@@ -578,7 +322,7 @@ async def _save_subscription_config_with_preloaded(
                 status_code=400, detail=f"Member #{person_id} weight must be at least 1"
             )
         seen_person_ids.add(person_id)
-        ordered_person_ids.append(person_id)
+        member_entries.append((person_id, weight, None))
 
     if (
         default_rounding_target_person_id is not None
@@ -589,27 +333,9 @@ async def _save_subscription_config_with_preloaded(
             detail="Default rounding target person must be a configured member of this subscription",
         )
 
-    if ordered_person_ids:
-        people_by_id = {
-            p.id: p
-            for p in session.exec(select(Person).where(Person.id.in_(ordered_person_ids))).all()
-            if p.id is not None
-        }
-        iou_by_person = get_people_accounts_for_currency(
-            session, ordered_person_ids, PersonAccountType.LIABILITY, normalized_currency
-        )
-        for person_id in ordered_person_ids:
-            person = people_by_id.get(person_id)
-            if person is None:
-                raise HTTPException(status_code=404, detail=f"Person #{person_id} not found")
-            if person_id not in iou_by_person:
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        f"Person '{person.display_name}' does not have a linked IOU liability "
-                        f"account for {normalized_currency}. Link one in Accounts & Chains → People first."
-                    ),
-                )
+    _resolve_member_ious(
+        session, member_entries, normalized_currency, require_iou_when_zero_weight=True
+    )
 
     validation_keys: list[tuple[str, int]] = [("expense", personal_expense_account_id)]
     validations = [
@@ -1211,98 +937,14 @@ async def build_subscription_execution_plan(
             detail=f"{sub.display_name} does not support credit payments",
         )
 
-    # Resolve active members and their IOU liability links in subscription currency
-    resolved_members: list[tuple[Person, int, int]] = []  # (person, weight, liability_id)
-    if member_overrides is not None:
-        seen_override_ids: set[int] = set()
-        override_pairs: list[tuple[int, int]] = []
-        for person_id, weight in member_overrides:
-            if person_id in seen_override_ids:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Duplicate member override for person #{person_id}",
-                )
-            if weight < 0:
-                raise HTTPException(
-                    status_code=400, detail=f"Member #{person_id} weight cannot be negative"
-                )
-            seen_override_ids.add(person_id)
-            override_pairs.append((person_id, weight))
-
-        override_ids = [pid for pid, _ in override_pairs]
-        people_by_id = (
-            {
-                p.id: p
-                for p in session.exec(select(Person).where(Person.id.in_(override_ids))).all()
-                if p.id is not None
-            }
-            if override_ids
-            else {}
-        )
-        active_override_ids = [pid for pid, weight in override_pairs if weight > 0]
-        iou_by_person = get_people_accounts_for_currency(
-            session, active_override_ids, PersonAccountType.LIABILITY, sub.currency_code
-        )
-        for person_id, weight in override_pairs:
-            person = people_by_id.get(person_id)
-            if person is None:
-                raise HTTPException(status_code=404, detail=f"Person #{person_id} not found")
-            if weight == 0:
-                continue
-            link = iou_by_person.get(person_id)
-            if link is None:
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        f"Person '{person.display_name}' does not have a linked IOU liability "
-                        f"account for {sub.currency_code}"
-                    ),
-                )
-            resolved_members.append((person, weight, link.firefly_account_id))
-    else:
-        active_saved = [member for member in sub.members if member.weight > 0]
-        saved_ids = [member.person_id for member in active_saved]
-        missing_person_ids = [m.person_id for m in active_saved if m.person is None]
-        fetched_people = (
-            {
-                p.id: p
-                for p in session.exec(select(Person).where(Person.id.in_(missing_person_ids))).all()
-                if p.id is not None
-            }
-            if missing_person_ids
-            else {}
-        )
-        iou_by_person = get_people_accounts_for_currency(
-            session, saved_ids, PersonAccountType.LIABILITY, sub.currency_code
-        )
-        for member in active_saved:
-            person = member.person or fetched_people.get(member.person_id)
-            if person is None:
-                raise HTTPException(
-                    status_code=404, detail=f"Person #{member.person_id} not found"
-                )
-            link = iou_by_person.get(member.person_id)
-            if link is None:
-                raise HTTPException(
-                    status_code=409,
-                    detail=(
-                        f"Person '{person.display_name}' does not have a linked IOU liability "
-                        f"account for {sub.currency_code}"
-                    ),
-                )
-            resolved_members.append((person, member.weight, link.firefly_account_id))
-
-    active_member_ids = {person.id for person, _, _ in resolved_members if person.id is not None}
-    if use_default_rounding_target:
-        target_person_id = sub.default_rounding_target_person_id
-        if target_person_id is not None and target_person_id not in active_member_ids:
-            target_person_id = None
-        if target_person_id is None and effective_self_weight == 0 and resolved_members:
-            target_person_id = resolved_members[0][0].id
-    else:
-        target_person_id = rounding_target_person_id
-
-    rounding_key = f"person:{target_person_id}" if target_person_id is not None else "self"
+    resolved_members = _resolve_active_members(session, sub, member_overrides)
+    target_person_id, rounding_key = _resolve_rounding_target(
+        sub,
+        resolved_members,
+        effective_self_weight=effective_self_weight,
+        rounding_target_person_id=rounding_target_person_id,
+        use_default_rounding_target=use_default_rounding_target,
+    )
     weight_entries: list[tuple[str, int]] = []
     if effective_self_weight > 0:
         weight_entries.append(("self", effective_self_weight))

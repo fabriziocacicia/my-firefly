@@ -1,15 +1,13 @@
 from datetime import date, datetime, time as dt_time
-from typing import List, Literal, Optional
+from typing import Any, List, Literal, Optional
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
 from app.core.database import get_session
 from app.services.shared_subscriptions import (
     EnrichedSubscriptionData,
-    ExecutionResult,
-    SubscriptionPlanResult,
     build_subscription_execution_plan,
     enrich_subscription,
     enrich_subscriptions,
@@ -107,6 +105,8 @@ class SharedSubscriptionRead(BaseModel):
 
 
 class ParticipantShareRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     recipient_key: str
     person_id: Optional[int] = None
     display_name: str
@@ -119,6 +119,8 @@ class ParticipantShareRead(BaseModel):
 
 
 class PlannedSplitRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     recipient_key: str
     display_name: str
     is_self: bool
@@ -131,6 +133,8 @@ class PlannedSplitRead(BaseModel):
 
 
 class PlannedTransactionGroupRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     role: Literal["credit", "card"]
     source_account_id: int
     source_account_name: str
@@ -139,11 +143,15 @@ class PlannedTransactionGroupRead(BaseModel):
 
 
 class PlannerWarningRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     code: str
     message: str
 
 
 class DuplicateMatchRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     transaction_group_id: int
     date: str
     amount: str
@@ -152,6 +160,8 @@ class DuplicateMatchRead(BaseModel):
 
 
 class SubscriptionPreviewResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     description: str
     charge_timestamp: str
     total_amount_cents: int
@@ -168,6 +178,8 @@ class SubscriptionPreviewResponse(BaseModel):
 
 
 class CreatedTransactionSummaryRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     role: Literal["credit", "card"]
     firefly_transaction_id: Optional[int] = None
     source_account_id: int
@@ -177,6 +189,8 @@ class CreatedTransactionSummaryRead(BaseModel):
 
 
 class SubscriptionExecuteResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     slug: str
     description: str
     charge_timestamp: str
@@ -234,90 +248,27 @@ def _to_subscription_read(data: EnrichedSubscriptionData) -> SharedSubscriptionR
     )
 
 
-def _to_preview_response(plan: SubscriptionPlanResult) -> SubscriptionPreviewResponse:
-    return SubscriptionPreviewResponse(
-        description=plan.description,
-        charge_timestamp=plan.charge_timestamp,
-        total_amount_cents=plan.total_amount_cents,
-        credit_amount_cents=plan.credit_amount_cents,
-        card_amount_cents=plan.card_amount_cents,
-        unit_ceil_cents=plan.unit_ceil_cents,
-        remainder_cents=plan.remainder_cents,
-        active_rounding_target_person_id=plan.active_rounding_target_person_id,
-        shares=[
-            ParticipantShareRead(
-                recipient_key=s.recipient_key,
-                person_id=s.person_id,
-                display_name=s.display_name,
-                weight=s.weight,
-                amount_cents=s.amount_cents,
-                is_rounding_recipient=s.is_rounding_recipient,
-                destination_account_id=s.destination_account_id,
-                destination_account_name=s.destination_account_name,
-                is_self=s.is_self,
-            )
-            for s in plan.shares
-        ],
-        planned_transactions=[
-            PlannedTransactionGroupRead(
-                role=g.role,
-                source_account_id=g.source_account_id,
-                source_account_name=g.source_account_name,
-                total_cents=g.total_cents,
-                splits=[
-                    PlannedSplitRead(
-                        recipient_key=sp.recipient_key,
-                        display_name=sp.display_name,
-                        is_self=sp.is_self,
-                        amount_cents=sp.amount_cents,
-                        destination_account_id=sp.destination_account_id,
-                        destination_account_name=sp.destination_account_name,
-                        category_name=sp.category_name,
-                        bill_id=sp.bill_id,
-                        tags=sp.tags,
-                    )
-                    for sp in g.splits
-                ],
-            )
-            for g in plan.planned_transactions
-        ],
-        warnings=[PlannerWarningRead(code=w.code, message=w.message) for w in plan.warnings],
-        duplicate_matches=[
-            DuplicateMatchRead(
-                transaction_group_id=d.transaction_group_id,
-                date=d.date,
-                amount=d.amount,
-                description=d.description,
-                source_name=d.source_name,
-            )
-            for d in plan.duplicate_matches
-        ],
-        requires_duplicate_confirmation=plan.requires_duplicate_confirmation,
+def _plan_kwargs_from_request(payload: SubscriptionPreviewRequest) -> dict[str, Any]:
+    member_overrides = (
+        [(m.person_id, m.weight) for m in payload.member_overrides]
+        if payload.member_overrides is not None
+        else None
     )
-
-
-def _to_execute_response(result: ExecutionResult) -> SubscriptionExecuteResponse:
-    return SubscriptionExecuteResponse(
-        slug=result.slug,
-        description=result.description,
-        charge_timestamp=result.charge_timestamp,
-        total_amount_cents=result.total_amount_cents,
-        credit_amount_cents=result.credit_amount_cents,
-        card_amount_cents=result.card_amount_cents,
-        transactions_created=result.transactions_created,
-        created_transactions=[
-            CreatedTransactionSummaryRead(
-                role=tx.role,
-                firefly_transaction_id=tx.firefly_transaction_id,
-                source_account_id=tx.source_account_id,
-                source_account_name=tx.source_account_name,
-                total_cents=tx.total_cents,
-                split_count=tx.split_count,
-            )
-            for tx in result.created_transactions
-        ],
-        warnings=[PlannerWarningRead(code=w.code, message=w.message) for w in result.warnings],
-    )
+    return {
+        "charge_date": payload.charge_date,
+        "charge_time": payload.charge_time,
+        "billing_month": payload.billing_month,
+        "billing_year": payload.billing_year,
+        "fallback_asset_account_id": payload.fallback_asset_account_id,
+        "credit_amount_cents": payload.credit_amount_cents,
+        "rounding_target_person_id": payload.rounding_target_person_id,
+        "use_default_rounding_target": (
+            "rounding_target_person_id" not in payload.model_fields_set
+        ),
+        "override_total_amount_cents": payload.override_total_amount_cents,
+        "override_self_weight": payload.override_self_weight,
+        "member_overrides": member_overrides,
+    }
 
 
 @router.get("", response_model=List[SharedSubscriptionRead])
@@ -364,30 +315,15 @@ async def preview_shared_subscription(
     payload: SubscriptionPreviewRequest,
     session: Session = Depends(get_session),
 ):
-    member_overrides = (
-        [(m.person_id, m.weight) for m in payload.member_overrides]
-        if payload.member_overrides is not None
-        else None
-    )
     plan = await build_subscription_execution_plan(
         session,
         slug,
-        charge_date=payload.charge_date,
-        charge_time=payload.charge_time,
-        billing_month=payload.billing_month,
-        billing_year=payload.billing_year,
-        fallback_asset_account_id=payload.fallback_asset_account_id,
-        credit_amount_cents=payload.credit_amount_cents,
-        rounding_target_person_id=payload.rounding_target_person_id,
-        use_default_rounding_target=("rounding_target_person_id" not in payload.model_fields_set),
-        override_total_amount_cents=payload.override_total_amount_cents,
-        override_self_weight=payload.override_self_weight,
-        member_overrides=member_overrides,
+        **_plan_kwargs_from_request(payload),
         check_duplicates=True,
         strict_duplicates=False,
         strict_sources=False,
     )
-    return _to_preview_response(plan)
+    return SubscriptionPreviewResponse.model_validate(plan)
 
 
 @router.post("/{slug}/execute", status_code=201, response_model=SubscriptionExecuteResponse)
@@ -396,25 +332,10 @@ async def execute_shared_subscription(
     payload: SubscriptionExecuteRequest,
     session: Session = Depends(get_session),
 ):
-    member_overrides = (
-        [(m.person_id, m.weight) for m in payload.member_overrides]
-        if payload.member_overrides is not None
-        else None
-    )
     result = await execute_subscription_plan(
         session,
         slug,
-        charge_date=payload.charge_date,
-        charge_time=payload.charge_time,
-        billing_month=payload.billing_month,
-        billing_year=payload.billing_year,
-        fallback_asset_account_id=payload.fallback_asset_account_id,
-        credit_amount_cents=payload.credit_amount_cents,
-        rounding_target_person_id=payload.rounding_target_person_id,
-        use_default_rounding_target=("rounding_target_person_id" not in payload.model_fields_set),
-        override_total_amount_cents=payload.override_total_amount_cents,
-        override_self_weight=payload.override_self_weight,
-        member_overrides=member_overrides,
+        **_plan_kwargs_from_request(payload),
         allow_duplicate=payload.allow_duplicate,
     )
-    return _to_execute_response(result)
+    return SubscriptionExecuteResponse.model_validate(result)
