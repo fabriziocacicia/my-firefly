@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { AlertCircle, Plus, Save, Tag as TagIcon, Users, X } from 'lucide-react';
 import { api } from '../../api/client';
 import {
@@ -113,6 +113,7 @@ const TagListEditor: React.FC<TagListEditorProps> = ({
 export interface SharedSubscriptionConfigModalProps {
   subscription: SharedSubscription;
   people: Person[];
+  peopleLoadError?: string | null;
   bills: FireflyBillBrief[];
   assetAccounts: FireflyAssetAccount[];
   categories: string[];
@@ -123,6 +124,7 @@ export interface SharedSubscriptionConfigModalProps {
 export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigModalProps> = ({
   subscription,
   people,
+  peopleLoadError = null,
   bills,
   assetAccounts,
   categories,
@@ -130,6 +132,8 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
   onSaved,
 }) => {
   const titleId = useId();
+  const formId = useId();
+  const totalInputRef = useRef<HTMLInputElement>(null);
   const [totalAmountInput, setTotalAmountInput] = useState(
     subscription.total_amount_cents > 0 ? formatCentsInput(subscription.total_amount_cents) : ''
   );
@@ -164,6 +168,15 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const previousFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    totalInputRef.current?.focus();
+    return () => {
+      previousFocus?.focus?.();
+    };
+  }, []);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -231,6 +244,13 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
     e.preventDefault();
     setError(null);
 
+    if (peopleLoadError) {
+      setError(
+        `Cannot save configuration while People list failed to load (${peopleLoadError}). Refresh and try again.`
+      );
+      return;
+    }
+
     const totalCents = parseEuroInputToCents(totalAmountInput);
     if (totalCents === null || totalCents < 1) {
       setError('Enter a valid monthly total greater than €0.00.');
@@ -296,7 +316,7 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
@@ -325,14 +345,22 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
-          {error && (
+        <form
+          id={formId}
+          noValidate
+          onSubmit={handleSubmit}
+          className="flex-1 overflow-y-auto px-6 py-5 space-y-5"
+        >
+          {(peopleLoadError || error) && (
             <div
               role="alert"
               className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-start space-x-2"
             >
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
+              <span>
+                {error ??
+                  `People list failed to load (${peopleLoadError}). Saving is disabled to protect existing co-subscriber links.`}
+              </span>
             </div>
           )}
 
@@ -345,6 +373,7 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
                 Total Monthly Amount ({subscription.currency_code})
               </label>
               <input
+                ref={totalInputRef}
                 id="sub-config-total-amount"
                 type="text"
                 inputMode="decimal"
@@ -556,22 +585,22 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
                           aria-label={`Include ${person.display_name}`}
                           className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
                         />
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-slate-800 truncate">
+                        <span className="min-w-0 block">
+                          <span className="block text-xs font-semibold text-slate-800 truncate">
                             {person.display_name}
-                          </div>
+                          </span>
                           {hasValidLiability ? (
-                            <div className="text-[11px] text-emerald-700 truncate">
+                            <span className="block text-[11px] text-emerald-700 truncate">
                               IOU: {liability.account_name || `#${liability.firefly_account_id}`}
-                            </div>
+                            </span>
                           ) : (
-                            <div className="text-[11px] text-amber-700">
+                            <span className="block text-[11px] text-amber-700">
                               {liability
                                 ? `Inactive ${subscription.currency_code} IOU — update in Accounts & Chains → People`
                                 : `No ${subscription.currency_code} IOU linked — configure in Accounts & Chains → People`}
-                            </div>
+                            </span>
                           )}
-                        </div>
+                        </span>
                       </label>
 
                       {isSelected && (
@@ -646,10 +675,10 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
             Cancel
           </button>
           <button
-            type="button"
-            onClick={handleSubmit}
-            disabled={saving}
-            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center space-x-1.5 shadow-xs transition"
+            type="submit"
+            form={formId}
+            disabled={saving || Boolean(peopleLoadError)}
+            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center space-x-1.5 shadow-sm transition"
           >
             <Save className="w-3.5 h-3.5" />
             <span>{saving ? 'Saving...' : 'Save Configuration'}</span>

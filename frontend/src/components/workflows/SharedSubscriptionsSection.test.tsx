@@ -899,4 +899,104 @@ describe('SharedSubscriptionsSection', () => {
       expect(screen.getByText('Live balance: €0.00')).toBeTruthy();
     });
   });
+
+  it('preserves unmodified members when overriding one member on a multi-member subscription', async () => {
+    const icloud = makeConfiguredICloud(0);
+    const recorded = installFetchMock((req) => {
+      if (req.url === '/api/v1/shared-subscriptions') return jsonResponse([icloud]);
+      if (req.url === '/api/v1/people') return jsonResponse(samplePeople);
+      if (req.url === '/api/v1/firefly/bills') return jsonResponse(sampleBills);
+      if (req.url === '/api/v1/categories') return jsonResponse([]);
+      if (req.url === '/api/v1/shared-subscriptions/icloud/preview') {
+        return jsonResponse(
+          buildPreviewFromRequest('icloud', req.body as SubscriptionPreviewRequest)
+        );
+      }
+      return jsonResponse({ detail: 'not found' }, 404);
+    });
+
+    render(<SharedSubscriptionsSection assetAccounts={sampleAssetAccounts} />);
+
+    await screen.findByRole('button', { name: /This month only/i });
+    fireEvent.click(screen.getByRole('button', { name: /This month only/i }));
+
+    // Skip Martina (0) while leaving Riccardo blank -> both must be sent with Riccardo weight=2
+    fireEvent.change(screen.getByLabelText('Monthly shares for Martina Puccio'), {
+      target: { value: '0' },
+    });
+
+    await waitFor(() => {
+      const lastPreview = [...recorded]
+        .reverse()
+        .find((r) => r.url === '/api/v1/shared-subscriptions/icloud/preview');
+      const body = lastPreview?.body as SubscriptionPreviewRequest | undefined;
+      expect(body?.member_overrides).toEqual([
+        { person_id: 1, weight: 0 },
+        { person_id: 2, weight: 2 },
+      ]);
+    });
+  });
+
+  it('blocks saving config modal when People failed to load and pauses /preview while assetAccounts load', async () => {
+    const subs = [makeConfiguredSpotify()];
+    const recorded = installFetchMock((req) => {
+      if (req.url === '/api/v1/shared-subscriptions') return jsonResponse(subs);
+      if (req.url === '/api/v1/people') {
+        return jsonResponse({ detail: 'Database locked' }, 500);
+      }
+      if (req.url === '/api/v1/firefly/bills') return jsonResponse(sampleBills);
+      if (req.url === '/api/v1/categories') return jsonResponse([]);
+      if (req.url === '/api/v1/shared-subscriptions/spotify/preview') {
+        return jsonResponse(
+          buildPreviewFromRequest('spotify', req.body as SubscriptionPreviewRequest)
+        );
+      }
+      return jsonResponse({ detail: 'not found' }, 404);
+    });
+
+    const { rerender } = render(
+      <SharedSubscriptionsSection
+        assetAccounts={[]}
+        assetAccountsLoading={true}
+      />
+    );
+
+    const configureBtn = await screen.findByRole('button', {
+      name: 'Configure Spotify',
+    });
+
+    // Wait >150ms and confirm NO /preview ran while assetAccountsLoading is true
+    await new Promise((r) => setTimeout(r, 180));
+    expect(
+      recorded.some((r) => r.url === '/api/v1/shared-subscriptions/spotify/preview')
+    ).toBe(false);
+
+    // Open modal while peopleLoadError is active -> Save is disabled + alert shown
+    fireEvent.click(configureBtn);
+    const dialog = await screen.findByRole('dialog');
+    const modal = within(dialog);
+    expect(modal.getByRole('alert').textContent).toContain('People list failed to load');
+    const saveBtn = modal.getByRole('button', {
+      name: 'Save Configuration',
+    }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+    fireEvent.click(modal.getByRole('button', { name: 'Cancel' }));
+
+    // Once assetAccounts finish loading, /preview fires normally with Revolut
+    rerender(
+      <SharedSubscriptionsSection
+        assetAccounts={sampleAssetAccounts}
+        assetAccountsLoading={false}
+      />
+    );
+    await waitFor(() => {
+      const previewCall = recorded.find(
+        (r) => r.url === '/api/v1/shared-subscriptions/spotify/preview'
+      );
+      expect(previewCall).toBeTruthy();
+      expect(
+        (previewCall?.body as SubscriptionPreviewRequest).fallback_asset_account_id
+      ).toBe(202);
+    });
+  });
 });

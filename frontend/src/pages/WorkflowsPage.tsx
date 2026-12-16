@@ -5,8 +5,12 @@ import { Ticket, Send, CheckCircle2, Calculator } from 'lucide-react';
 import { StoreCombobox } from '../components/common/StoreCombobox';
 import { SharedSubscriptionsSection } from '../components/workflows/SharedSubscriptionsSection';
 
+import { getErrorMessage } from '../components/workflows/subscriptionUtils';
+
 export const WorkflowsPage: React.FC = () => {
   const [assetAccounts, setAssetAccounts] = useState<FireflyAssetAccount[]>([]);
+  const [assetAccountsLoading, setAssetAccountsLoading] = useState<boolean>(true);
+  const [assetAccountsError, setAssetAccountsError] = useState<string | null>(null);
 
   // Buoni Pasto State
   const [destAccountId, setDestAccountId] = useState<number | ''>('');
@@ -20,17 +24,29 @@ export const WorkflowsPage: React.FC = () => {
   const [voucherSuccess, setVoucherSuccess] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
+    setAssetAccountsLoading(true);
+    setAssetAccountsError(null);
     api.firefly.getAssetAccounts()
       .then(ass => {
+        if (!active) return;
         setAssetAccounts(ass);
         if (ass.length > 0) {
           setTicketAccountId(ass[0].id);
           setCardAccountId(ass[ass.length > 1 ? 1 : 0].id);
         }
       })
-      .catch(err => {
+      .catch((err: unknown) => {
+        if (!active) return;
         console.error(err);
+        setAssetAccountsError(getErrorMessage(err, 'Failed to load payment asset accounts.'));
+      })
+      .finally(() => {
+        if (active) setAssetAccountsLoading(false);
       });
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Compute live breakdown for Buoni Pasto
@@ -78,7 +94,11 @@ export const WorkflowsPage: React.FC = () => {
 
       <div className="mt-8 space-y-10">
         {/* WORKFLOW 1: SHARED SUBSCRIPTIONS */}
-        <SharedSubscriptionsSection assetAccounts={assetAccounts} />
+        <SharedSubscriptionsSection
+          assetAccounts={assetAccounts}
+          assetAccountsLoading={assetAccountsLoading}
+          assetAccountsError={assetAccountsError}
+        />
 
         {/* WORKFLOW 2: BUONI PASTO SPLITTER */}
         <div className="max-w-2xl bg-white rounded-2xl border border-slate-200 p-6 shadow-sm flex flex-col justify-between">

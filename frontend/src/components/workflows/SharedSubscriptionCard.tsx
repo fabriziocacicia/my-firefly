@@ -37,6 +37,8 @@ import {
 export interface SharedSubscriptionCardProps {
   subscription: SharedSubscription;
   assetAccounts: FireflyAssetAccount[];
+  assetAccountsLoading?: boolean;
+  assetAccountsError?: string | null;
   onConfigure: () => void;
   onExecuted: () => Promise<void> | void;
 }
@@ -48,6 +50,8 @@ function isAbortError(err: unknown): boolean {
 export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
   subscription,
   assetAccounts,
+  assetAccountsLoading = false,
+  assetAccountsError = null,
   onConfigure,
   onExecuted,
 }) => {
@@ -61,7 +65,9 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
     []
   );
   const [billingMonth, setBillingMonth] = useState<number>(initialPeriod.month);
-  const [billingYear, setBillingYear] = useState<number>(initialPeriod.year);
+  const [billingYearInput, setBillingYearInput] = useState<string>(
+    String(initialPeriod.year)
+  );
   const [isBillingPeriodManual, setIsBillingPeriodManual] = useState(false);
 
   const computeSuggestedCreditInput = (sub: SharedSubscription): string => {
@@ -165,39 +171,64 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
     subscription.last_fallback_asset_account_id,
   ]);
 
+  const parsedBillingYear = /^\d{4}$/.test(billingYearInput.trim())
+    ? Number(billingYearInput.trim())
+    : NaN;
+
   // Auto-reset billing period suggestion if subscription offset/date changes and user hasn't edited
   const handleChargeDateChange = (nextDate: string) => {
     setChargeDate(nextDate);
+    setExecuteSuccess(null);
     if (!isBillingPeriodManual) {
       const suggested = suggestBillingMonth(nextDate, subscription.default_month_offset);
       setBillingMonth(suggested.month);
-      setBillingYear(suggested.year);
+      setBillingYearInput(String(suggested.year));
     }
   };
 
   const handleShiftPeriod = (delta: number) => {
-    const shifted = shiftBillingMonth(billingMonth, billingYear, delta);
+    const baseYear =
+      Number.isInteger(parsedBillingYear) && parsedBillingYear >= 2000 && parsedBillingYear <= 2100
+        ? parsedBillingYear
+        : new Date().getFullYear();
+    const shifted = shiftBillingMonth(billingMonth, baseYear, delta);
     setBillingMonth(shifted.month);
-    setBillingYear(shifted.year);
+    setBillingYearInput(String(shifted.year));
     setIsBillingPeriodManual(true);
+    setExecuteSuccess(null);
   };
 
   const handleResetPeriod = () => {
     const suggested = suggestBillingMonth(chargeDate, subscription.default_month_offset);
     setBillingMonth(suggested.month);
-    setBillingYear(suggested.year);
+    setBillingYearInput(String(suggested.year));
     setIsBillingPeriodManual(false);
+    setExecuteSuccess(null);
   };
 
   // Reset duplicate ack whenever core transaction identity changes
   useEffect(() => {
     setAllowDuplicate(false);
-  }, [subscription.slug, billingMonth, billingYear, chargeDate]);
+  }, [subscription.slug, billingMonth, billingYearInput, chargeDate]);
 
-  // Reset one-off rounding / stale member overrides when saved config updates
+  // Reset one-off rounding / prune stale member overrides when saved config updates
   useEffect(() => {
     setRoundingOverride(undefined);
-  }, [subscription.updated_at, subscription.default_rounding_target_person_id]);
+    const activeIds = new Set(subscription.members.map((m) => m.person_id));
+    setMemberWeightOverrides((prev) => {
+      const next: Record<number, string> = {};
+      let changed = false;
+      for (const [key, val] of Object.entries(prev)) {
+        const id = Number(key);
+        if (activeIds.has(id)) {
+          next[id] = val;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [subscription.updated_at, subscription.default_rounding_target_person_id, subscription.members]);
 
   const hasMixedCreditEnabled =
     subscription.supports_mixed_credit && subscription.credit_asset_account_id !== null;
@@ -210,11 +241,15 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
   const parsedCreditCents = hasMixedCreditEnabled
     ? parseEuroInputToCents(creditAmountInput)
     : 0;
+  const effectiveCreditCents = hasMixedCreditEnabled ? parsedCreditCents ?? 0 : 0;
+  const cardNeeded = effectiveCreditCents < effectiveTotalCents;
 
   const hasActiveOverrides =
     overrideTotalInput.trim() !== '' ||
     overrideSelfWeightInput.trim() !== '' ||
-    Object.values(memberWeightOverrides).some((val) => val.trim() !== '');
+    subscription.members.some(
+      (member) => (memberWeightOverrides[member.person_id] ?? '').trim() !== ''
+    );
 
   const resetOverrides = () => {
     setOverrideTotalInput('');
@@ -226,6 +261,7 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
   const buildPreviewRequestPayload = (): {
     payload: SubscriptionPreviewRequest | null;
     validationError: string | null;
+    deferringAccountsLoad?: boolean;
   } => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(chargeDate)) {
       return { payload: null, validationError: 'Choose a valid charge date.' };
@@ -233,7 +269,7 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
     if (!/^\d{2}:\d{2}$/.test(chargeTime)) {
       return { payload: null, validationError: 'Choose a valid charge time.' };
     }
-    if (!Number.isInteger(billingYear) || billingYear < 2000 || billingYear > 2100) {
+    if (!Number.isInteger(parsedBillingYear) || parsedBillingYear < 2000 || parsedBillingYear > 2100) {
       return { payload: null, validationError: 'Billing year must be between 2000 and 2100.' };
     }
     if (overrideTotalInput.trim() !== '') {
@@ -260,7 +296,10 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
       overrideSelfWeight = parsed;
     }
 
-    const memberOverridesList: MonthlyMemberOverride[] = [];
+    const hasAnyMemberOverride = subscription.members.some(
+      (member) => (memberWeightOverrides[member.person_id] ?? '').trim() !== ''
+    );
+    const fullMemberOverrides: MonthlyMemberOverride[] = [];
     for (const member of subscription.members) {
       const raw = memberWeightOverrides[member.person_id];
       if (raw !== undefined && raw.trim() !== '') {
@@ -271,7 +310,9 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
             validationError: `One-off shares for ${member.display_name} must be an integer >= 0.`,
           };
         }
-        memberOverridesList.push({ person_id: member.person_id, weight: parsed });
+        fullMemberOverrides.push({ person_id: member.person_id, weight: parsed });
+      } else if (hasAnyMemberOverride) {
+        fullMemberOverrides.push({ person_id: member.person_id, weight: member.weight });
       }
     }
 
@@ -289,14 +330,22 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
       }
     }
 
-    const creditCents = hasMixedCreditEnabled ? parsedCreditCents ?? 0 : 0;
-    const cardNeeded = creditCents < effectiveTotalCents;
+    if (cardNeeded && fallbackAssetAccountId === null) {
+      if (assetAccountsLoading) {
+        return { payload: null, validationError: null, deferringAccountsLoad: true };
+      }
+      return {
+        payload: null,
+        validationError:
+          assetAccountsError || 'Select a payment card / fallback asset account.',
+      };
+    }
 
     // Ensure rounding target still refers to an active participant (weight > 0)
     const effectiveSelfWeight = overrideSelfWeight ?? subscription.self_weight;
     const activeMemberIds = new Set<number>();
     for (const member of subscription.members) {
-      const override = memberOverridesList.find((o) => o.person_id === member.person_id);
+      const override = fullMemberOverrides.find((o) => o.person_id === member.person_id);
       const effectiveWeight = override ? override.weight : member.weight;
       if (effectiveWeight > 0) {
         activeMemberIds.add(member.person_id);
@@ -324,9 +373,9 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
       charge_date: chargeDate,
       charge_time: chargeTime,
       billing_month: billingMonth,
-      billing_year: billingYear,
+      billing_year: parsedBillingYear,
       fallback_asset_account_id: cardNeeded ? fallbackAssetAccountId : null,
-      credit_amount_cents: creditCents,
+      credit_amount_cents: effectiveCreditCents,
       ...(safeRoundingTarget !== undefined
         ? { rounding_target_person_id: safeRoundingTarget }
         : {}),
@@ -334,13 +383,17 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
         ? { override_total_amount_cents: parsedOverrideTotalCents }
         : {}),
       ...(overrideSelfWeight !== null ? { override_self_weight: overrideSelfWeight } : {}),
-      ...(memberOverridesList.length > 0 ? { member_overrides: memberOverridesList } : {}),
+      ...(hasAnyMemberOverride ? { member_overrides: fullMemberOverrides } : {}),
     };
 
     return { payload, validationError: null };
   };
 
-  const { payload: requestPayload, validationError } = buildPreviewRequestPayload();
+  const {
+    payload: requestPayload,
+    validationError,
+    deferringAccountsLoad,
+  } = buildPreviewRequestPayload();
   const payloadKey = requestPayload ? JSON.stringify(requestPayload) : '';
 
   useEffect(() => {
@@ -348,6 +401,15 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
       setPreview(null);
       setPreviewError(null);
       setPreviewLoading(false);
+      return;
+    }
+
+    if (deferringAccountsLoad) {
+      if (previewAbortRef.current) {
+        previewAbortRef.current.abort();
+      }
+      setPreviewError(null);
+      setPreviewLoading(true);
       return;
     }
 
@@ -392,9 +454,14 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [subscription.is_configured, subscription.slug, subscription.updated_at, payloadKey, validationError]);
-
-  const cardNeeded = (hasMixedCreditEnabled ? parsedCreditCents ?? 0 : 0) < effectiveTotalCents;
+  }, [
+    subscription.is_configured,
+    subscription.slug,
+    subscription.updated_at,
+    payloadKey,
+    validationError,
+    deferringAccountsLoad,
+  ]);
 
   const canSubmit =
     subscription.is_configured &&
@@ -493,7 +560,7 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
         <button
           type="button"
           onClick={onConfigure}
-          className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-xs transition inline-flex items-center justify-center space-x-1.5"
+          className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-sm transition inline-flex items-center justify-center space-x-1.5"
         >
           <Settings className="w-4 h-4" />
           <span>Configure {subscription.display_name}</span>
@@ -637,6 +704,7 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
                 onChange={(e) => {
                   setBillingMonth(Number(e.target.value));
                   setIsBillingPeriodManual(true);
+                  setExecuteSuccess(null);
                 }}
                 className="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold bg-white"
               >
@@ -652,13 +720,11 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
                 aria-label={`${subscription.display_name} billing year`}
                 min={2000}
                 max={2100}
-                value={billingYear}
+                value={billingYearInput}
                 onChange={(e) => {
-                  const parsed = parseInt(e.target.value, 10);
-                  if (!Number.isNaN(parsed)) {
-                    setBillingYear(parsed);
-                    setIsBillingPeriodManual(true);
-                  }
+                  setBillingYearInput(e.target.value);
+                  setIsBillingPeriodManual(true);
+                  setExecuteSuccess(null);
                 }}
                 className="w-24 px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold text-center"
               />
@@ -910,7 +976,7 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
           <button
             type="submit"
             disabled={!canSubmit}
-            className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center justify-center space-x-1.5"
+            className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center justify-center space-x-1.5"
           >
             <Send className="w-4 h-4" />
             <span>

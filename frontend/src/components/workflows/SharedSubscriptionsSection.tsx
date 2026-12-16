@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Loader2, RefreshCw, Users } from 'lucide-react';
 import { api } from '../../api/client';
 import {
@@ -13,13 +13,18 @@ import { getErrorMessage } from './subscriptionUtils';
 
 export interface SharedSubscriptionsSectionProps {
   assetAccounts: FireflyAssetAccount[];
+  assetAccountsLoading?: boolean;
+  assetAccountsError?: string | null;
 }
 
 export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProps> = ({
   assetAccounts,
+  assetAccountsLoading = false,
+  assetAccountsError = null,
 }) => {
   const [subscriptions, setSubscriptions] = useState<SharedSubscription[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
+  const [peopleLoadError, setPeopleLoadError] = useState<string | null>(null);
   const [bills, setBills] = useState<FireflyBillBrief[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -27,8 +32,11 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
   const [loadError, setLoadError] = useState<string | null>(null);
   const [warningMessage, setWarningMessage] = useState<string | null>(null);
   const [editingSub, setEditingSub] = useState<SharedSubscription | null>(null);
+  const requestSeqRef = useRef(0);
+  const hasLoadedOnceRef = useRef(false);
 
   const loadData = useCallback(async (isRefresh = false) => {
+    const seq = ++requestSeqRef.current;
     if (isRefresh) {
       setRefreshing(true);
     } else {
@@ -45,17 +53,36 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
         api.categories.list(),
       ]);
 
-      if (subsRes.status === 'rejected') {
-        setLoadError(getErrorMessage(subsRes.reason, 'Failed to load shared subscriptions.'));
+      if (seq !== requestSeqRef.current) {
         return;
       }
 
+      if (subsRes.status === 'rejected') {
+        const message = getErrorMessage(
+          subsRes.reason,
+          'Failed to load shared subscriptions.'
+        );
+        if (isRefresh && hasLoadedOnceRef.current) {
+          setWarningMessage(`Refresh failed: ${message}`);
+        } else {
+          setLoadError(message);
+        }
+        return;
+      }
+
+      hasLoadedOnceRef.current = true;
       setSubscriptions(subsRes.value);
 
       const warnings: string[] = [];
       if (peopleRes.status === 'fulfilled') {
         setPeople(peopleRes.value);
+        setPeopleLoadError(null);
       } else {
+        const msg = getErrorMessage(
+          peopleRes.reason,
+          'People list could not be loaded.'
+        );
+        setPeopleLoadError(msg);
         warnings.push('People list could not be loaded.');
       }
       if (billsRes.status === 'fulfilled') {
@@ -70,8 +97,10 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
         setWarningMessage(warnings.join(' '));
       }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -155,6 +184,8 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
               key={sub.slug}
               subscription={sub}
               assetAccounts={assetAccounts}
+              assetAccountsLoading={assetAccountsLoading}
+              assetAccountsError={assetAccountsError}
               onConfigure={() => setEditingSub(sub)}
               onExecuted={() => loadData(true)}
             />
@@ -166,6 +197,7 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
         <SharedSubscriptionConfigModal
           subscription={editingSub}
           people={people}
+          peopleLoadError={peopleLoadError}
           bills={bills}
           assetAccounts={assetAccounts}
           categories={categories}

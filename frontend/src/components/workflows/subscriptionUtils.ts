@@ -15,11 +15,6 @@ export const ITALIAN_MONTHS = [
   'Dicembre',
 ] as const;
 
-export function getItalianMonthName(month: number): string {
-  const index = Math.min(11, Math.max(0, Math.trunc(month) - 1));
-  return ITALIAN_MONTHS[index];
-}
-
 export function shiftBillingMonth(
   month: number,
   year: number,

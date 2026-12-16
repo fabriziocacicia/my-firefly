@@ -53,10 +53,13 @@ BUILTIN_SUBSCRIPTION_SLOTS: tuple[dict[str, Any], ...] = (
 _SLOT_SORT_ORDER = {"spotify": 0, "icloud": 1}
 
 
-def suggest_billing_month(charge_date: date, month_offset: int = 0) -> tuple[int, int]:
-    """Return suggested (billing_month, billing_year) shifted by month_offset from charge_date."""
-    zero_based = (charge_date.year * 12 + (charge_date.month - 1)) + month_offset
-    return (zero_based % 12) + 1, zero_based // 12
+def _attrs(obj: Any) -> dict[str, Any]:
+    """Safely extract Firefly object attributes dict, handling null/non-dict values."""
+    if isinstance(obj, dict):
+        attrs = obj.get("attributes")
+        if isinstance(attrs, dict):
+            return attrs
+    return {}
 
 
 def format_subscription_title(
@@ -468,7 +471,12 @@ def plan_mixed_payment(
     )
 
 
-async def _validate_firefly_account(account_id: int, expected_type: str) -> dict[str, Any]:
+async def _validate_firefly_account(
+    account_id: int,
+    expected_type: str,
+    *,
+    expected_currency: Optional[str] = None,
+) -> dict[str, Any]:
     try:
         account = await firefly_client.get_account_by_id(
             account_id, expected_type=expected_type
@@ -483,6 +491,18 @@ async def _validate_firefly_account(account_id: int, expected_type: str) -> dict
             status_code=404,
             detail=f"Firefly {expected_type} account #{account_id} not found",
         )
+    if expected_currency:
+        raw_currency = _attrs(account).get("currency_code")
+        if raw_currency and str(raw_currency).strip():
+            acct_currency = str(raw_currency).strip().upper()
+            if acct_currency != expected_currency.upper():
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Firefly {expected_type} account #{account_id} uses {acct_currency}, "
+                        f"expected {expected_currency.upper()}"
+                    ),
+                )
     return account
 
 
@@ -578,9 +598,17 @@ async def save_subscription_config(
                 ),
             )
 
-    validations = [_validate_firefly_account(personal_expense_account_id, "expense")]
+    validations = [
+        _validate_firefly_account(
+            personal_expense_account_id, "expense", expected_currency=normalized_currency
+        )
+    ]
     if credit_asset_account_id is not None:
-        validations.append(_validate_firefly_account(credit_asset_account_id, "asset"))
+        validations.append(
+            _validate_firefly_account(
+                credit_asset_account_id, "asset", expected_currency=normalized_currency
+            )
+        )
     if bill_id is not None:
         validations.append(_validate_firefly_bill(bill_id))
     await asyncio.gather(*validations)
@@ -802,7 +830,7 @@ async def enrich_subscriptions(
 
         live_credit_balance_cents: Optional[int] = None
         if sub.supports_mixed_credit and credit_obj is not None:
-            raw_bal = credit_obj.get("attributes", {}).get("current_balance")
+            raw_bal = _attrs(credit_obj).get("current_balance")
             if raw_bal is not None:
                 try:
                     live_credit_balance_cents = to_cents(raw_bal)
@@ -834,7 +862,7 @@ async def enrich_subscriptions(
                     sort_order=member.sort_order,
                     liability_account_id=link.firefly_account_id if link is not None else None,
                     liability_account_name=(
-                        liab_obj.get("attributes", {}).get("name")
+                        _attrs(liab_obj).get("name")
                         if liab_obj is not None
                         else None
                     ),
@@ -849,23 +877,23 @@ async def enrich_subscriptions(
                 missing_config_reasons=missing_reasons,
                 firefly_enriched=firefly_enriched,
                 personal_expense_account_name=(
-                    exp_obj.get("attributes", {}).get("name")
+                    _attrs(exp_obj).get("name")
                     if exp_obj is not None
                     else None
                 ),
                 bill_name=(
-                    bill_obj.get("attributes", {}).get("name")
+                    _attrs(bill_obj).get("name")
                     if bill_obj is not None
                     else None
                 ),
                 credit_asset_account_name=(
-                    credit_obj.get("attributes", {}).get("name")
+                    _attrs(credit_obj).get("name")
                     if credit_obj is not None
                     else None
                 ),
                 live_credit_balance_cents=live_credit_balance_cents,
                 last_fallback_asset_account_name=(
-                    fallback_obj.get("attributes", {}).get("name")
+                    _attrs(fallback_obj).get("name")
                     if fallback_obj is not None
                     else None
                 ),
@@ -918,7 +946,9 @@ async def find_duplicate_transactions(
             ),
         )
 
-    raw_items = resp.get("data", []) if isinstance(resp, dict) else []
+    raw_items = resp.get("data") if isinstance(resp, dict) else None
+    if not isinstance(raw_items, list):
+        raw_items = []
     matches: list[DuplicateMatch] = []
     seen_group_ids: set[int] = set()
     for item in raw_items:
@@ -979,16 +1009,19 @@ async def _resolve_account_name_best_effort(
     expected_type: str,
     *,
     strict: bool,
+    expected_currency: Optional[str] = None,
 ) -> Optional[str]:
     if account_id is None:
         return None
     if strict:
-        account = await _validate_firefly_account(account_id, expected_type)
-        return str(account.get("attributes", {}).get("name") or f"Account #{account_id}")
+        account = await _validate_firefly_account(
+            account_id, expected_type, expected_currency=expected_currency
+        )
+        return str(_attrs(account).get("name") or f"Account #{account_id}")
     try:
         account = await firefly_client.get_account_by_id(account_id, expected_type=expected_type)
         if account is not None:
-            name = account.get("attributes", {}).get("name")
+            name = _attrs(account).get("name")
             if name:
                 return str(name)
     except (httpx.HTTPError, ValueError, RuntimeError):
@@ -1147,20 +1180,30 @@ async def build_subscription_execution_plan(
 
     # Resolve Firefly names + optional duplicate search in parallel
     personal_exp_coro = _resolve_account_name_best_effort(
-        sub.personal_expense_account_id, "expense", strict=strict_sources
+        sub.personal_expense_account_id,
+        "expense",
+        strict=strict_sources,
+        expected_currency=sub.currency_code,
     )
     credit_src_coro = _resolve_account_name_best_effort(
         sub.credit_asset_account_id if needs_credit_source else None,
         "asset",
         strict=strict_sources,
+        expected_currency=sub.currency_code,
     )
     card_src_coro = _resolve_account_name_best_effort(
         fallback_asset_account_id if needs_card_source else None,
         "asset",
         strict=strict_sources,
+        expected_currency=sub.currency_code,
     )
     member_name_coros = [
-        _resolve_account_name_best_effort(liab_id, "liabilities", strict=strict_sources)
+        _resolve_account_name_best_effort(
+            liab_id,
+            "liabilities",
+            strict=strict_sources,
+            expected_currency=sub.currency_code,
+        )
         for _, _, liab_id in resolved_members
     ]
 
@@ -1341,13 +1384,18 @@ async def execute_subscription_plan(
         try:
             resp = await firefly_client.create_transaction(payload)
         except (httpx.HTTPError, ValueError, RuntimeError) as exc:
-            if idx > 0 and created_summaries and created_summaries[0].firefly_transaction_id is not None:
+            if idx > 0 and created_summaries:
+                first_id = created_summaries[0].firefly_transaction_id
+                first_ref = (
+                    f"Credit transaction #{first_id}"
+                    if first_id is not None
+                    else "The credit transaction"
+                )
                 raise HTTPException(
                     status_code=502,
                     detail=(
-                        f"Credit transaction #{created_summaries[0].firefly_transaction_id} was "
-                        f"created in Firefly III, but the card remainder transaction failed: {exc}. "
-                        "Avoid re-posting the credit transaction."
+                        f"{first_ref} was created in Firefly III, but the card remainder "
+                        f"transaction failed: {exc}. Avoid re-posting the credit transaction."
                     ),
                 ) from exc
             raise HTTPException(
@@ -1355,7 +1403,8 @@ async def execute_subscription_plan(
                 detail=f"Failed to create transaction in Firefly III: {exc}",
             ) from exc
 
-        raw_id = resp.get("data", {}).get("id") if isinstance(resp, dict) else None
+        data_obj = resp.get("data") if isinstance(resp, dict) else None
+        raw_id = data_obj.get("id") if isinstance(data_obj, dict) else None
         try:
             ff_tx_id: Optional[int] = int(raw_id) if raw_id is not None else None
         except (TypeError, ValueError):

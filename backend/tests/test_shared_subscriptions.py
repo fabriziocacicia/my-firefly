@@ -6,12 +6,11 @@ import httpx
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, SQLModel, create_engine
 
 from app.core.database import configure_sqlite_pragmas, get_session
 from app.main import app
 from app.models.person import Person, PersonAccountLink, PersonAccountType
-from app.models.shared_subscription import SharedSubscription, SharedSubscriptionMember
 from app.services.shared_subscriptions import (
     ParticipantShare,
     compute_weighted_cents_shares,
@@ -19,7 +18,6 @@ from app.services.shared_subscriptions import (
     format_subscription_title,
     plan_mixed_payment,
     save_subscription_config,
-    suggest_billing_month,
 )
 
 
@@ -80,11 +78,7 @@ class SharedSubscriptionMathAndConfigTests(unittest.IsolatedAsyncioTestCase):
         SQLModel.metadata.drop_all(self.engine)
         self.engine.dispose()
 
-    def test_italian_month_suggestion_and_title_formatting(self):
-        self.assertEqual(suggest_billing_month(date(2026, 12, 2), 0), (12, 2026))
-        self.assertEqual(suggest_billing_month(date(2026, 12, 30), 1), (1, 2027))
-        self.assertEqual(suggest_billing_month(date(2026, 1, 31), 1), (2, 2026))
-
+    def test_title_formatting_and_month_year_bounds(self):
         self.assertEqual(
             format_subscription_title("Abbonamento Spotify {month} {year}", 12, 2026),
             "Abbonamento Spotify Dicembre 2026",
@@ -516,12 +510,13 @@ class SharedSubscriptionApiTests(unittest.TestCase):
             acc = accounts.get(account_id)
             if not acc:
                 return None
-            if expected_type and acc["attributes"]["type"] != expected_type:
+            acc_type = (acc.get("attributes") or {}).get("type")
+            if expected_type and acc_type != expected_type:
                 return None
             return acc
 
         def by_type(acc_type: str):
-            return [a for a in accounts.values() if a["attributes"]["type"] == acc_type]
+            return [a for a in accounts.values() if (a.get("attributes") or {}).get("type") == acc_type]
 
         async def get_bill_by_id(bill_id: int):
             return bills.get(bill_id)
@@ -893,6 +888,299 @@ class SharedSubscriptionApiTests(unittest.TestCase):
             self.client.post("/api/v1/workflows/meal-voucher-split", json={}).status_code,
             422,
         )
+
+    def test_config_and_plan_validation_guards_and_null_firefly_payloads(self):
+        # 1. Preview & execute rejected on unconfigured slot
+        with self._mock_firefly():
+            for endpoint in ("preview", "execute"):
+                unconf = self.client.post(
+                    f"/api/v1/shared-subscriptions/spotify/{endpoint}",
+                    json={
+                        "charge_date": "2026-12-16",
+                        "charge_time": "10:00",
+                        "billing_month": 12,
+                        "billing_year": 2026,
+                        "fallback_asset_account_id": 1,
+                        "credit_amount_cents": 0,
+                    },
+                )
+                self.assertEqual(unconf.status_code, 400)
+
+            # 2. Config validation errors (non-EUR, duplicate members, invalid rounding target, unknown person, missing Firefly account, wrong currency asset)
+            bad_currency = self.client.put(
+                "/api/v1/shared-subscriptions/spotify",
+                json={
+                    "currency_code": "USD",
+                    "total_amount_cents": 2099,
+                    "self_weight": 1,
+                    "personal_expense_account_id": 53,
+                    "members": [],
+                },
+            )
+            self.assertEqual(bad_currency.status_code, 400)
+
+            dup_members = self.client.put(
+                "/api/v1/shared-subscriptions/spotify",
+                json={
+                    "currency_code": "EUR",
+                    "total_amount_cents": 2099,
+                    "self_weight": 1,
+                    "personal_expense_account_id": 53,
+                    "members": [
+                        {"person_id": self.people_ids["Martina Puccio"], "weight": 1},
+                        {"person_id": self.people_ids["Martina Puccio"], "weight": 2},
+                    ],
+                },
+            )
+            self.assertEqual(dup_members.status_code, 400)
+
+            bad_rounding_target = self.client.put(
+                "/api/v1/shared-subscriptions/spotify",
+                json={
+                    "currency_code": "EUR",
+                    "total_amount_cents": 2099,
+                    "self_weight": 1,
+                    "default_rounding_target_person_id": self.people_ids["Riccardo"],
+                    "personal_expense_account_id": 53,
+                    "members": [{"person_id": self.people_ids["Martina Puccio"], "weight": 1}],
+                },
+            )
+            self.assertEqual(bad_rounding_target.status_code, 400)
+
+            unknown_person = self.client.put(
+                "/api/v1/shared-subscriptions/spotify",
+                json={
+                    "currency_code": "EUR",
+                    "total_amount_cents": 2099,
+                    "self_weight": 1,
+                    "personal_expense_account_id": 53,
+                    "members": [{"person_id": 999999, "weight": 1}],
+                },
+            )
+            self.assertEqual(unknown_person.status_code, 404)
+
+            missing_exp = self.client.put(
+                "/api/v1/shared-subscriptions/spotify",
+                json={
+                    "currency_code": "EUR",
+                    "total_amount_cents": 2099,
+                    "self_weight": 1,
+                    "personal_expense_account_id": 999999,
+                    "members": [],
+                },
+            )
+            self.assertEqual(missing_exp.status_code, 404)
+
+            self.firefly_accounts[77] = {
+                "id": "77",
+                "attributes": {"type": "asset", "name": "USD Card", "currency_code": "USD"},
+            }
+            wrong_credit_currency = self.client.put(
+                "/api/v1/shared-subscriptions/icloud",
+                json={
+                    "currency_code": "EUR",
+                    "total_amount_cents": 999,
+                    "self_weight": 1,
+                    "personal_expense_account_id": 64,
+                    "credit_asset_account_id": 77,
+                    "members": [],
+                },
+            )
+            self.assertEqual(wrong_credit_currency.status_code, 400)
+
+            # Configure Spotify & iCloud validly for planner/execute guard checks
+            self.assertEqual(
+                self.client.put(
+                    "/api/v1/shared-subscriptions/spotify",
+                    json={
+                        "currency_code": "EUR",
+                        "total_amount_cents": 2099,
+                        "self_weight": 1,
+                        "personal_expense_account_id": 53,
+                        "members": [{"person_id": self.people_ids["Martina Puccio"], "weight": 1}],
+                    },
+                ).status_code,
+                200,
+            )
+            self.assertEqual(
+                self.client.put(
+                    "/api/v1/shared-subscriptions/icloud",
+                    json={
+                        "currency_code": "EUR",
+                        "total_amount_cents": 999,
+                        "self_weight": 1,
+                        "personal_expense_account_id": 64,
+                        "credit_asset_account_id": 62,
+                        "members": [{"person_id": self.people_ids["Martina Puccio"], "weight": 1}],
+                    },
+                ).status_code,
+                200,
+            )
+
+            # 3. Credit on non-mixed subscription, missing fallback card, & override_self_weight=0 rounding fallback
+            credit_on_spotify = self.client.post(
+                "/api/v1/shared-subscriptions/spotify/preview",
+                json={
+                    "charge_date": "2026-12-16",
+                    "charge_time": "10:00",
+                    "billing_month": 12,
+                    "billing_year": 2026,
+                    "fallback_asset_account_id": 1,
+                    "credit_amount_cents": 100,
+                },
+            )
+            self.assertEqual(credit_on_spotify.status_code, 400)
+
+            missing_card = self.client.post(
+                "/api/v1/shared-subscriptions/spotify/preview",
+                json={
+                    "charge_date": "2026-12-16",
+                    "charge_time": "10:00",
+                    "billing_month": 12,
+                    "billing_year": 2026,
+                    "credit_amount_cents": 0,
+                },
+            )
+            self.assertEqual(missing_card.status_code, 400)
+
+            self_zero = self.client.post(
+                "/api/v1/shared-subscriptions/spotify/preview",
+                json={
+                    "charge_date": "2026-12-16",
+                    "charge_time": "10:00",
+                    "billing_month": 12,
+                    "billing_year": 2026,
+                    "fallback_asset_account_id": 1,
+                    "credit_amount_cents": 0,
+                    "override_self_weight": 0,
+                },
+            )
+            self.assertEqual(self_zero.status_code, 200)
+            self.assertEqual(
+                self_zero.json()["active_rounding_target_person_id"],
+                self.people_ids["Martina Puccio"],
+            )
+
+            # 4. strict_sources=True on /execute rejects missing fallback asset (404) & wrong-currency card (400)
+            missing_src = self.client.post(
+                "/api/v1/shared-subscriptions/spotify/execute",
+                json={
+                    "charge_date": "2026-12-16",
+                    "charge_time": "10:00",
+                    "billing_month": 12,
+                    "billing_year": 2026,
+                    "fallback_asset_account_id": 999999,
+                    "credit_amount_cents": 0,
+                },
+            )
+            self.assertEqual(missing_src.status_code, 404)
+
+            wrong_card_curr = self.client.post(
+                "/api/v1/shared-subscriptions/spotify/execute",
+                json={
+                    "charge_date": "2026-12-16",
+                    "charge_time": "10:00",
+                    "billing_month": 12,
+                    "billing_year": 2026,
+                    "fallback_asset_account_id": 77,
+                    "credit_amount_cents": 0,
+                },
+            )
+            self.assertEqual(wrong_card_curr.status_code, 400)
+
+        # 5. Null Firefly payloads: {"data": null} on search & {"attributes": null} on enrichment
+        self.firefly_accounts[62] = {"id": "62", "attributes": None}
+        with self._mock_firefly():
+            with patch(
+                "app.services.shared_subscriptions.firefly_client.search_transactions",
+                new=AsyncMock(return_value={"data": None}),
+            ):
+                prev_null = self.client.post(
+                    "/api/v1/shared-subscriptions/icloud/preview",
+                    json={
+                        "charge_date": "2026-12-16",
+                        "charge_time": "10:00",
+                        "billing_month": 1,
+                        "billing_year": 2027,
+                        "fallback_asset_account_id": 1,
+                        "credit_amount_cents": 0,
+                    },
+                )
+                self.assertEqual(prev_null.status_code, 200)
+                self.assertEqual(prev_null.json()["duplicate_matches"], [])
+
+            enriched_null = self.client.get("/api/v1/shared-subscriptions/icloud")
+            self.assertEqual(enriched_null.status_code, 200)
+            self.assertIsNone(enriched_null.json()["credit_asset_account_name"])
+            self.assertIsNone(enriched_null.json()["live_credit_balance_cents"])
+
+        # 6. Duplicate search error: warning in preview vs 502 in execute
+        with self._mock_firefly():
+            with patch(
+                "app.services.shared_subscriptions.firefly_client.search_transactions",
+                new=AsyncMock(side_effect=httpx.ConnectError("search down")),
+            ):
+                prev_warn = self.client.post(
+                    "/api/v1/shared-subscriptions/spotify/preview",
+                    json={
+                        "charge_date": "2026-12-16",
+                        "charge_time": "10:00",
+                        "billing_month": 12,
+                        "billing_year": 2026,
+                        "fallback_asset_account_id": 1,
+                        "credit_amount_cents": 0,
+                    },
+                )
+                self.assertEqual(prev_warn.status_code, 200)
+                self.assertEqual(
+                    [w["code"] for w in prev_warn.json()["warnings"]],
+                    ["duplicate_check_unavailable"],
+                )
+
+                exec_fail = self.client.post(
+                    "/api/v1/shared-subscriptions/spotify/execute",
+                    json={
+                        "charge_date": "2026-12-16",
+                        "charge_time": "10:00",
+                        "billing_month": 12,
+                        "billing_year": 2026,
+                        "fallback_asset_account_id": 1,
+                        "credit_amount_cents": 0,
+                        "allow_duplicate": False,
+                    },
+                )
+                self.assertEqual(exec_fail.status_code, 502)
+
+        # Restore valid asset account 62 before execute partial-failure test
+        self.firefly_accounts[62] = {
+            "id": "62",
+            "attributes": {
+                "type": "asset",
+                "name": "Apple App Store Balance",
+                "current_balance": "1.00",
+            },
+        }
+
+        # 7. Partial failure when TX1 succeeded with {"data": null} (no id) and TX2 fails -> still warns
+        async def partial_fail_no_id(payload):
+            if payload["transactions"][0]["source_id"] == "62":
+                return {"data": None}
+            raise httpx.ConnectError("card post timeout")
+
+        with self._mock_firefly(create_side_effect=partial_fail_no_id):
+            pfail_noid = self.client.post(
+                "/api/v1/shared-subscriptions/icloud/execute",
+                json={
+                    "charge_date": "2027-03-28",
+                    "charge_time": "10:15",
+                    "billing_month": 4,
+                    "billing_year": 2027,
+                    "fallback_asset_account_id": 1,
+                    "credit_amount_cents": 100,
+                },
+            )
+            self.assertEqual(pfail_noid.status_code, 502)
+            self.assertIn("Avoid re-posting the credit transaction", pfail_noid.json()["detail"])
 
 
 if __name__ == "__main__":

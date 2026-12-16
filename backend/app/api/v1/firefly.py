@@ -421,7 +421,10 @@ async def list_firefly_bills(include_inactive: bool = Query(False)):
     results: List[FireflyBillBrief] = []
     for bill in bills:
         try:
-            attr = bill.get("attributes", {})
+            if not isinstance(bill, dict):
+                continue
+            raw_attr = bill.get("attributes")
+            attr = raw_attr if isinstance(raw_attr, dict) else {}
             active = bool(attr.get("active", True))
             if not include_inactive and not active:
                 continue
