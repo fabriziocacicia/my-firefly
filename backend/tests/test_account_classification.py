@@ -760,6 +760,46 @@ class AccountClassificationApiTests(unittest.TestCase):
         res = local_client.get("/api/v1/firefly/revenue-accounts")
         self.assertEqual(res.status_code, 500)
 
+    @patch("app.api.v1.firefly.firefly_client.get_all_bills")
+    def test_list_firefly_bills_filters_active_sorts_and_handles_502(self, mock_bills):
+        mock_bills.return_value = [
+            {
+                "id": "11",
+                "attributes": {
+                    "name": "Spotify Family",
+                    "active": True,
+                    "amount_min": "20.99",
+                    "amount_max": "20.99",
+                    "currency_code": "EUR",
+                    "repeat_freq": "monthly",
+                },
+            },
+            {
+                "id": "12",
+                "attributes": {"name": "Archived Plan", "active": False},
+            },
+            {
+                "id": "10",
+                "attributes": {
+                    "name": "Apple iCloud+ 2TB",
+                    "active": True,
+                    "currency_code": "EUR",
+                },
+            },
+        ]
+
+        res_default = self.client.get("/api/v1/firefly/bills")
+        self.assertEqual(res_default.status_code, 200)
+        self.assertEqual([b["id"] for b in res_default.json()], [10, 11])
+        self.assertEqual(res_default.json()[1]["repeat_freq"], "monthly")
+
+        res_all = self.client.get("/api/v1/firefly/bills?include_inactive=true")
+        self.assertEqual(res_all.status_code, 200)
+        self.assertEqual([b["id"] for b in res_all.json()], [10, 12, 11])
+
+        mock_bills.side_effect = RuntimeError("Firefly offline")
+        self.assertEqual(self.client.get("/api/v1/firefly/bills").status_code, 502)
+
 
 if __name__ == "__main__":
     unittest.main()

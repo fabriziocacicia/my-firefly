@@ -281,6 +281,16 @@ class FireflyCategoryBrief(BaseModel):
     name: str
 
 
+class FireflyBillBrief(BaseModel):
+    id: int
+    name: str
+    active: bool = True
+    amount_min: Optional[str] = None
+    amount_max: Optional[str] = None
+    currency_code: Optional[str] = None
+    repeat_freq: Optional[str] = None
+
+
 @router.get("/asset-accounts", response_model=List[FireflyAssetAccount])
 async def list_asset_accounts(session: Session = Depends(get_session)):
     try:
@@ -398,6 +408,47 @@ async def list_revenue_accounts(
         except (ValueError, TypeError):
             continue
     results.sort(key=lambda x: x.name.lower())
+    return results
+
+
+@router.get("/bills", response_model=List[FireflyBillBrief])
+async def list_firefly_bills(include_inactive: bool = Query(False)):
+    try:
+        bills = await firefly_client.get_all_bills()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Firefly API error: {str(e)}")
+
+    results: List[FireflyBillBrief] = []
+    for bill in bills:
+        try:
+            attr = bill.get("attributes", {})
+            active = bool(attr.get("active", True))
+            if not include_inactive and not active:
+                continue
+            bill_id = int(bill.get("id"))
+            name = str(attr.get("name") or f"Bill #{bill_id}").strip()
+            results.append(
+                FireflyBillBrief(
+                    id=bill_id,
+                    name=name or f"Bill #{bill_id}",
+                    active=active,
+                    amount_min=(
+                        str(attr.get("amount_min"))
+                        if attr.get("amount_min") is not None
+                        else None
+                    ),
+                    amount_max=(
+                        str(attr.get("amount_max"))
+                        if attr.get("amount_max") is not None
+                        else None
+                    ),
+                    currency_code=attr.get("currency_code"),
+                    repeat_freq=attr.get("repeat_freq"),
+                )
+            )
+        except (ValueError, TypeError):
+            continue
+    results.sort(key=lambda b: b.name.lower())
     return results
 
 

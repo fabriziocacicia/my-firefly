@@ -924,6 +924,61 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await client.aclose()
 
+    async def test_get_all_bills_paginates_and_get_bill_by_id(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if "/api/v1/bills/10" in url:
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "id": "10",
+                            "attributes": {"name": "Spotify Family", "active": True},
+                        }
+                    },
+                )
+            if "/api/v1/bills/999" in url:
+                return httpx.Response(404)
+            if "/api/v1/bills" in url:
+                page = int(request.url.params.get("page", "1"))
+                if page == 1:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "data": [
+                                {"id": "10", "attributes": {"name": "Spotify Family", "active": True}},
+                            ],
+                            "meta": {"pagination": {"total_pages": 2, "current_page": 1}},
+                        },
+                    )
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {"id": "11", "attributes": {"name": "iCloud+ 2TB", "active": True}},
+                        ],
+                        "meta": {"pagination": {"total_pages": 2, "current_page": 2}},
+                    },
+                )
+            return httpx.Response(404)
+
+        client = FireflyClient(
+            base_url="http://mock-firefly",
+            token="mock-token",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            bills = await client.get_all_bills()
+            self.assertEqual([b["id"] for b in bills], ["10", "11"])
+
+            bill = await client.get_bill_by_id(10)
+            self.assertIsNotNone(bill)
+            self.assertEqual(bill["attributes"]["name"], "Spotify Family")
+
+            self.assertIsNone(await client.get_bill_by_id(999))
+        finally:
+            await client.aclose()
+
 
 if __name__ == "__main__":
     unittest.main()
