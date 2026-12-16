@@ -1,7 +1,7 @@
 # Spec: Shared Subscriptions in Quick Workflows (Spotify & iCloud+) — V1
 
 *   **Author:** Fabrizio & Antigravity
-*   **Status:** Accepted
+*   **Status:** Accepted (Implemented)
 *   **Date:** 2026-12-16
 *   **Issue:** [#2](https://github.com/fabriziocacicia/my-firefly/issues/2) — *feat: shortcuts page* (Shared Subscriptions V1)
 *   **Prerequisite:** [#92](https://github.com/fabriziocacicia/my-firefly/issues/92) / [PR #93](https://github.com/fabriziocacicia/my-firefly/pull/93) — `people` module *(merged into `main`)*
@@ -471,14 +471,14 @@ def compute_weighted_cents_shares(
 
 ### Success Criteria
 
-- [ ] Migration `0023_shared_subscriptions` upgrades and downgrades cleanly on SQLite, keeping local metadata independent of Firefly balances.
-- [ ] `Spotify` and `iCloud+` start unconfigured and can be completely configured from UI (`total_amount`, `self_weight`, expense account, Bill, Apple Credit account, categories, tags, members from `People` with weights, default rounding target).
-- [ ] Quick Add proposes the Italian billing month (`+0` for Spotify, `+1` for iCloud+) while letting the user freely edit month & year, and proposes live `Apple App Store Balance` as an editable value.
-- [ ] Interactive preview matches Firefly payloads byte-for-byte (`20.99 €` → `3.49 €` + `5 × 3.50 €`; `9.99 €` → `2.49 €` + `2.50 €` + `5.00 €`; clickable `-0.01 €` relocation; 1 or 2 transactions for mixed credit splitting personal `Apple` share first with `bill_id` on both personal splits; live duplicate warning).
-- [ ] Executing posts exact Firefly withdrawals (`apply_rules=False`, naive timestamp) and saves `last_fallback_asset_account_id` for next month.
-- [ ] Deleting a `Person` referenced by a subscription is blocked with `409 Conflict` naming the blocking subscription(s).
-- [ ] Legacy *Family Subscription Replicator* is removed while *Buoni Pasto* continues working cleanly.
-- [ ] All backend (`uv run pytest`), frontend (`bun test`, `bun --bun run build`), version sync, and changelog checks pass.
+- [x] Migration `0023_shared_subscriptions` upgrades and downgrades cleanly on SQLite, keeping local metadata independent of Firefly balances.
+- [x] `Spotify` and `iCloud+` start unconfigured and can be completely configured from UI (`total_amount`, `self_weight`, expense account, Bill, Apple Credit account, categories, tags, members from `People` with weights, default rounding target).
+- [x] Quick Add proposes the Italian billing month (`+0` for Spotify, `+1` for iCloud+) while letting the user freely edit month & year, and proposes live `Apple App Store Balance` as an editable value.
+- [x] Interactive preview matches Firefly payloads byte-for-byte (`20.99 €` → `3.49 €` + `5 × 3.50 €`; `9.99 €` → `2.49 €` + `2.50 €` + `5.00 €`; clickable `-0.01 €` relocation; 1 or 2 transactions for mixed credit splitting personal `Apple` share first with `bill_id` on both personal splits; live duplicate warning).
+- [x] Executing posts exact Firefly withdrawals (`apply_rules=False`, naive timestamp) and saves `last_fallback_asset_account_id` for next month.
+- [x] Deleting a `Person` referenced by a subscription is blocked with `409 Conflict` naming the blocking subscription(s).
+- [x] Legacy *Family Subscription Replicator* is removed while *Buoni Pasto* continues working cleanly.
+- [x] All backend (`uv run pytest`), frontend (`bun test`, `bun --bun run build`), version sync, and changelog checks pass.
 
 ### Open Questions
 
