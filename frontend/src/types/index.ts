@@ -940,6 +940,7 @@ export interface SharedSubscription {
   is_configured: boolean;
   missing_config_reasons: string[];
   firefly_enriched: boolean;
+  max_participants?: number | null;
   members: SharedSubscriptionMember[];
   created_at: string;
   updated_at: string;

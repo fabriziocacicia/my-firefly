@@ -1188,6 +1188,134 @@ class SharedSubscriptionApiTests(unittest.TestCase):
             self.assertEqual(pfail_noid.status_code, 502)
             self.assertIn("Avoid re-posting the credit transaction", pfail_noid.json()["detail"])
 
+    def test_max_6_participants_cap_for_spotify_and_icloud(self):
+        with Session(self.engine) as session:
+            sofia = Person(display_name="Sofia", normalized_name="sofia")
+            session.add(sofia)
+            session.flush()
+            session.add(
+                PersonAccountLink(
+                    firefly_account_id=6291699,
+                    person_id=sofia.id,
+                    account_type=PersonAccountType.LIABILITY,
+                    currency_code="EUR",
+                )
+            )
+            session.commit()
+            sofia_id = sofia.id
+
+        self.firefly_accounts[6291699] = {
+            "id": "6291699",
+            "attributes": {"type": "liabilities", "name": "IOU Sofia"},
+        }
+        five_member_ids = [
+            self.people_ids["Martina Puccio"],
+            self.people_ids["Riccardo"],
+            self.people_ids["Davide Lauricella"],
+            self.people_ids["Enrico Casella"],
+            self.people_ids["Marco"],
+        ]
+        six_member_ids = five_member_ids + [sofia_id]
+
+        with self._mock_firefly():
+            # 1) GET returns max_participants == 6 for both built-in slots
+            list_res = self.client.get("/api/v1/shared-subscriptions")
+            self.assertEqual(list_res.status_code, 200)
+            self.assertEqual(
+                {s["slug"]: s["max_participants"] for s in list_res.json()},
+                {"spotify": 6, "icloud": 6},
+            )
+
+            # 2) Saving 5 members (You + 5 = 6, even with weight=2) succeeds for spotify and icloud
+            for slug, exp_id in (("spotify", 53), ("icloud", 64)):
+                ok_put = self.client.put(
+                    f"/api/v1/shared-subscriptions/{slug}",
+                    json={
+                        "currency_code": "EUR",
+                        "total_amount_cents": 2099 if slug == "spotify" else 999,
+                        "self_weight": 1,
+                        "personal_expense_account_id": exp_id,
+                        "members": [
+                            {"person_id": pid, "weight": 2 if idx == 1 else 1}
+                            for idx, pid in enumerate(five_member_ids)
+                        ],
+                    },
+                )
+                self.assertEqual(ok_put.status_code, 200, ok_put.text)
+                self.assertEqual(len(ok_put.json()["members"]), 5)
+                self.assertEqual(ok_put.json()["max_participants"], 6)
+
+            # 3) Saving 6 members (You + 6 = 7) rejected with 400 for both spotify and icloud
+            for slug, exp_id in (("spotify", 53), ("icloud", 64)):
+                too_many_put = self.client.put(
+                    f"/api/v1/shared-subscriptions/{slug}",
+                    json={
+                        "currency_code": "EUR",
+                        "total_amount_cents": 2099 if slug == "spotify" else 999,
+                        "self_weight": 1,
+                        "personal_expense_account_id": exp_id,
+                        "members": [{"person_id": pid, "weight": 1} for pid in six_member_ids],
+                    },
+                )
+                self.assertEqual(too_many_put.status_code, 400, too_many_put.text)
+                self.assertIn("at most 6 participants", too_many_put.json()["detail"])
+
+            # 4) Preview with 6 active member overrides + self_weight=1 (7 active people) -> 400
+            too_many_preview = self.client.post(
+                "/api/v1/shared-subscriptions/spotify/preview",
+                json={
+                    "charge_date": "2026-12-16",
+                    "charge_time": "10:00",
+                    "billing_month": 12,
+                    "billing_year": 2026,
+                    "fallback_asset_account_id": 1,
+                    "credit_amount_cents": 0,
+                    "member_overrides": [
+                        {"person_id": pid, "weight": 1} for pid in six_member_ids
+                    ],
+                },
+            )
+            self.assertEqual(too_many_preview.status_code, 400, too_many_preview.text)
+            self.assertIn("at most 6 active participants", too_many_preview.json()["detail"])
+
+            # Skipping self (override_self_weight=0) leaves 6 active people -> 200
+            skip_self_preview = self.client.post(
+                "/api/v1/shared-subscriptions/spotify/preview",
+                json={
+                    "charge_date": "2026-12-16",
+                    "charge_time": "10:00",
+                    "billing_month": 12,
+                    "billing_year": 2026,
+                    "fallback_asset_account_id": 1,
+                    "credit_amount_cents": 0,
+                    "override_self_weight": 0,
+                    "member_overrides": [
+                        {"person_id": pid, "weight": 1} for pid in six_member_ids
+                    ],
+                },
+            )
+            self.assertEqual(skip_self_preview.status_code, 200, skip_self_preview.text)
+            self.assertEqual(len(skip_self_preview.json()["shares"]), 6)
+
+            # Skipping one member override (weight=0) with self_weight=1 leaves 6 active people -> 200
+            skip_member_preview = self.client.post(
+                "/api/v1/shared-subscriptions/spotify/preview",
+                json={
+                    "charge_date": "2026-12-16",
+                    "charge_time": "10:00",
+                    "billing_month": 12,
+                    "billing_year": 2026,
+                    "fallback_asset_account_id": 1,
+                    "credit_amount_cents": 0,
+                    "member_overrides": [
+                        {"person_id": pid, "weight": 0 if idx == 0 else 1}
+                        for idx, pid in enumerate(six_member_ids)
+                    ],
+                },
+            )
+            self.assertEqual(skip_member_preview.status_code, 200, skip_member_preview.text)
+            self.assertEqual(len(skip_member_preview.json()["shares"]), 6)
+
 
 if __name__ == "__main__":
     unittest.main()

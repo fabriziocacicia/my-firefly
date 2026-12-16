@@ -99,6 +99,7 @@ class SharedSubscriptionRead(BaseModel):
     is_configured: bool
     missing_config_reasons: List[str] = []
     firefly_enriched: bool = True
+    max_participants: Optional[int] = None
     members: List[SharedSubscriptionMemberRead] = []
     created_at: datetime
     updated_at: datetime
@@ -231,6 +232,7 @@ def _to_subscription_read(data: EnrichedSubscriptionData) -> SharedSubscriptionR
         is_configured=data.is_configured,
         missing_config_reasons=data.missing_config_reasons,
         firefly_enriched=data.firefly_enriched,
+        max_participants=data.max_participants,
         members=[
             SharedSubscriptionMemberRead(
                 person_id=m.person_id,

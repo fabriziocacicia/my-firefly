@@ -27,6 +27,7 @@ Currently, `Quick Workflows` (`WorkflowsPage.tsx`) contains a generic *Family Su
   - Title template format: `"Abbonamento Spotify {month} {year}"` and `"Abbonamento iCloud+ {month} {year}"` using Italian month names (`Gennaio` … `Dicembre`).
   - Default billing-month suggestion offset relative to the chosen charge date: `0` (same month) for `spotify`, `+1` (next month) for `icloud` — always proposed as an editable **Billing Month & Year** selector in Quick Add.
   - Mixed-credit capability flag: `supports_mixed_credit = False` for `spotify`, `True` for `icloud`.
+  - Maximum total participants cap (`max_participants = 6`): **`You` + up to 5 distinct co-subscribers** for both `spotify` and `icloud` (counting distinct active participants rather than share weights, so a member may still hold `weight >= 2`).
 - **100% configured by the user from UI (starts unconfigured/empty):**
   - Monthly total amount, `self` share weight, default `-0.01 €` rounding target (`self` or a specific member).
   - Personal expense destination account (`Spotify` / `Apple`), optional Firefly `Bill`, optional credit asset account (`Apple App Store Balance`), and remembered last fallback card.
@@ -155,8 +156,8 @@ Update `delete_person(session, person_id)` so before deleting `Person`, it check
 
 Define `BUILTIN_SUBSCRIPTION_SLOTS` in `backend/app/services/shared_subscriptions.py`:
 
-1. `slug="spotify"`, `display_name="Spotify"`, `title_template="Abbonamento Spotify {month} {year}"`, `default_month_offset=0`, `supports_mixed_credit=False`.
-2. `slug="icloud"`, `display_name="iCloud+"`, `title_template="Abbonamento iCloud+ {month} {year}"`, `default_month_offset=1`, `supports_mixed_credit=True`.
+1. `slug="spotify"`, `display_name="Spotify"`, `title_template="Abbonamento Spotify {month} {year}"`, `default_month_offset=0`, `supports_mixed_credit=False`, `max_participants=6`.
+2. `slug="icloud"`, `display_name="iCloud+"`, `title_template="Abbonamento iCloud+ {month} {year}"`, `default_month_offset=1`, `supports_mixed_credit=True`, `max_participants=6`.
 
 On `ensure_builtin_subscriptions(session)` (called by list/get endpoints, idempotent via `IntegrityError` safety or slug lookup), insert any missing V1 slot with **empty/unconfigured** `total_amount_cents=0`, `personal_expense_account_id=None`, `members=[]`, etc. Neither migration nor startup invents Firefly account IDs or hardcoded prices.
 
@@ -330,7 +331,7 @@ class SubscriptionExecuteRequest(SubscriptionPreviewRequest):
 ```
 
 - **Key Read Fields (`SharedSubscriptionRead`):**
-  - Config fields + `is_configured: bool` (`total_amount_cents > 0 and personal_expense_account_id is not None`) + `missing_config_reasons: list[str]` + `live_credit_balance_cents: Optional[int]` + resolved `personal_expense_account_name`, `bill_name`, `credit_asset_account_name`, `last_fallback_asset_account_name`, and `members[]` enriched with `display_name`, `liability_account_id`, `liability_account_name`, `has_valid_liability`.
+  - Config fields + `max_participants: Optional[int]` (`6` for Spotify and iCloud+) + `is_configured: bool` (`total_amount_cents > 0 and personal_expense_account_id is not None`) + `missing_config_reasons: list[str]` + `live_credit_balance_cents: Optional[int]` + resolved `personal_expense_account_name`, `bill_name`, `credit_asset_account_name`, `last_fallback_asset_account_name`, and `members[]` enriched with `display_name`, `liability_account_id`, `liability_account_name`, `has_valid_liability`.
 - **Key Preview Fields (`SubscriptionPreviewResponse`):**
   - `description`, `charge_timestamp`, `total_amount_cents`, `credit_amount_cents`, `card_amount_cents`, `unit_ceil_cents`, `remainder_cents`, `active_rounding_target_person_id` (`null` = self), `shares[]` (each participant's `recipient_key` (`"self"` | `person:<id>`), `display_name`, `weight`, `amount_cents`, `is_rounding_recipient`, `destination_account_id`, `destination_account_name`), `planned_transactions[]` (each with `role`: `"credit"` | `"card"`, `source_account_id`, `source_account_name`, `total_cents`, `splits[]`), `warnings[]`, `duplicate_matches[]`, `requires_duplicate_confirmation: bool`.
 

@@ -43,6 +43,7 @@ BUILTIN_SUBSCRIPTION_SLOTS: tuple[dict[str, Any], ...] = (
         "title_template": "Abbonamento Spotify {month} {year}",
         "default_month_offset": 0,
         "supports_mixed_credit": False,
+        "max_participants": 6,
     },
     {
         "slug": "icloud",
@@ -50,10 +51,21 @@ BUILTIN_SUBSCRIPTION_SLOTS: tuple[dict[str, Any], ...] = (
         "title_template": "Abbonamento iCloud+ {month} {year}",
         "default_month_offset": 1,
         "supports_mixed_credit": True,
+        "max_participants": 6,
     },
 )
 
 _SLOT_SORT_ORDER = {"spotify": 0, "icloud": 1}
+_SLOT_MAX_PARTICIPANTS: dict[str, int] = {
+    slot["slug"]: int(slot["max_participants"])
+    for slot in BUILTIN_SUBSCRIPTION_SLOTS
+    if slot.get("max_participants") is not None
+}
+
+
+def get_max_participants_for_slug(slug: str) -> Optional[int]:
+    """Return the maximum allowed total participants (You + shared members) for a slot, or None."""
+    return _SLOT_MAX_PARTICIPANTS.get(slug.strip().lower())
 
 
 def _attrs(obj: Any) -> dict[str, Any]:
@@ -324,6 +336,16 @@ async def _save_subscription_config_with_preloaded(
         seen_person_ids.add(person_id)
         member_entries.append((person_id, weight, None))
 
+    max_participants = get_max_participants_for_slug(sub.slug)
+    if max_participants is not None and 1 + len(seen_person_ids) > max_participants:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{sub.display_name} allows at most {max_participants} participants total "
+                f"(You + {max_participants - 1} shared members)"
+            ),
+        )
+
     if (
         default_rounding_target_person_id is not None
         and default_rounding_target_person_id not in seen_person_ids
@@ -493,6 +515,7 @@ class EnrichedMemberSummary:
 @dataclass(frozen=True)
 class EnrichedSubscriptionData:
     subscription: SharedSubscription
+    max_participants: Optional[int]
     is_configured: bool
     missing_config_reasons: list[str]
     firefly_enriched: bool
@@ -723,6 +746,7 @@ async def enrich_subscriptions(
         enriched_list.append(
             EnrichedSubscriptionData(
                 subscription=sub,
+                max_participants=get_max_participants_for_slug(sub.slug),
                 is_configured=len(missing_reasons) == 0,
                 missing_config_reasons=missing_reasons,
                 firefly_enriched=firefly_enriched,
@@ -938,6 +962,16 @@ async def build_subscription_execution_plan(
         )
 
     resolved_members = _resolve_active_members(session, sub, member_overrides)
+    max_participants = get_max_participants_for_slug(sub.slug)
+    active_participants = (1 if effective_self_weight > 0 else 0) + len(resolved_members)
+    if max_participants is not None and active_participants > max_participants:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{sub.display_name} allows at most {max_participants} active participants "
+                f"(got {active_participants})"
+            ),
+        )
     target_person_id, rounding_key = _resolve_rounding_target(
         sub,
         resolved_members,

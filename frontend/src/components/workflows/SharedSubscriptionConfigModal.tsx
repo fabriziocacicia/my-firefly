@@ -162,10 +162,23 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
     return acc + (Number.isInteger(w) && w >= 1 ? w : 1);
   }, 0);
   const totalShares = safeSelfWeight + totalMemberShares;
+  const maxParticipants = subscription.max_participants ?? null;
+  const maxSharedMembers =
+    maxParticipants !== null && maxParticipants >= 1 ? maxParticipants - 1 : null;
 
   const toggleMember = (person: Person, checked: boolean) => {
     setError(null);
     if (checked) {
+      if (
+        maxSharedMembers !== null &&
+        memberWeights[person.id] === undefined &&
+        Object.keys(memberWeights).length >= maxSharedMembers
+      ) {
+        setError(
+          `${subscription.display_name} allows at most ${maxParticipants} participants total (You + ${maxSharedMembers} shared members).`
+        );
+        return;
+      }
       setMemberWeights((prev) => ({
         ...prev,
         [person.id]: prev[person.id] ?? '1',
@@ -225,6 +238,13 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
         return;
       }
       orderedMembers.push({ person_id: person.id, weight: parsedWeight });
+    }
+
+    if (maxParticipants !== null && 1 + orderedMembers.length > maxParticipants) {
+      setError(
+        `${subscription.display_name} allows at most ${maxParticipants} participants total (You + ${maxSharedMembers} shared members).`
+      );
+      return;
     }
 
     setSaving(true);
@@ -468,6 +488,7 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
               people={people}
               currencyCode={subscription.currency_code}
               personalExpenseAccountName={personalExpenseAccountName}
+              maxParticipants={maxParticipants}
               memberWeights={memberWeights}
               totalAmountCents={parsedTotalCents}
               selfWeight={safeSelfWeight}
@@ -586,9 +607,12 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
         <div className="px-6 py-4 border-t border-slate-100 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700">
             <span className="px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-900 font-bold tabular-nums">
-              {1 + selectedPeople.length}{' '}
-              {1 + selectedPeople.length === 1 ? 'person' : 'people'} (You +{' '}
-              {selectedPeople.length})
+              {maxParticipants !== null
+                ? `${1 + selectedPeople.length} / ${maxParticipants} people`
+                : `${1 + selectedPeople.length} ${
+                    1 + selectedPeople.length === 1 ? 'person' : 'people'
+                  }`}{' '}
+              (You + {selectedPeople.length})
             </span>
             <span className="font-medium text-slate-600">
               {parsedTotalCents !== null && parsedTotalCents > 0

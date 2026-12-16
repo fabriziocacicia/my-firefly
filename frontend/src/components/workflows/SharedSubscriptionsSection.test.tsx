@@ -188,6 +188,7 @@ function makeUnconfiguredSub(slug: 'spotify' | 'icloud'): SharedSubscription {
       'Personal expense account is not configured.',
     ],
     firefly_enriched: true,
+    max_participants: 6,
     members: [],
     created_at: '2026-12-15T10:00:00Z',
     updated_at: '2026-12-15T10:00:00Z',
@@ -222,6 +223,7 @@ function makeConfiguredSpotify(): SharedSubscription {
     is_configured: true,
     missing_config_reasons: [],
     firefly_enriched: true,
+    max_participants: 6,
     members: [
       {
         person_id: 1,
@@ -266,6 +268,7 @@ function makeConfiguredICloud(liveCreditCents = 550): SharedSubscription {
     is_configured: true,
     missing_config_reasons: [],
     firefly_enriched: true,
+    max_participants: 6,
     members: [
       {
         person_id: 1,
@@ -639,7 +642,7 @@ describe('SharedSubscriptionsSection', () => {
     });
     fireEvent.click(iouCatOption);
 
-    expect(modal.getByText('1 person total')).toBeTruthy();
+    expect(modal.getByText('1 / 6 people')).toBeTruthy();
     expect(modal.getByText('You + 0 shared')).toBeTruthy();
     expect(modal.getByText('Participants (You + 0 selected) — pinned')).toBeTruthy();
 
@@ -650,7 +653,7 @@ describe('SharedSubscriptionsSection', () => {
 
     fireEvent.click(modal.getByRole('checkbox', { name: 'Include Martina Puccio' }));
     expect(modal.getByText('Participants (You + 1 selected) — pinned')).toBeTruthy();
-    expect(modal.getByText('2 people total')).toBeTruthy();
+    expect(modal.getByText('2 / 6 people')).toBeTruthy();
     expect(modal.getByText('You + 1 shared')).toBeTruthy();
     expect(within(selfShareRow).getByText('€4.99')).toBeTruthy();
     expect(within(selfShareRow).getByText('-€0.01')).toBeTruthy();
@@ -669,7 +672,7 @@ describe('SharedSubscriptionsSection', () => {
       target: { value: '2' },
     });
     expect(modal.getByText('Participants (You + 2 selected) — pinned')).toBeTruthy();
-    expect(modal.getByText('3 people total')).toBeTruthy();
+    expect(modal.getByText('3 / 6 people')).toBeTruthy();
     expect(modal.getByText('You + 2 shared')).toBeTruthy();
     expect(within(selfShareRow).getByText('€2.49')).toBeTruthy();
     expect(within(selfShareRow).getByText('-€0.01')).toBeTruthy();
@@ -1108,5 +1111,77 @@ describe('SharedSubscriptionsSection', () => {
         (previewCall?.body as SubscriptionPreviewRequest).fallback_asset_account_id
       ).toBe(202);
     });
+  });
+
+  it('enforces max 6 participants (You + 5 shared) in SharedSubscriptionConfigModal', async () => {
+    const sixEurPeople: Person[] = [1, 2, 3, 4, 5, 6].map((id) => ({
+      id,
+      display_name: `Person ${id}`,
+      notes: null,
+      created_at: '2026-12-14T10:00:00Z',
+      updated_at: '2026-12-14T10:00:00Z',
+      firefly_enriched: true,
+      accounts: [
+        {
+          firefly_account_id: 700 + id,
+          account_type: 'liability',
+          currency_code: 'EUR',
+          account_name: `IOU Person ${id}`,
+          active: true,
+          current_balance: '0.00',
+          created_at: '2026-12-14T10:00:00Z',
+        },
+      ],
+    }));
+
+    const subs = [makeUnconfiguredSub('spotify')];
+    installFetchMock((req) => {
+      if (req.url === '/api/v1/shared-subscriptions') return jsonResponse(subs);
+      if (req.url === '/api/v1/people') return jsonResponse(sixEurPeople);
+      if (req.url === '/api/v1/firefly/bills') return jsonResponse(sampleBills);
+      if (req.url === '/api/v1/firefly/categories') return jsonResponse([]);
+      if (req.url === '/api/v1/firefly/tags') return jsonResponse([]);
+      return jsonResponse({ detail: 'not found' }, 404);
+    });
+
+    render(<SharedSubscriptionsSection assetAccounts={sampleAssetAccounts} />);
+
+    const configureButtons = await screen.findAllByRole('button', {
+      name: 'Configure Spotify',
+    });
+    fireEvent.click(configureButtons[0]);
+    const dialog = await screen.findByRole('dialog');
+    const modal = within(dialog);
+
+    expect(modal.getByText('1 / 6 people')).toBeTruthy();
+    expect(modal.getByText('5 spots left')).toBeTruthy();
+
+    for (const id of [1, 2, 3, 4, 5]) {
+      fireEvent.click(modal.getByRole('checkbox', { name: `Include Person ${id}` }));
+    }
+
+    expect(modal.getByText('6 / 6 people')).toBeTruthy();
+    expect(modal.getByText('You + 5 shared')).toBeTruthy();
+    expect(modal.getByText('Max 6 reached')).toBeTruthy();
+    expect(
+      modal.getByText(/Maximum of 6 participants reached \(You \+ 5 shared\)/i)
+    ).toBeTruthy();
+
+    const sixthCheckbox = modal.getByRole('checkbox', {
+      name: 'Include Person 6',
+    }) as HTMLInputElement;
+    expect(sixthCheckbox.disabled).toBe(true);
+
+    // Selected checkboxes stay enabled so the user can uncheck a member to swap
+    fireEvent.click(modal.getByRole('checkbox', { name: 'Include Person 1' }));
+    expect(modal.getByText('5 / 6 people')).toBeTruthy();
+    expect(modal.getByText('1 spot left')).toBeTruthy();
+    expect(
+      (modal.getByRole('checkbox', { name: 'Include Person 6' }) as HTMLInputElement)
+        .disabled
+    ).toBe(false);
+
+    fireEvent.click(modal.getByRole('checkbox', { name: 'Include Person 6' }));
+    expect(modal.getByText('6 / 6 people')).toBeTruthy();
   });
 });
