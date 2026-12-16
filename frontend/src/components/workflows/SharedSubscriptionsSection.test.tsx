@@ -631,29 +631,31 @@ describe('SharedSubscriptionsSection', () => {
     fireEvent.click(iouCatOption);
 
     fireEvent.click(modal.getByRole('checkbox', { name: 'Include Martina Puccio' }));
+    expect(modal.getByText('Selected (1) — pinned')).toBeTruthy();
 
-    // Filter shared members by IOU account name without losing Martina's selection
+    // Filter shared members by IOU account name: Martina stays pinned at top while Enrico is filtered out
     const memberFilterInput = modal.getByLabelText(
       'Filter shared members by name or IOU account'
     );
     fireEvent.change(memberFilterInput, { target: { value: 'IOU Riccardo' } });
-    expect(modal.queryByRole('checkbox', { name: 'Include Martina Puccio' })).toBeNull();
-    expect(modal.getByText('Showing 1 of 3 • 1 selected')).toBeTruthy();
+    expect(modal.getByRole('checkbox', { name: 'Include Martina Puccio' })).toBeTruthy();
+    expect(modal.queryByRole('checkbox', { name: 'Include Enrico Casella' })).toBeNull();
+    expect(modal.getByText('Showing 1 available match (1 selected)')).toBeTruthy();
 
     fireEvent.click(modal.getByRole('checkbox', { name: 'Include Riccardo' }));
     fireEvent.change(modal.getByLabelText('Shares for Riccardo'), {
       target: { value: '2' },
     });
+    expect(modal.getByText('Selected (2) — pinned')).toBeTruthy();
 
     fireEvent.click(modal.getByRole('button', { name: 'Clear member filter' }));
-    expect(modal.getByRole('checkbox', { name: 'Include Martina Puccio' })).toBeTruthy();
-    expect(modal.getByText('2 selected')).toBeTruthy();
+    expect(modal.getByRole('checkbox', { name: 'Include Enrico Casella' })).toBeTruthy();
 
     const personalTagsInput = modal.getByRole('combobox', {
       name: /Personal Split Tags/i,
     });
     fireEvent.focus(personalTagsInput);
-    const personalTagsListbox = await modal.findByRole('listbox', {
+    const personalTagsListbox = await screen.findByRole('listbox', {
       name: 'Personal Split Tags suggestions',
     });
     const appleTagOption = await within(personalTagsListbox).findByRole('option', {
@@ -665,7 +667,7 @@ describe('SharedSubscriptionsSection', () => {
       name: /Member IOU Split Tags/i,
     });
     fireEvent.focus(memberTagsInput);
-    const memberTagsListbox = await modal.findByRole('listbox', {
+    const memberTagsListbox = await screen.findByRole('listbox', {
       name: 'Member IOU Split Tags suggestions',
     });
     const splitwiseTagOption = await within(memberTagsListbox).findByRole('option', {

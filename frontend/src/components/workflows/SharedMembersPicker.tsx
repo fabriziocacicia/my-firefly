@@ -1,0 +1,339 @@
+import React, { useState } from 'react';
+import { AlertTriangle, CheckCircle2, Pin, Search, Users, X } from 'lucide-react';
+import { Person } from '../../types';
+import { formatCents, getPersonLiabilityForCurrency } from './subscriptionUtils';
+
+export interface SharedMembersPickerProps {
+  people: Person[];
+  currencyCode: string;
+  memberWeights: Record<number, string>;
+  totalAmountCents: number | null;
+  selfWeight: number;
+  defaultRoundingTargetPersonId: number | null;
+  onToggleMember: (person: Person, checked: boolean) => void;
+  onChangeWeight: (personId: number, weightValue: string) => void;
+}
+
+function estimateMemberShareCents(
+  memberWeight: number,
+  totalAmountCents: number | null,
+  totalWeight: number,
+  isDefaultRoundingRecipient: boolean,
+  totalRemainderCents: number
+): number | null {
+  if (!totalAmountCents || totalAmountCents <= 0 || totalWeight <= 0 || memberWeight <= 0) {
+    return null;
+  }
+  const unitCeil = Math.ceil(totalAmountCents / totalWeight);
+  let share = memberWeight * unitCeil;
+  if (isDefaultRoundingRecipient) {
+    share -= totalRemainderCents;
+  }
+  return share > 0 ? share : null;
+}
+
+export const SharedMembersPicker: React.FC<SharedMembersPickerProps> = ({
+  people,
+  currencyCode,
+  memberWeights,
+  totalAmountCents,
+  selfWeight,
+  defaultRoundingTargetPersonId,
+  onToggleMember,
+  onChangeWeight,
+}) => {
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const selectedPeople = people.filter((person) => memberWeights[person.id] !== undefined);
+  const unselectedPeople = people.filter((person) => memberWeights[person.id] === undefined);
+
+  const safeSelfWeight = Number.isInteger(selfWeight) && selfWeight >= 1 ? selfWeight : 1;
+  const totalSelectedMemberWeight = selectedPeople.reduce((acc, person) => {
+    const parsed = Number(memberWeights[person.id]);
+    return acc + (Number.isInteger(parsed) && parsed >= 1 ? parsed : 1);
+  }, 0);
+  const totalShares = safeSelfWeight + totalSelectedMemberWeight;
+  const unitCeil =
+    totalAmountCents && totalAmountCents > 0 && totalShares > 0
+      ? Math.ceil(totalAmountCents / totalShares)
+      : 0;
+  const totalRemainderCents =
+    totalAmountCents && totalAmountCents > 0 ? unitCeil * totalShares - totalAmountCents : 0;
+
+  const trimmedQuery = searchQuery.trim();
+  const queryLower = trimmedQuery.toLowerCase();
+
+  const matchesSearch = (person: Person): boolean => {
+    if (!queryLower) return true;
+    const liability = getPersonLiabilityForCurrency(person, currencyCode);
+    const iouLabel = liability
+      ? liability.account_name || `#${liability.firefly_account_id}`
+      : '';
+    return (
+      person.display_name.toLowerCase().includes(queryLower) ||
+      iouLabel.toLowerCase().includes(queryLower)
+    );
+  };
+
+  const filteredUnselected = unselectedPeople.filter(matchesSearch);
+  const availableMatches = filteredUnselected.filter((person) => {
+    const liability = getPersonLiabilityForCurrency(person, currencyCode);
+    return liability !== null && liability.active !== false;
+  });
+  const unavailableMatches = filteredUnselected.filter((person) => {
+    const liability = getPersonLiabilityForCurrency(person, currencyCode);
+    return liability === null || liability.active === false;
+  });
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-slate-800 inline-flex items-center space-x-1.5">
+          <Users className="w-3.5 h-3.5 text-indigo-600" />
+          <span>Co-Subscribers ({currencyCode} IOU)</span>
+        </span>
+        <span className="text-[11px] font-medium text-slate-600">
+          You {safeSelfWeight}x + {selectedPeople.length} member
+          {selectedPeople.length === 1 ? '' : 's'} • {totalShares} total shares
+        </span>
+      </div>
+
+      {people.length === 0 ? (
+        <div
+          role="status"
+          className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600"
+        >
+          No people found yet. Create people and link their {currencyCode} IOU liability
+          accounts in <strong>Accounts &amp; Chains → People</strong>.
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {/* Pinned Selected Co-Subscribers */}
+          {selectedPeople.length > 0 && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 overflow-hidden">
+              <div className="px-3 py-1.5 bg-indigo-50/90 border-b border-indigo-200/80 flex items-center justify-between text-[11px] font-semibold text-indigo-900">
+                <span className="inline-flex items-center space-x-1.5">
+                  <Pin className="w-3 h-3 text-indigo-600" />
+                  <span>Selected ({selectedPeople.length}) — pinned</span>
+                </span>
+                {totalAmountCents !== null && totalAmountCents > 0 && (
+                  <span className="text-indigo-700 font-medium">Estimated split</span>
+                )}
+              </div>
+
+              <div className="divide-y divide-indigo-100 bg-white/80 max-h-48 overflow-y-auto">
+                {selectedPeople.map((person) => {
+                  const liability = getPersonLiabilityForCurrency(person, currencyCode);
+                  const hasValidLiability =
+                    liability !== null && liability.active !== false;
+                  const parsedWeight = Number(memberWeights[person.id]);
+                  const estimatedCents = estimateMemberShareCents(
+                    Number.isInteger(parsedWeight) && parsedWeight >= 1 ? parsedWeight : 0,
+                    totalAmountCents,
+                    totalShares,
+                    defaultRoundingTargetPersonId === person.id,
+                    totalRemainderCents
+                  );
+
+                  return (
+                    <div
+                      key={person.id}
+                      className="px-3 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5"
+                    >
+                      <label className="flex items-start space-x-2.5 flex-1 min-w-0 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={true}
+                          onChange={(e) => onToggleMember(person, e.target.checked)}
+                          aria-label={`Include ${person.display_name}`}
+                          className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span className="min-w-0 block">
+                          <span className="block text-xs font-semibold text-slate-900 truncate">
+                            {person.display_name}
+                          </span>
+                          {hasValidLiability ? (
+                            <span className="block text-[11px] text-emerald-700 truncate">
+                              IOU: {liability.account_name || `#${liability.firefly_account_id}`}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center space-x-1 text-[11px] text-amber-800">
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span>
+                                Inactive or missing {currencyCode} IOU — uncheck or fix in People
+                              </span>
+                            </span>
+                          )}
+                        </span>
+                      </label>
+
+                      <div className="flex items-center space-x-2 shrink-0">
+                        <label
+                          htmlFor={`member-weight-${person.id}`}
+                          className="text-[11px] text-slate-600"
+                        >
+                          Shares
+                        </label>
+                        <input
+                          id={`member-weight-${person.id}`}
+                          type="number"
+                          min={1}
+                          step={1}
+                          value={memberWeights[person.id]}
+                          onChange={(e) => onChangeWeight(person.id, e.target.value)}
+                          aria-label={`Shares for ${person.display_name}`}
+                          className="w-16 px-2 py-1 border border-slate-300 bg-white rounded-md text-xs text-center font-semibold focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
+                        />
+                        {estimatedCents !== null && (
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-semibold tabular-nums min-w-[4.25rem] text-right">
+                            ~{formatCents(estimatedCents)}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onToggleMember(person, false)}
+                          aria-label={`Remove ${person.display_name}`}
+                          className="p-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Filter & Unselected People Directory */}
+          <div className="space-y-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5 pointer-events-none" />
+              <input
+                id="sub-config-member-filter"
+                type="text"
+                aria-label="Filter shared members by name or IOU account"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && searchQuery) {
+                    e.preventDefault();
+                    e.nativeEvent.preventDefault?.();
+                    setSearchQuery('');
+                  } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                  }
+                }}
+                placeholder="Search people or IOU accounts to add..."
+                className="w-full pl-8 pr-8 py-1.5 border border-slate-300 bg-white rounded-lg text-xs focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear member filter"
+                  className="absolute right-2 top-1.5 p-0.5 text-slate-400 hover:text-slate-600 rounded"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {trimmedQuery && (
+              <div className="text-[11px] text-slate-500">
+                Showing {filteredUnselected.length} available match
+                {filteredUnselected.length === 1 ? '' : 'es'} ({selectedPeople.length} selected)
+              </div>
+            )}
+
+            {unselectedPeople.length === 0 ? (
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-center space-x-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>All people from your directory are already selected above.</span>
+              </div>
+            ) : filteredUnselected.length === 0 ? (
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-center justify-between gap-2">
+                <span>No other people match &quot;{trimmedQuery}&quot;.</span>
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="text-indigo-600 hover:text-indigo-800 font-semibold shrink-0"
+                >
+                  Clear filter
+                </button>
+              </div>
+            ) : (
+              <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 max-h-48 overflow-y-auto bg-white">
+                {availableMatches.map((person) => {
+                  const liability = getPersonLiabilityForCurrency(person, currencyCode);
+                  return (
+                    <label
+                      key={person.id}
+                      className="px-3 py-2 flex items-start space-x-2.5 cursor-pointer hover:bg-slate-50/80 transition"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={false}
+                        onChange={(e) => onToggleMember(person, e.target.checked)}
+                        aria-label={`Include ${person.display_name}`}
+                        className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span className="min-w-0 block">
+                        <span className="block text-xs font-semibold text-slate-800 truncate">
+                          {person.display_name}
+                        </span>
+                        <span className="block text-[11px] text-emerald-700 truncate">
+                          IOU:{' '}
+                          {liability?.account_name ||
+                            (liability ? `#${liability.firefly_account_id}` : '')}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })}
+
+                {unavailableMatches.length > 0 && (
+                  <div className="px-3 py-1.5 bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    Missing or Inactive {currencyCode} IOU
+                  </div>
+                )}
+
+                {unavailableMatches.map((person) => {
+                  const liability = getPersonLiabilityForCurrency(person, currencyCode);
+                  return (
+                    <label
+                      key={person.id}
+                      className="px-3 py-2 flex items-start space-x-2.5 opacity-75 bg-slate-50/40 cursor-not-allowed"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={false}
+                        disabled={true}
+                        onChange={() => undefined}
+                        aria-label={`Include ${person.display_name}`}
+                        className="mt-0.5 rounded border-slate-300 text-slate-400"
+                      />
+                      <span className="min-w-0 block">
+                        <span className="block text-xs font-semibold text-slate-700 truncate">
+                          {person.display_name}
+                        </span>
+                        <span className="inline-flex items-center space-x-1 text-[11px] text-amber-800">
+                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                          <span>
+                            {liability
+                              ? `Inactive ${currencyCode} IOU — update in Accounts & Chains → People`
+                              : `No ${currencyCode} IOU linked — configure in Accounts & Chains → People`}
+                          </span>
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
