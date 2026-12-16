@@ -528,16 +528,6 @@ export const api = {
       total_amount: number;
       description?: string;
     }) => request<any>('/workflows/meal-voucher-split', { method: 'POST', body: JSON.stringify(data) }),
-
-    familyPlan: (data: {
-      purchase_date: string;
-      service_name: string;
-      month_label: string;
-      source_account_id: number;
-      expense_account_id: number;
-      total_amount: number;
-      notes?: string;
-    }) => request<any>('/workflows/family-plan-entry', { method: 'POST', body: JSON.stringify(data) }),
   },
 
   sharedSubscriptions: {
