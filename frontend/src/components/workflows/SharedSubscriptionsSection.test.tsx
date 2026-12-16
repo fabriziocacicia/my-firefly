@@ -630,8 +630,13 @@ describe('SharedSubscriptionsSection', () => {
     });
     fireEvent.click(iouCatOption);
 
+    expect(modal.getByText('1 person total')).toBeTruthy();
+    expect(modal.getByText('You + 0 shared')).toBeTruthy();
+
     fireEvent.click(modal.getByRole('checkbox', { name: 'Include Martina Puccio' }));
     expect(modal.getByText('Selected (1) — pinned')).toBeTruthy();
+    expect(modal.getByText('2 people total')).toBeTruthy();
+    expect(modal.getByText('You + 1 shared')).toBeTruthy();
 
     // Filter shared members by IOU account name: Martina stays pinned at top while Enrico is filtered out
     const memberFilterInput = modal.getByLabelText(
@@ -647,6 +652,8 @@ describe('SharedSubscriptionsSection', () => {
       target: { value: '2' },
     });
     expect(modal.getByText('Selected (2) — pinned')).toBeTruthy();
+    expect(modal.getByText('3 people total')).toBeTruthy();
+    expect(modal.getByText('You + 2 shared')).toBeTruthy();
 
     fireEvent.click(modal.getByRole('button', { name: 'Clear member filter' }));
     expect(modal.getByRole('checkbox', { name: 'Include Enrico Casella' })).toBeTruthy();

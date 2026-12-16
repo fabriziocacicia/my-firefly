@@ -592,12 +592,18 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
         </form>
 
         <div className="px-6 py-4 border-t border-slate-100 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-slate-600 font-medium">
-            {parsedTotalCents !== null && parsedTotalCents > 0
-              ? `${formatCents(parsedTotalCents)} • `
-              : ''}
-            {totalShares} share{totalShares === 1 ? '' : 's'} • {selectedPeople.length} member
-            {selectedPeople.length === 1 ? '' : 's'}
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700">
+            <span className="px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-900 font-bold tabular-nums">
+              {1 + selectedPeople.length}{' '}
+              {1 + selectedPeople.length === 1 ? 'person' : 'people'} (You +{' '}
+              {selectedPeople.length})
+            </span>
+            <span className="font-medium text-slate-600">
+              {parsedTotalCents !== null && parsedTotalCents > 0
+                ? `${formatCents(parsedTotalCents)} • `
+                : ''}
+              {totalShares} {totalShares === 1 ? 'share' : 'shares'}
+            </span>
           </div>
           <div className="flex items-center space-x-2">
             <button
