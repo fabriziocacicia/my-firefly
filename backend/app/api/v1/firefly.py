@@ -462,8 +462,12 @@ async def list_firefly_categories():
         results: List[FireflyCategoryBrief] = []
         for cat in categories:
             try:
+                if not isinstance(cat, dict):
+                    continue
                 cat_id = int(cat.get("id"))
-                name = str(cat.get("attributes", {}).get("name") or "").strip()
+                raw_attr = cat.get("attributes")
+                attr = raw_attr if isinstance(raw_attr, dict) else {}
+                name = str(attr.get("name") or "").strip()
                 if not name:
                     continue
                 results.append(FireflyCategoryBrief(id=cat_id, name=name))

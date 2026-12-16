@@ -535,8 +535,11 @@ describe('SharedSubscriptionsSection', () => {
       if (req.url === '/api/v1/firefly/bills' && req.method === 'GET') {
         return jsonResponse(sampleBills);
       }
-      if (req.url === '/api/v1/categories' && req.method === 'GET') {
-        return jsonResponse(['Cloud', 'Abbonamenti', 'Spese Condivise']);
+      if (req.url === '/api/v1/firefly/categories' && req.method === 'GET') {
+        return jsonResponse([
+          { id: 10, name: 'Subscriptions' },
+          { id: 11, name: 'Purchase for others' },
+        ]);
       }
       if (req.url.startsWith('/api/v1/firefly/expense-accounts/search')) {
         const results: FireflyExpenseAccountBrief[] = [{ id: 501, name: 'Apple' }];
@@ -602,6 +605,24 @@ describe('SharedSubscriptionsSection', () => {
       target: { value: '201' },
     });
 
+    const personalCatInput = modal.getByRole('combobox', {
+      name: /Personal Split Category/i,
+    });
+    fireEvent.focus(personalCatInput);
+    const subsCatOption = await modal.findByRole('option', {
+      name: 'Subscriptions',
+    });
+    fireEvent.click(subsCatOption);
+
+    const memberCatInput = modal.getByRole('combobox', {
+      name: /Member IOU Split Category/i,
+    });
+    fireEvent.focus(memberCatInput);
+    const iouCatOption = await modal.findByRole('option', {
+      name: 'Purchase for others',
+    });
+    fireEvent.click(iouCatOption);
+
     fireEvent.click(modal.getByRole('checkbox', { name: 'Include Martina Puccio' }));
     fireEvent.click(modal.getByRole('checkbox', { name: 'Include Riccardo' }));
     fireEvent.change(modal.getByLabelText('Shares for Riccardo'), {
@@ -632,8 +653,8 @@ describe('SharedSubscriptionsSection', () => {
         personal_expense_account_id: 501,
         bill_id: 302,
         credit_asset_account_id: 201,
-        personal_category_name: null,
-        member_category_name: null,
+        personal_category_name: 'Subscriptions',
+        member_category_name: 'Purchase for others',
         personal_tags: ['apple'],
         member_tags: [],
         members: [
@@ -641,6 +662,7 @@ describe('SharedSubscriptionsSection', () => {
           { person_id: 2, weight: 2 },
         ],
       });
+      expect(recorded.some((r) => r.url === '/api/v1/categories')).toBe(false);
     });
 
     await waitFor(() => {
@@ -655,7 +677,7 @@ describe('SharedSubscriptionsSection', () => {
       if (req.url === '/api/v1/shared-subscriptions') return jsonResponse(subs);
       if (req.url === '/api/v1/people') return jsonResponse(samplePeople);
       if (req.url === '/api/v1/firefly/bills') return jsonResponse(sampleBills);
-      if (req.url === '/api/v1/categories') return jsonResponse([]);
+      if (req.url === '/api/v1/firefly/categories') return jsonResponse([]);
       if (req.url === '/api/v1/shared-subscriptions/spotify/preview') {
         return jsonResponse(
           buildPreviewFromRequest('spotify', req.body as SubscriptionPreviewRequest)
@@ -723,7 +745,7 @@ describe('SharedSubscriptionsSection', () => {
       if (req.url === '/api/v1/shared-subscriptions') return jsonResponse(subs);
       if (req.url === '/api/v1/people') return jsonResponse(samplePeople);
       if (req.url === '/api/v1/firefly/bills') return jsonResponse(sampleBills);
-      if (req.url === '/api/v1/categories') return jsonResponse([]);
+      if (req.url === '/api/v1/firefly/categories') return jsonResponse([]);
       if (req.url === '/api/v1/shared-subscriptions/spotify/preview') {
         return jsonResponse(
           buildPreviewFromRequest('spotify', req.body as SubscriptionPreviewRequest)
@@ -772,7 +794,7 @@ describe('SharedSubscriptionsSection', () => {
       if (req.url === '/api/v1/shared-subscriptions') return jsonResponse([currentSub]);
       if (req.url === '/api/v1/people') return jsonResponse(samplePeople);
       if (req.url === '/api/v1/firefly/bills') return jsonResponse(sampleBills);
-      if (req.url === '/api/v1/categories') return jsonResponse([]);
+      if (req.url === '/api/v1/firefly/categories') return jsonResponse([]);
       if (req.url === '/api/v1/shared-subscriptions/icloud/preview') {
         const body = req.body as SubscriptionPreviewRequest;
         return jsonResponse(
@@ -906,7 +928,7 @@ describe('SharedSubscriptionsSection', () => {
       if (req.url === '/api/v1/shared-subscriptions') return jsonResponse([icloud]);
       if (req.url === '/api/v1/people') return jsonResponse(samplePeople);
       if (req.url === '/api/v1/firefly/bills') return jsonResponse(sampleBills);
-      if (req.url === '/api/v1/categories') return jsonResponse([]);
+      if (req.url === '/api/v1/firefly/categories') return jsonResponse([]);
       if (req.url === '/api/v1/shared-subscriptions/icloud/preview') {
         return jsonResponse(
           buildPreviewFromRequest('icloud', req.body as SubscriptionPreviewRequest)
@@ -945,7 +967,7 @@ describe('SharedSubscriptionsSection', () => {
         return jsonResponse({ detail: 'Database locked' }, 500);
       }
       if (req.url === '/api/v1/firefly/bills') return jsonResponse(sampleBills);
-      if (req.url === '/api/v1/categories') return jsonResponse([]);
+      if (req.url === '/api/v1/firefly/categories') return jsonResponse([]);
       if (req.url === '/api/v1/shared-subscriptions/spotify/preview') {
         return jsonResponse(
           buildPreviewFromRequest('spotify', req.body as SubscriptionPreviewRequest)

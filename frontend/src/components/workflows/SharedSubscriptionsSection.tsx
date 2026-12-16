@@ -50,7 +50,7 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
         api.sharedSubscriptions.list(),
         api.people.list(),
         api.firefly.getBills(false),
-        api.categories.list(),
+        api.firefly.getCategories(),
       ]);
 
       if (seq !== requestSeqRef.current) {
@@ -91,7 +91,9 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
         warnings.push('Firefly bills list could not be loaded.');
       }
       if (catsRes.status === 'fulfilled') {
-        setCategories(catsRes.value);
+        setCategories(catsRes.value.map((cat) => cat.name));
+      } else {
+        warnings.push('Firefly categories list could not be loaded.');
       }
       if (warnings.length > 0) {
         setWarningMessage(warnings.join(' '));

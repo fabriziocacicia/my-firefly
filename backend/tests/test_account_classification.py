@@ -804,6 +804,27 @@ class AccountClassificationApiTests(unittest.TestCase):
         mock_bills.side_effect = RuntimeError("Firefly offline")
         self.assertEqual(self.client.get("/api/v1/firefly/bills").status_code, 502)
 
+    @patch("app.api.v1.firefly.firefly_client.get_all_categories")
+    def test_list_firefly_categories_sorts_handles_null_attributes_and_502(self, mock_cats):
+        mock_cats.return_value = [
+            {"id": "2", "attributes": {"name": "Subscriptions"}},
+            {"id": "3", "attributes": None},
+            {"id": "1", "attributes": {"name": "Purchase for others"}},
+        ]
+
+        res = self.client.get("/api/v1/firefly/categories")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(
+            res.json(),
+            [
+                {"id": 1, "name": "Purchase for others"},
+                {"id": 2, "name": "Subscriptions"},
+            ],
+        )
+
+        mock_cats.side_effect = RuntimeError("Firefly offline")
+        self.assertEqual(self.client.get("/api/v1/firefly/categories").status_code, 502)
+
 
 if __name__ == "__main__":
     unittest.main()

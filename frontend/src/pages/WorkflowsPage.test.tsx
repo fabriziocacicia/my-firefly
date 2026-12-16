@@ -64,7 +64,7 @@ describe('WorkflowsPage', () => {
         if (url === '/api/v1/shared-subscriptions') return jsonResponse([]);
         if (url === '/api/v1/people') return jsonResponse([]);
         if (url === '/api/v1/firefly/bills') return jsonResponse([]);
-        if (url === '/api/v1/categories') return jsonResponse([]);
+        if (url === '/api/v1/firefly/categories') return jsonResponse([]);
         if (url.startsWith('/api/v1/firefly/expense-accounts/search')) {
           return jsonResponse([{ id: 301, name: 'Esselunga' }]);
         }
