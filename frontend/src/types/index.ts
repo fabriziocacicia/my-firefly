@@ -867,3 +867,179 @@ export interface PersonSuggestion {
   suggested_name: string;
   accounts: PersonSuggestedAccount[];
 }
+
+export interface FireflyBillBrief {
+  id: number;
+  name: string;
+  active: boolean;
+  amount_min?: string | null;
+  amount_max?: string | null;
+  currency_code?: string | null;
+  repeat_freq?: string | null;
+}
+
+export interface SharedSubscriptionMemberConfigItem {
+  person_id: number;
+  weight: number;
+}
+
+export interface SharedSubscriptionConfigUpdate {
+  currency_code: string;
+  total_amount_cents: number;
+  self_weight: number;
+  default_rounding_target_person_id: number | null;
+  personal_expense_account_id: number;
+  bill_id: number | null;
+  credit_asset_account_id: number | null;
+  personal_category_name: string | null;
+  member_category_name: string | null;
+  personal_tags: string[];
+  member_tags: string[];
+  members: SharedSubscriptionMemberConfigItem[];
+}
+
+export interface SharedSubscriptionMember {
+  person_id: number;
+  display_name: string;
+  weight: number;
+  sort_order: number;
+  liability_account_id: number | null;
+  liability_account_name: string | null;
+  has_valid_liability: boolean;
+}
+
+export interface SharedSubscription {
+  id: number;
+  slug: string;
+  display_name: string;
+  title_template: string;
+  default_month_offset: number;
+  supports_mixed_credit: boolean;
+  currency_code: string;
+  total_amount_cents: number;
+  self_weight: number;
+  default_rounding_target_person_id: number | null;
+  personal_expense_account_id: number | null;
+  personal_expense_account_name: string | null;
+  bill_id: number | null;
+  bill_name: string | null;
+  credit_asset_account_id: number | null;
+  credit_asset_account_name: string | null;
+  live_credit_balance_cents: number | null;
+  last_fallback_asset_account_id: number | null;
+  last_fallback_asset_account_name: string | null;
+  personal_category_name: string | null;
+  member_category_name: string | null;
+  personal_tags: string[];
+  member_tags: string[];
+  is_configured: boolean;
+  missing_config_reasons: string[];
+  firefly_enriched: boolean;
+  members: SharedSubscriptionMember[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MonthlyMemberOverride {
+  person_id: number;
+  weight: number;
+}
+
+export interface SubscriptionPreviewRequest {
+  charge_date: string;
+  charge_time: string;
+  billing_month: number;
+  billing_year: number;
+  fallback_asset_account_id?: number | null;
+  credit_amount_cents: number;
+  rounding_target_person_id?: number | null;
+  override_total_amount_cents?: number | null;
+  override_self_weight?: number | null;
+  member_overrides?: MonthlyMemberOverride[] | null;
+}
+
+export interface SubscriptionExecuteRequest extends SubscriptionPreviewRequest {
+  allow_duplicate: boolean;
+}
+
+export interface ParticipantShare {
+  recipient_key: string;
+  person_id: number | null;
+  display_name: string;
+  weight: number;
+  amount_cents: number;
+  is_rounding_recipient: boolean;
+  destination_account_id: number;
+  destination_account_name: string;
+  is_self: boolean;
+}
+
+export interface PlannedSplit {
+  recipient_key: string;
+  display_name: string;
+  is_self: boolean;
+  amount_cents: number;
+  destination_account_id: number;
+  destination_account_name: string;
+  category_name?: string | null;
+  bill_id?: number | null;
+  tags: string[];
+}
+
+export interface PlannedTransactionGroup {
+  role: 'credit' | 'card';
+  source_account_id: number;
+  source_account_name: string;
+  total_cents: number;
+  splits: PlannedSplit[];
+}
+
+export interface PlannerWarning {
+  code: string;
+  message: string;
+}
+
+export interface DuplicateMatch {
+  transaction_group_id: number;
+  date: string;
+  amount: string;
+  description: string;
+  source_name?: string | null;
+}
+
+export interface SubscriptionPreviewResponse {
+  description: string;
+  charge_timestamp: string;
+  total_amount_cents: number;
+  credit_amount_cents: number;
+  card_amount_cents: number;
+  unit_ceil_cents: number;
+  remainder_cents: number;
+  active_rounding_target_person_id: number | null;
+  shares: ParticipantShare[];
+  planned_transactions: PlannedTransactionGroup[];
+  warnings: PlannerWarning[];
+  duplicate_matches: DuplicateMatch[];
+  requires_duplicate_confirmation: boolean;
+}
+
+export interface CreatedTransactionSummary {
+  role: 'credit' | 'card';
+  firefly_transaction_id?: number | null;
+  source_account_id: number;
+  source_account_name: string;
+  total_cents: number;
+  split_count: number;
+}
+
+export interface SubscriptionExecuteResponse {
+  slug: string;
+  description: string;
+  charge_timestamp: string;
+  total_amount_cents: number;
+  credit_amount_cents: number;
+  card_amount_cents: number;
+  transactions_created: number;
+  created_transactions: CreatedTransactionSummary[];
+  warnings: PlannerWarning[];
+}

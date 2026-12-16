@@ -11,7 +11,10 @@ import {
   ProductPriceHistoryResponse, ReceiptCreatePayload, ReceiptRecord, ReceiptAttachment,
   MusicStoreInfo, MusicOrderParseResponse, MusicOrderCreateRequest, MusicOrderRead,
   MusicOrderUpdateRequest, MusicOrderSyncResponse,
-  Person, PersonCreatePayload, PersonUpdatePayload, PersonAccountLinkCreate, PersonSuggestion
+  Person, PersonCreatePayload, PersonUpdatePayload, PersonAccountLinkCreate, PersonSuggestion,
+  FireflyBillBrief, SharedSubscription, SharedSubscriptionConfigUpdate,
+  SubscriptionPreviewRequest, SubscriptionPreviewResponse,
+  SubscriptionExecuteRequest, SubscriptionExecuteResponse
 } from '../types';
 
 const BASE_URL = '/api/v1';
@@ -91,6 +94,10 @@ export const api = {
       ),
     getLiabilityAccounts: () => request<FireflyLiabilityAccount[]>('/firefly/liability-accounts'),
     getCategories: () => request<FireflyCategoryBrief[]>('/firefly/categories'),
+    getBills: (includeInactive: boolean = false) =>
+      request<FireflyBillBrief[]>(
+        includeInactive ? '/firefly/bills?include_inactive=true' : '/firefly/bills'
+      ),
   },
 
   assetAccounts: {
@@ -531,6 +538,34 @@ export const api = {
       total_amount: number;
       notes?: string;
     }) => request<any>('/workflows/family-plan-entry', { method: 'POST', body: JSON.stringify(data) }),
+  },
+
+  sharedSubscriptions: {
+    list: () => request<SharedSubscription[]>('/shared-subscriptions'),
+    get: (slug: string) =>
+      request<SharedSubscription>(`/shared-subscriptions/${encodeURIComponent(slug)}`),
+    update: (slug: string, data: SharedSubscriptionConfigUpdate) =>
+      request<SharedSubscription>(`/shared-subscriptions/${encodeURIComponent(slug)}`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      }),
+    preview: (slug: string, data: SubscriptionPreviewRequest, signal?: AbortSignal) =>
+      request<SubscriptionPreviewResponse>(
+        `/shared-subscriptions/${encodeURIComponent(slug)}/preview`,
+        {
+          method: 'POST',
+          body: JSON.stringify(data),
+          ...(signal ? { signal } : {}),
+        }
+      ),
+    execute: (slug: string, data: SubscriptionExecuteRequest) =>
+      request<SubscriptionExecuteResponse>(
+        `/shared-subscriptions/${encodeURIComponent(slug)}/execute`,
+        {
+          method: 'POST',
+          body: JSON.stringify(data),
+        }
+      ),
   },
 
   musicOrders: {
