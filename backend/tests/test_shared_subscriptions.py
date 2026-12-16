@@ -4,10 +4,12 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
-from app.core.database import configure_sqlite_pragmas
+from app.core.database import configure_sqlite_pragmas, get_session
+from app.main import app
 from app.models.person import Person, PersonAccountLink, PersonAccountType
 from app.models.shared_subscription import SharedSubscription, SharedSubscriptionMember
 from app.services.shared_subscriptions import (
@@ -429,6 +431,468 @@ class SharedSubscriptionMathAndConfigTests(unittest.IsolatedAsyncioTestCase):
                         members=[],
                     )
                 self.assertEqual(ctx_502.exception.status_code, 502)
+
+
+class SharedSubscriptionApiTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        configure_sqlite_pragmas(self.engine, foreign_keys=True)
+        SQLModel.metadata.create_all(self.engine)
+
+        def override_get_session():
+            with Session(self.engine) as session:
+                yield session
+
+        app.dependency_overrides[get_session] = override_get_session
+        self.client = TestClient(app)
+
+        with Session(self.engine) as session:
+            self.people_ids: dict[str, int] = {}
+            people_specs = [
+                ("Martina Puccio", 6291689),
+                ("Riccardo", 6291683),
+                ("Davide Lauricella", 6291695),
+                ("Enrico Casella", 6291662),
+                ("Marco", 6291680),
+            ]
+            for name, liab_id in people_specs:
+                p = Person(display_name=name, normalized_name=name.lower())
+                session.add(p)
+                session.flush()
+                session.add(
+                    PersonAccountLink(
+                        firefly_account_id=liab_id,
+                        person_id=p.id,
+                        account_type=PersonAccountType.LIABILITY,
+                        currency_code="EUR",
+                    )
+                )
+                self.people_ids[name] = p.id
+            session.commit()
+
+        self.firefly_accounts = {
+            53: {"id": "53", "attributes": {"type": "expense", "name": "Spotify"}},
+            64: {"id": "64", "attributes": {"type": "expense", "name": "Apple"}},
+            62: {
+                "id": "62",
+                "attributes": {
+                    "type": "asset",
+                    "name": "Apple App Store Balance",
+                    "current_balance": "1.00",
+                },
+            },
+            1: {"id": "1", "attributes": {"type": "asset", "name": "Revolut", "current_balance": "200.00"}},
+            2: {"id": "2", "attributes": {"type": "asset", "name": "Fineco", "current_balance": "500.00"}},
+            6291689: {"id": "6291689", "attributes": {"type": "liabilities", "name": "IOU Martina Puccio"}},
+            6291683: {"id": "6291683", "attributes": {"type": "liabilities", "name": "IOU Riccardo"}},
+            6291695: {"id": "6291695", "attributes": {"type": "liabilities", "name": "IOU Davide Lauricella"}},
+            6291662: {"id": "6291662", "attributes": {"type": "liabilities", "name": "IOU Enrico Casella"}},
+            6291680: {"id": "6291680", "attributes": {"type": "liabilities", "name": "IOU Marco"}},
+        }
+        self.firefly_bills = {
+            3: {"id": "3", "attributes": {"name": "Spotify Family"}},
+            7: {"id": "7", "attributes": {"name": "iCloud+ with 2TB storage"}},
+        }
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+        SQLModel.metadata.drop_all(self.engine)
+        self.engine.dispose()
+
+    def _mock_firefly(
+        self,
+        *,
+        search_results=None,
+        create_side_effect=None,
+    ):
+        accounts = self.firefly_accounts
+        bills = self.firefly_bills
+
+        async def get_account_by_id(account_id: int, expected_type=None):
+            acc = accounts.get(account_id)
+            if not acc:
+                return None
+            if expected_type and acc["attributes"]["type"] != expected_type:
+                return None
+            return acc
+
+        def by_type(acc_type: str):
+            return [a for a in accounts.values() if a["attributes"]["type"] == acc_type]
+
+        async def get_bill_by_id(bill_id: int):
+            return bills.get(bill_id)
+
+        if create_side_effect is None:
+            tx_counter = 1000
+
+            async def create_transaction(payload):
+                nonlocal tx_counter
+                tx_counter += 1
+                return {"data": {"id": str(tx_counter), "attributes": payload}}
+
+            create_mock = AsyncMock(side_effect=create_transaction)
+        else:
+            create_mock = AsyncMock(side_effect=create_side_effect)
+
+        return patch.multiple(
+            "app.services.shared_subscriptions.firefly_client",
+            get_account_by_id=AsyncMock(side_effect=get_account_by_id),
+            get_all_expense_accounts=AsyncMock(side_effect=lambda: by_type("expense")),
+            get_all_asset_accounts=AsyncMock(side_effect=lambda: by_type("asset")),
+            get_all_liability_accounts=AsyncMock(side_effect=lambda: by_type("liabilities")),
+            get_all_bills=AsyncMock(return_value=list(bills.values())),
+            get_bill_by_id=AsyncMock(side_effect=get_bill_by_id),
+            search_transactions=AsyncMock(
+                return_value={"data": search_results if search_results is not None else []}
+            ),
+            create_transaction=create_mock,
+        )
+
+    def test_list_unconfigured_and_graceful_firefly_degradation(self):
+        with self._mock_firefly():
+            res = self.client.get("/api/v1/shared-subscriptions")
+            self.assertEqual(res.status_code, 200)
+            items = res.json()
+            self.assertEqual([s["slug"] for s in items], ["spotify", "icloud"])
+            self.assertFalse(items[0]["is_configured"])
+            self.assertFalse(items[1]["is_configured"])
+            self.assertIn("Monthly total amount is not configured", items[0]["missing_config_reasons"])
+            self.assertEqual(self.client.get("/api/v1/shared-subscriptions/unknown").status_code, 404)
+
+            # Configure Spotify then verify GET degrades gracefully if Firefly is down
+            put_res = self.client.put(
+                "/api/v1/shared-subscriptions/spotify",
+                json={
+                    "currency_code": "EUR",
+                    "total_amount_cents": 2099,
+                    "self_weight": 1,
+                    "personal_expense_account_id": 53,
+                    "bill_id": 3,
+                    "personal_category_name": "Subscriptions",
+                    "member_category_name": "Purchase for others",
+                    "personal_tags": ["Subscription", "Spotify"],
+                    "member_tags": ["Splitwise", "Spotify"],
+                    "members": [{"person_id": self.people_ids["Martina Puccio"], "weight": 1}],
+                },
+            )
+            self.assertEqual(put_res.status_code, 200, put_res.text)
+
+        with patch(
+            "app.services.shared_subscriptions.firefly_client.get_all_expense_accounts",
+            new=AsyncMock(side_effect=httpx.ConnectError("offline")),
+        ):
+            offline = self.client.get("/api/v1/shared-subscriptions/spotify")
+            self.assertEqual(offline.status_code, 200)
+            body = offline.json()
+            self.assertFalse(body["firefly_enriched"])
+            self.assertIsNone(body["personal_expense_account_name"])
+            self.assertTrue(body["is_configured"])
+
+    def test_preview_overrides_rounding_shift_and_live_duplicate_check(self):
+        with self._mock_firefly():
+            self.client.put(
+                "/api/v1/shared-subscriptions/spotify",
+                json={
+                    "currency_code": "EUR",
+                    "total_amount_cents": 2099,
+                    "self_weight": 1,
+                    "personal_expense_account_id": 53,
+                    "bill_id": 3,
+                    "personal_category_name": "Subscriptions",
+                    "member_category_name": "Purchase for others",
+                    "personal_tags": ["Subscription", "Spotify"],
+                    "member_tags": ["Splitwise", "Spotify"],
+                    "members": [
+                        {"person_id": self.people_ids[n], "weight": 1}
+                        for n in (
+                            "Martina Puccio",
+                            "Riccardo",
+                            "Davide Lauricella",
+                            "Enrico Casella",
+                            "Marco",
+                        )
+                    ],
+                },
+            )
+
+            # Standard preview
+            prev = self.client.post(
+                "/api/v1/shared-subscriptions/spotify/preview",
+                json={
+                    "charge_date": "2026-12-02",
+                    "charge_time": "09:30",
+                    "billing_month": 12,
+                    "billing_year": 2026,
+                    "fallback_asset_account_id": 1,
+                    "credit_amount_cents": 0,
+                },
+            )
+            self.assertEqual(prev.status_code, 200, prev.text)
+            pdata = prev.json()
+            self.assertEqual(pdata["description"], "Abbonamento Spotify Dicembre 2026")
+            self.assertEqual(pdata["charge_timestamp"], "2026-12-02T09:30:00")
+            self.assertEqual(pdata["remainder_cents"], 1)
+            self.assertIsNone(pdata["active_rounding_target_person_id"])
+            self.assertEqual([s["amount_cents"] for s in pdata["shares"]], [349, 350, 350, 350, 350, 350])
+
+            # One-off override + shift -0.01 to Martina (does NOT mutate saved config)
+            martina_id = self.people_ids["Martina Puccio"]
+            marco_id = self.people_ids["Marco"]
+            override_prev = self.client.post(
+                "/api/v1/shared-subscriptions/spotify/preview",
+                json={
+                    "charge_date": "2026-12-02",
+                    "charge_time": "09:30",
+                    "billing_month": 12,
+                    "billing_year": 2026,
+                    "fallback_asset_account_id": 1,
+                    "rounding_target_person_id": martina_id,
+                    "override_total_amount_cents": 1999,
+                    "member_overrides": [
+                        {"person_id": self.people_ids["Martina Puccio"], "weight": 1},
+                        {"person_id": self.people_ids["Riccardo"], "weight": 1},
+                        {"person_id": self.people_ids["Davide Lauricella"], "weight": 1},
+                        {"person_id": self.people_ids["Enrico Casella"], "weight": 1},
+                        {"person_id": marco_id, "weight": 0},
+                    ],
+                },
+            )
+            self.assertEqual(override_prev.status_code, 200, override_prev.text)
+            odata = override_prev.json()
+            self.assertEqual(odata["active_rounding_target_person_id"], martina_id)
+            self.assertEqual([(s["display_name"], s["amount_cents"]) for s in odata["shares"]], [
+                ("You", 400),
+                ("Martina Puccio", 399),
+                ("Riccardo", 400),
+                ("Davide Lauricella", 400),
+                ("Enrico Casella", 400),
+            ])
+            # Saved config untouched
+            sub_after = self.client.get("/api/v1/shared-subscriptions/spotify").json()
+            self.assertEqual(sub_after["total_amount_cents"], 2099)
+            self.assertEqual(len(sub_after["members"]), 5)
+
+        # Duplicate detection surfaces exact group & ignores unrelated substring
+        dup_hits = [
+            {
+                "id": "888",
+                "attributes": {
+                    "group_title": "Abbonamento Spotify Dicembre 2026 (extra)",
+                    "transactions": [{"description": "Abbonamento Spotify Dicembre 2026 (extra)", "amount": "20.99", "date": "2026-12-02"}],
+                },
+            },
+            {
+                "id": "777",
+                "attributes": {
+                    "group_title": "Abbonamento Spotify Dicembre 2026",
+                    "transactions": [
+                        {"description": "Abbonamento Spotify Dicembre 2026", "amount": "3.49", "date": "2026-12-02", "source_name": "Revolut"},
+                        {"description": "Abbonamento Spotify Dicembre 2026", "amount": "17.50", "date": "2026-12-02", "source_name": "Revolut"},
+                    ],
+                },
+            },
+        ]
+        with self._mock_firefly(search_results=dup_hits):
+            dup_prev = self.client.post(
+                "/api/v1/shared-subscriptions/spotify/preview",
+                json={
+                    "charge_date": "2026-12-02",
+                    "charge_time": "09:30",
+                    "billing_month": 12,
+                    "billing_year": 2026,
+                    "fallback_asset_account_id": 1,
+                },
+            ).json()
+            self.assertTrue(dup_prev["requires_duplicate_confirmation"])
+            self.assertEqual(len(dup_prev["duplicate_matches"]), 1)
+            self.assertEqual(dup_prev["duplicate_matches"][0]["transaction_group_id"], 777)
+            self.assertEqual(dup_prev["duplicate_matches"][0]["amount"], "20.99")
+
+    def test_icloud_mixed_execute_duplicate_gate_partial_502_and_legacy_removal(self):
+        martina_id = self.people_ids["Martina Puccio"]
+        riccardo_id = self.people_ids["Riccardo"]
+
+        with self._mock_firefly():
+            self.client.put(
+                "/api/v1/shared-subscriptions/icloud",
+                json={
+                    "currency_code": "EUR",
+                    "total_amount_cents": 999,
+                    "self_weight": 1,
+                    "personal_expense_account_id": 64,
+                    "bill_id": 7,
+                    "credit_asset_account_id": 62,
+                    "personal_category_name": "Subscriptions",
+                    "member_category_name": "Purchase for others",
+                    "personal_tags": ["Subscription", "Apple", "iCloud"],
+                    "member_tags": ["Splitwise", "Apple", "iCloud"],
+                    "members": [
+                        {"person_id": martina_id, "weight": 1},
+                        {"person_id": riccardo_id, "weight": 2},
+                    ],
+                },
+            )
+
+            # Live credit balance exposed on GET
+            sub_before = self.client.get("/api/v1/shared-subscriptions/icloud").json()
+            self.assertEqual(sub_before["live_credit_balance_cents"], 100)
+
+            # Mixed execute: 1.00 credit + 8.99 Revolut (#1)
+            exec_res = self.client.post(
+                "/api/v1/shared-subscriptions/icloud/execute",
+                json={
+                    "charge_date": "2026-12-30",
+                    "charge_time": "10:15",
+                    "billing_month": 1,
+                    "billing_year": 2027,
+                    "fallback_asset_account_id": 1,
+                    "credit_amount_cents": 100,
+                },
+            )
+            self.assertEqual(exec_res.status_code, 201, exec_res.text)
+            edata = exec_res.json()
+            self.assertEqual(edata["transactions_created"], 2)
+            self.assertEqual(edata["description"], "Abbonamento iCloud+ Gennaio 2027")
+            self.assertEqual(edata["charge_timestamp"], "2026-12-30T10:15:00")
+            self.assertEqual(
+                [tx["firefly_transaction_id"] for tx in edata["created_transactions"]],
+                [1001, 1002],
+            )
+
+            # Fallback card memory persisted
+            sub_after = self.client.get("/api/v1/shared-subscriptions/icloud").json()
+            self.assertEqual(sub_after["last_fallback_asset_account_id"], 1)
+            self.assertEqual(sub_after["last_fallback_asset_account_name"], "Revolut")
+
+            # Check exact Firefly payloads sent on create_transaction
+            from app.services.shared_subscriptions import firefly_client as ss_ff
+
+            self.assertEqual(ss_ff.create_transaction.await_count, 2)
+            p1 = ss_ff.create_transaction.await_args_list[0].args[0]
+            p2 = ss_ff.create_transaction.await_args_list[1].args[0]
+            self.assertFalse(p1["apply_rules"])
+            self.assertFalse(p1["error_if_duplicate_hash"])
+            self.assertEqual(p1["transactions"][0]["date"], "2026-12-30T10:15:00")
+            self.assertEqual(p1["transactions"][0]["amount"], "1.00")
+            self.assertEqual(p1["transactions"][0]["source_id"], "62")
+            self.assertEqual(p1["transactions"][0]["bill_id"], "7")
+
+            self.assertFalse(p2["apply_rules"])
+            self.assertEqual(p2["group_title"], "Abbonamento iCloud+ Gennaio 2027")
+            self.assertEqual(
+                [(sp["amount"], sp["destination_id"], sp.get("bill_id")) for sp in p2["transactions"]],
+                [
+                    ("1.49", "64", "7"),       # Option A: Bill on BOTH personal Apple splits
+                    ("2.50", "6291689", None), # Martina IOU: no bill
+                    ("5.00", "6291683", None), # Riccardo IOU: no bill
+                ],
+            )
+
+            # 100% credit execute does NOT overwrite last_fallback_asset_account_id
+            full_credit_res = self.client.post(
+                "/api/v1/shared-subscriptions/icloud/execute",
+                json={
+                    "charge_date": "2027-01-30",
+                    "charge_time": "10:15",
+                    "billing_month": 2,
+                    "billing_year": 2027,
+                    "fallback_asset_account_id": 2,
+                    "credit_amount_cents": 999,
+                },
+            )
+            self.assertEqual(full_credit_res.status_code, 201)
+            self.assertEqual(full_credit_res.json()["transactions_created"], 1)
+            self.assertEqual(
+                self.client.get("/api/v1/shared-subscriptions/icloud").json()["last_fallback_asset_account_id"],
+                1,
+            )
+
+        # Duplicate guard blocks with 409 unless allow_duplicate=True
+        dup_hit = [
+            {
+                "id": "555",
+                "attributes": {
+                    "group_title": "Abbonamento iCloud+ Febbraio 2027",
+                    "transactions": [
+                        {"description": "Abbonamento iCloud+ Febbraio 2027", "amount": "9.99", "date": "2027-01-30"}
+                    ],
+                },
+            }
+        ]
+        with self._mock_firefly(search_results=dup_hit):
+            blocked = self.client.post(
+                "/api/v1/shared-subscriptions/icloud/execute",
+                json={
+                    "charge_date": "2027-01-30",
+                    "charge_time": "10:15",
+                    "billing_month": 2,
+                    "billing_year": 2027,
+                    "fallback_asset_account_id": 2,
+                    "credit_amount_cents": 0,
+                    "allow_duplicate": False,
+                },
+            )
+            self.assertEqual(blocked.status_code, 409)
+
+            allowed = self.client.post(
+                "/api/v1/shared-subscriptions/icloud/execute",
+                json={
+                    "charge_date": "2027-01-30",
+                    "charge_time": "10:15",
+                    "billing_month": 2,
+                    "billing_year": 2027,
+                    "fallback_asset_account_id": 2,
+                    "credit_amount_cents": 0,
+                    "allow_duplicate": True,
+                },
+            )
+            self.assertEqual(allowed.status_code, 201)
+            self.assertEqual(
+                self.client.get("/api/v1/shared-subscriptions/icloud").json()["last_fallback_asset_account_id"],
+                2,
+            )
+
+        # Partial failure: TX 1 succeeds (701), TX 2 fails -> 502 citing 701, fallback unchanged (stays 2)
+        async def partial_fail(payload):
+            if payload["transactions"][0]["source_id"] == "62":
+                return {"data": {"id": "701"}}
+            raise httpx.ConnectError("card post timeout")
+
+        with self._mock_firefly(create_side_effect=partial_fail):
+            pfail = self.client.post(
+                "/api/v1/shared-subscriptions/icloud/execute",
+                json={
+                    "charge_date": "2027-02-28",
+                    "charge_time": "10:15",
+                    "billing_month": 3,
+                    "billing_year": 2027,
+                    "fallback_asset_account_id": 1,
+                    "credit_amount_cents": 100,
+                },
+            )
+            self.assertEqual(pfail.status_code, 502)
+            self.assertIn("701", pfail.json()["detail"])
+            self.assertEqual(
+                self.client.get("/api/v1/shared-subscriptions/icloud").json()["last_fallback_asset_account_id"],
+                2,
+            )
+
+        # Legacy family-plan-entry endpoint removed -> 404/405; meal-voucher-split still mounted
+        openapi_paths = set(app.openapi()["paths"].keys())
+        self.assertNotIn("/api/v1/workflows/family-plan-entry", openapi_paths)
+        self.assertIn("/api/v1/workflows/meal-voucher-split", openapi_paths)
+        self.assertIn(
+            self.client.post("/api/v1/workflows/family-plan-entry", json={}).status_code,
+            (404, 405),
+        )
+        self.assertEqual(
+            self.client.post("/api/v1/workflows/meal-voucher-split", json={}).status_code,
+            422,
+        )
 
 
 if __name__ == "__main__":

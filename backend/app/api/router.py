@@ -14,6 +14,7 @@ from app.api.v1 import (
     categories,
     music_orders,
     people,
+    shared_subscriptions,
 )
 
 api_router = APIRouter()
@@ -32,3 +33,4 @@ api_router.include_router(asset_accounts.router)
 api_router.include_router(categories.router)
 api_router.include_router(music_orders.router)
 api_router.include_router(people.router)
+api_router.include_router(shared_subscriptions.router)

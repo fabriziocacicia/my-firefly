@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time as dt_time, timezone
 from typing import Any, Literal, Optional, Sequence
 
 import httpx
@@ -14,6 +14,7 @@ from app.models.person import Person, PersonAccountType
 from app.models.shared_subscription import SharedSubscription, SharedSubscriptionMember
 from app.services.firefly import firefly_client
 from app.services.people import get_person_account_for_currency, normalize_currency_code
+from app.services.vouchers import to_cents
 
 logger = logging.getLogger(__name__)
 
@@ -624,3 +625,770 @@ async def save_subscription_config(
         ) from exc
 
     return get_subscription_by_slug(session, slug)
+
+
+@dataclass(frozen=True)
+class EnrichedMemberSummary:
+    person_id: int
+    display_name: str
+    weight: int
+    sort_order: int
+    liability_account_id: Optional[int]
+    liability_account_name: Optional[str]
+    has_valid_liability: bool
+
+
+@dataclass(frozen=True)
+class EnrichedSubscriptionData:
+    subscription: SharedSubscription
+    is_configured: bool
+    missing_config_reasons: list[str]
+    firefly_enriched: bool
+    personal_expense_account_name: Optional[str]
+    bill_name: Optional[str]
+    credit_asset_account_name: Optional[str]
+    live_credit_balance_cents: Optional[int]
+    last_fallback_asset_account_name: Optional[str]
+    members: list[EnrichedMemberSummary]
+
+
+@dataclass(frozen=True)
+class DuplicateMatch:
+    transaction_group_id: int
+    date: str
+    amount: str
+    description: str
+    source_name: Optional[str]
+
+
+@dataclass(frozen=True)
+class SubscriptionPlanResult:
+    subscription: SharedSubscription
+    description: str
+    charge_timestamp: str
+    total_amount_cents: int
+    credit_amount_cents: int
+    card_amount_cents: int
+    unit_ceil_cents: int
+    remainder_cents: int
+    active_rounding_target_person_id: Optional[int]
+    shares: list[ParticipantShare]
+    planned_transactions: list[PlannedTransactionGroup]
+    warnings: list[PlannerWarning]
+    duplicate_matches: list[DuplicateMatch]
+    requires_duplicate_confirmation: bool
+
+
+@dataclass(frozen=True)
+class CreatedTransactionSummary:
+    role: Literal["credit", "card"]
+    firefly_transaction_id: Optional[int]
+    source_account_id: int
+    source_account_name: str
+    total_cents: int
+    split_count: int
+
+
+@dataclass(frozen=True)
+class ExecutionResult:
+    slug: str
+    description: str
+    charge_timestamp: str
+    total_amount_cents: int
+    credit_amount_cents: int
+    card_amount_cents: int
+    transactions_created: int
+    created_transactions: list[CreatedTransactionSummary]
+    warnings: list[PlannerWarning]
+
+
+def _index_firefly_objects(items: Sequence[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    indexed: dict[int, dict[str, Any]] = {}
+    for item in items:
+        try:
+            obj_id = int(item.get("id"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            continue
+        indexed[obj_id] = item
+    return indexed
+
+
+async def enrich_subscriptions(
+    session: Session,
+    subscriptions: Sequence[SharedSubscription],
+) -> list[EnrichedSubscriptionData]:
+    """Enrich subscriptions read-only with live Firefly III names, Bill, and credit balance."""
+    if not subscriptions:
+        return []
+
+    need_expense = False
+    need_asset = False
+    need_bill = False
+    need_liability = False
+    member_links: dict[tuple[int, int], Any] = {}
+
+    for sub in subscriptions:
+        if sub.personal_expense_account_id is not None:
+            need_expense = True
+        if sub.credit_asset_account_id is not None or sub.last_fallback_asset_account_id is not None:
+            need_asset = True
+        if sub.bill_id is not None:
+            need_bill = True
+        for member in sub.members:
+            link = get_person_account_for_currency(
+                session, member.person_id, PersonAccountType.LIABILITY, sub.currency_code
+            )
+            member_links[(sub.id or 0, member.person_id)] = link
+            if link is not None:
+                need_liability = True
+
+    fetch_keys: list[str] = []
+    fetch_coros: list[Any] = []
+    if need_expense:
+        fetch_keys.append("expense")
+        fetch_coros.append(firefly_client.get_all_expense_accounts())
+    if need_asset:
+        fetch_keys.append("asset")
+        fetch_coros.append(firefly_client.get_all_asset_accounts())
+    if need_liability:
+        fetch_keys.append("liability")
+        fetch_coros.append(firefly_client.get_all_liability_accounts())
+    if need_bill:
+        fetch_keys.append("bill")
+        fetch_coros.append(firefly_client.get_all_bills())
+
+    lookups: dict[str, dict[int, dict[str, Any]]] = {
+        "expense": {},
+        "asset": {},
+        "liability": {},
+        "bill": {},
+    }
+    firefly_enriched = True
+    if fetch_coros:
+        try:
+            fetched_lists = await asyncio.gather(*fetch_coros)
+            for key, raw_items in zip(fetch_keys, fetched_lists):
+                lookups[key] = _index_firefly_objects(raw_items)
+        except (httpx.HTTPError, ValueError, RuntimeError) as exc:
+            logger.warning("Failed to enrich shared subscriptions from Firefly: %s", exc)
+            firefly_enriched = False
+
+    enriched_list: list[EnrichedSubscriptionData] = []
+    for sub in subscriptions:
+        missing_reasons: list[str] = []
+        if sub.total_amount_cents <= 0:
+            missing_reasons.append("Monthly total amount is not configured")
+        if sub.personal_expense_account_id is None:
+            missing_reasons.append("Personal expense account is not configured")
+
+        exp_obj = (
+            lookups["expense"].get(sub.personal_expense_account_id)
+            if sub.personal_expense_account_id is not None
+            else None
+        )
+        bill_obj = (
+            lookups["bill"].get(sub.bill_id) if sub.bill_id is not None else None
+        )
+        credit_obj = (
+            lookups["asset"].get(sub.credit_asset_account_id)
+            if sub.credit_asset_account_id is not None
+            else None
+        )
+        fallback_obj = (
+            lookups["asset"].get(sub.last_fallback_asset_account_id)
+            if sub.last_fallback_asset_account_id is not None
+            else None
+        )
+
+        live_credit_balance_cents: Optional[int] = None
+        if sub.supports_mixed_credit and credit_obj is not None:
+            raw_bal = credit_obj.get("attributes", {}).get("current_balance")
+            if raw_bal is not None:
+                try:
+                    live_credit_balance_cents = to_cents(raw_bal)
+                except ValueError:
+                    live_credit_balance_cents = None
+
+        enriched_members: list[EnrichedMemberSummary] = []
+        for member in sub.members:
+            person_name = (
+                member.person.display_name
+                if member.person is not None
+                else f"Person #{member.person_id}"
+            )
+            link = member_links.get((sub.id or 0, member.person_id))
+            if link is None:
+                missing_reasons.append(
+                    f"{person_name} is missing an IOU liability account for {sub.currency_code}"
+                )
+            liab_obj = (
+                lookups["liability"].get(link.firefly_account_id)
+                if link is not None
+                else None
+            )
+            enriched_members.append(
+                EnrichedMemberSummary(
+                    person_id=member.person_id,
+                    display_name=person_name,
+                    weight=member.weight,
+                    sort_order=member.sort_order,
+                    liability_account_id=link.firefly_account_id if link is not None else None,
+                    liability_account_name=(
+                        liab_obj.get("attributes", {}).get("name")
+                        if liab_obj is not None
+                        else None
+                    ),
+                    has_valid_liability=link is not None,
+                )
+            )
+
+        enriched_list.append(
+            EnrichedSubscriptionData(
+                subscription=sub,
+                is_configured=len(missing_reasons) == 0,
+                missing_config_reasons=missing_reasons,
+                firefly_enriched=firefly_enriched,
+                personal_expense_account_name=(
+                    exp_obj.get("attributes", {}).get("name")
+                    if exp_obj is not None
+                    else None
+                ),
+                bill_name=(
+                    bill_obj.get("attributes", {}).get("name")
+                    if bill_obj is not None
+                    else None
+                ),
+                credit_asset_account_name=(
+                    credit_obj.get("attributes", {}).get("name")
+                    if credit_obj is not None
+                    else None
+                ),
+                live_credit_balance_cents=live_credit_balance_cents,
+                last_fallback_asset_account_name=(
+                    fallback_obj.get("attributes", {}).get("name")
+                    if fallback_obj is not None
+                    else None
+                ),
+                members=enriched_members,
+            )
+        )
+
+    return enriched_list
+
+
+async def enrich_subscription(
+    session: Session,
+    sub: SharedSubscription,
+) -> EnrichedSubscriptionData:
+    """Enrich a single SharedSubscription record."""
+    return (await enrich_subscriptions(session, [sub]))[0]
+
+
+async def find_duplicate_transactions(
+    description: str,
+    *,
+    strict: bool = False,
+) -> tuple[list[DuplicateMatch], Optional[PlannerWarning]]:
+    """
+    Search Firefly III for existing transactions matching `description` case-insensitively.
+    In non-strict mode (preview), transport/API errors return a non-blocking warning.
+    """
+    target_lower = description.strip().lower()
+    if not target_lower:
+        return [], None
+
+    try:
+        resp = await firefly_client.search_transactions(
+            query=f'description_is:"{description}"',
+            page=1,
+            limit=25,
+        )
+    except (httpx.HTTPError, ValueError, RuntimeError) as exc:
+        if strict:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Unable to check Firefly III for duplicate transactions: {exc}",
+            ) from exc
+        logger.warning("Duplicate check skipped because Firefly search failed: %s", exc)
+        return (
+            [],
+            PlannerWarning(
+                code="duplicate_check_unavailable",
+                message="Could not check Firefly III for duplicate transactions right now.",
+            ),
+        )
+
+    raw_items = resp.get("data", []) if isinstance(resp, dict) else []
+    matches: list[DuplicateMatch] = []
+    seen_group_ids: set[int] = set()
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            group_id = int(item.get("id"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            continue
+        if group_id in seen_group_ids:
+            continue
+
+        attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else {}
+        group_title = str(attrs.get("group_title") or "").strip()
+        splits = attrs.get("transactions") if isinstance(attrs.get("transactions"), list) else []
+        exact_hit = group_title.lower() == target_lower or any(
+            isinstance(sp, dict)
+            and str(sp.get("description") or "").strip().lower() == target_lower
+            for sp in splits
+        )
+        if not exact_hit:
+            continue
+
+        total_cents = 0
+        first_date = ""
+        first_source: Optional[str] = None
+        first_desc = group_title or description
+        for sp in splits:
+            if not isinstance(sp, dict):
+                continue
+            if not first_date and sp.get("date"):
+                first_date = str(sp["date"])
+            if first_source is None and sp.get("source_name"):
+                first_source = str(sp["source_name"])
+            if not group_title and sp.get("description"):
+                first_desc = str(sp["description"]).strip()
+            try:
+                total_cents += to_cents(sp.get("amount"))
+            except ValueError:
+                pass
+
+        seen_group_ids.add(group_id)
+        matches.append(
+            DuplicateMatch(
+                transaction_group_id=group_id,
+                date=first_date,
+                amount=f"{total_cents / 100:.2f}",
+                description=first_desc,
+                source_name=first_source,
+            )
+        )
+
+    return matches, None
+
+
+async def _resolve_account_name_best_effort(
+    account_id: Optional[int],
+    expected_type: str,
+    *,
+    strict: bool,
+) -> Optional[str]:
+    if account_id is None:
+        return None
+    if strict:
+        account = await _validate_firefly_account(account_id, expected_type)
+        return str(account.get("attributes", {}).get("name") or f"Account #{account_id}")
+    try:
+        account = await firefly_client.get_account_by_id(account_id, expected_type=expected_type)
+        if account is not None:
+            name = account.get("attributes", {}).get("name")
+            if name:
+                return str(name)
+    except (httpx.HTTPError, ValueError, RuntimeError):
+        pass
+    return f"Account #{account_id}"
+
+
+async def build_subscription_execution_plan(
+    session: Session,
+    slug: str,
+    *,
+    charge_date: date,
+    charge_time: dt_time,
+    billing_month: int,
+    billing_year: int,
+    fallback_asset_account_id: Optional[int],
+    credit_amount_cents: int,
+    rounding_target_person_id: Optional[int],
+    use_default_rounding_target: bool,
+    override_total_amount_cents: Optional[int] = None,
+    override_self_weight: Optional[int] = None,
+    member_overrides: Optional[Sequence[tuple[int, int]]] = None,
+    check_duplicates: bool = True,
+    strict_duplicates: bool = False,
+    strict_sources: bool = False,
+) -> SubscriptionPlanResult:
+    """Resolve accounts, compute weighted shares and 1–2 TX plan, and check Firefly duplicates."""
+    sub = get_subscription_by_slug(session, slug)
+
+    if sub.personal_expense_account_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{sub.display_name} must be configured before preview or execution",
+        )
+
+    total_cents = (
+        override_total_amount_cents
+        if override_total_amount_cents is not None
+        else sub.total_amount_cents
+    )
+    if total_cents <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{sub.display_name} total amount must be greater than 0",
+        )
+
+    effective_self_weight = (
+        override_self_weight if override_self_weight is not None else sub.self_weight
+    )
+    if effective_self_weight < 0:
+        raise HTTPException(status_code=400, detail="self_weight cannot be negative")
+
+    if credit_amount_cents < 0 or credit_amount_cents > total_cents:
+        raise HTTPException(
+            status_code=400,
+            detail=f"credit_amount_cents ({credit_amount_cents}) must be between 0 and {total_cents}",
+        )
+    if credit_amount_cents > 0 and not sub.supports_mixed_credit:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{sub.display_name} does not support credit payments",
+        )
+
+    # Resolve active members and their IOU liability links in subscription currency
+    resolved_members: list[tuple[Person, int, int]] = []  # (person, weight, liability_id)
+    if member_overrides is not None:
+        seen_override_ids: set[int] = set()
+        for person_id, weight in member_overrides:
+            if person_id in seen_override_ids:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Duplicate member override for person #{person_id}",
+                )
+            if weight < 0:
+                raise HTTPException(
+                    status_code=400, detail=f"Member #{person_id} weight cannot be negative"
+                )
+            seen_override_ids.add(person_id)
+            person = session.get(Person, person_id)
+            if person is None:
+                raise HTTPException(status_code=404, detail=f"Person #{person_id} not found")
+            if weight == 0:
+                continue
+            link = get_person_account_for_currency(
+                session, person_id, PersonAccountType.LIABILITY, sub.currency_code
+            )
+            if link is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Person '{person.display_name}' does not have a linked IOU liability "
+                        f"account for {sub.currency_code}"
+                    ),
+                )
+            resolved_members.append((person, weight, link.firefly_account_id))
+    else:
+        for member in sub.members:
+            if member.weight <= 0:
+                continue
+            person = member.person or session.get(Person, member.person_id)
+            if person is None:
+                raise HTTPException(
+                    status_code=404, detail=f"Person #{member.person_id} not found"
+                )
+            link = get_person_account_for_currency(
+                session, member.person_id, PersonAccountType.LIABILITY, sub.currency_code
+            )
+            if link is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Person '{person.display_name}' does not have a linked IOU liability "
+                        f"account for {sub.currency_code}"
+                    ),
+                )
+            resolved_members.append((person, member.weight, link.firefly_account_id))
+
+    active_member_ids = {person.id for person, _, _ in resolved_members if person.id is not None}
+    if use_default_rounding_target:
+        target_person_id = sub.default_rounding_target_person_id
+        if target_person_id is not None and target_person_id not in active_member_ids:
+            target_person_id = None
+        if target_person_id is None and effective_self_weight == 0 and resolved_members:
+            target_person_id = resolved_members[0][0].id
+    else:
+        target_person_id = rounding_target_person_id
+
+    rounding_key = f"person:{target_person_id}" if target_person_id is not None else "self"
+    weight_entries: list[tuple[str, int]] = []
+    if effective_self_weight > 0:
+        weight_entries.append(("self", effective_self_weight))
+    for person, weight, _ in resolved_members:
+        weight_entries.append((f"person:{person.id}", weight))
+
+    unit_ceil_cents, remainder_cents, share_cents_map = compute_weighted_cents_shares(
+        total_cents=total_cents,
+        weights=weight_entries,
+        rounding_recipient_key=rounding_key,
+    )
+
+    description = format_subscription_title(sub.title_template, billing_month, billing_year)
+    charge_timestamp = f"{charge_date.isoformat()}T{charge_time.strftime('%H:%M')}:00"
+
+    needs_credit_source = credit_amount_cents > 0
+    needs_card_source = credit_amount_cents < total_cents
+    if needs_credit_source and sub.credit_asset_account_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="A credit asset account must be configured to apply credit",
+        )
+    if needs_card_source and fallback_asset_account_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="A card / fallback asset account is required when credit does not cover 100%",
+        )
+
+    # Resolve Firefly names + optional duplicate search in parallel
+    personal_exp_coro = _resolve_account_name_best_effort(
+        sub.personal_expense_account_id, "expense", strict=strict_sources
+    )
+    credit_src_coro = _resolve_account_name_best_effort(
+        sub.credit_asset_account_id if needs_credit_source else None,
+        "asset",
+        strict=strict_sources,
+    )
+    card_src_coro = _resolve_account_name_best_effort(
+        fallback_asset_account_id if needs_card_source else None,
+        "asset",
+        strict=strict_sources,
+    )
+    member_name_coros = [
+        _resolve_account_name_best_effort(liab_id, "liabilities", strict=strict_sources)
+        for _, _, liab_id in resolved_members
+    ]
+
+    async def _no_dup_check() -> tuple[list[DuplicateMatch], Optional[PlannerWarning]]:
+        return [], None
+
+    dup_coro = (
+        find_duplicate_transactions(description, strict=strict_duplicates)
+        if check_duplicates
+        else _no_dup_check()
+    )
+
+    gather_results = await asyncio.gather(
+        personal_exp_coro,
+        credit_src_coro,
+        card_src_coro,
+        dup_coro,
+        *member_name_coros,
+    )
+    personal_exp_name = gather_results[0]
+    credit_src_name = gather_results[1]
+    card_src_name = gather_results[2]
+    duplicate_matches, dup_warning = gather_results[3]
+    member_account_names = list(gather_results[4:])
+
+    self_share: Optional[ParticipantShare] = None
+    if effective_self_weight > 0:
+        self_share = ParticipantShare(
+            recipient_key="self",
+            person_id=None,
+            display_name="You",
+            weight=effective_self_weight,
+            amount_cents=share_cents_map["self"],
+            is_rounding_recipient=(rounding_key == "self" and remainder_cents > 0),
+            destination_account_id=sub.personal_expense_account_id,
+            destination_account_name=(
+                personal_exp_name or f"Account #{sub.personal_expense_account_id}"
+            ),
+            is_self=True,
+        )
+
+    member_shares: list[ParticipantShare] = []
+    for (person, weight, liab_id), liab_name in zip(resolved_members, member_account_names):
+        key = f"person:{person.id}"
+        member_shares.append(
+            ParticipantShare(
+                recipient_key=key,
+                person_id=person.id,
+                display_name=person.display_name,
+                weight=weight,
+                amount_cents=share_cents_map[key],
+                is_rounding_recipient=(rounding_key == key and remainder_cents > 0),
+                destination_account_id=liab_id,
+                destination_account_name=liab_name or f"Account #{liab_id}",
+                is_self=False,
+            )
+        )
+
+    planned_groups, planner_warnings = plan_mixed_payment(
+        self_share=self_share,
+        member_shares=member_shares,
+        credit_cents=credit_amount_cents,
+        credit_asset_account_id=sub.credit_asset_account_id if needs_credit_source else None,
+        credit_asset_account_name=credit_src_name,
+        fallback_asset_account_id=fallback_asset_account_id if needs_card_source else None,
+        fallback_asset_account_name=card_src_name,
+        personal_category_name=sub.personal_category_name,
+        member_category_name=sub.member_category_name,
+        personal_tags=sub.personal_tags,
+        member_tags=sub.member_tags,
+        bill_id=sub.bill_id,
+    )
+
+    all_warnings = list(planner_warnings)
+    if dup_warning is not None:
+        all_warnings.append(dup_warning)
+
+    all_shares = ([self_share] if self_share is not None else []) + member_shares
+    return SubscriptionPlanResult(
+        subscription=sub,
+        description=description,
+        charge_timestamp=charge_timestamp,
+        total_amount_cents=total_cents,
+        credit_amount_cents=credit_amount_cents,
+        card_amount_cents=total_cents - credit_amount_cents,
+        unit_ceil_cents=unit_ceil_cents,
+        remainder_cents=remainder_cents,
+        active_rounding_target_person_id=target_person_id,
+        shares=all_shares,
+        planned_transactions=planned_groups,
+        warnings=all_warnings,
+        duplicate_matches=duplicate_matches,
+        requires_duplicate_confirmation=len(duplicate_matches) > 0,
+    )
+
+
+def build_firefly_transaction_payload(
+    plan: SubscriptionPlanResult,
+    group: PlannedTransactionGroup,
+) -> dict[str, Any]:
+    """Build exact Firefly III POST /api/v1/transactions JSON payload for one planned group."""
+    tx_splits: list[dict[str, Any]] = []
+    for split in group.splits:
+        entry: dict[str, Any] = {
+            "type": "withdrawal",
+            "date": plan.charge_timestamp,
+            "amount": f"{split.amount_cents / 100:.2f}",
+            "description": plan.description,
+            "source_id": str(group.source_account_id),
+            "destination_id": str(split.destination_account_id),
+            "tags": list(split.tags),
+        }
+        if split.category_name:
+            entry["category_name"] = split.category_name
+        if split.bill_id is not None:
+            entry["bill_id"] = str(split.bill_id)
+        tx_splits.append(entry)
+
+    payload: dict[str, Any] = {
+        "error_if_duplicate_hash": False,
+        "apply_rules": False,
+        "transactions": tx_splits,
+    }
+    if len(tx_splits) > 1:
+        payload["group_title"] = plan.description
+    return payload
+
+
+async def execute_subscription_plan(
+    session: Session,
+    slug: str,
+    *,
+    charge_date: date,
+    charge_time: dt_time,
+    billing_month: int,
+    billing_year: int,
+    fallback_asset_account_id: Optional[int],
+    credit_amount_cents: int,
+    rounding_target_person_id: Optional[int],
+    use_default_rounding_target: bool,
+    override_total_amount_cents: Optional[int] = None,
+    override_self_weight: Optional[int] = None,
+    member_overrides: Optional[Sequence[tuple[int, int]]] = None,
+    allow_duplicate: bool = False,
+) -> ExecutionResult:
+    """Recompute plan server-side, post 1–2 Firefly transactions, and save fallback card memory."""
+    plan = await build_subscription_execution_plan(
+        session,
+        slug,
+        charge_date=charge_date,
+        charge_time=charge_time,
+        billing_month=billing_month,
+        billing_year=billing_year,
+        fallback_asset_account_id=fallback_asset_account_id,
+        credit_amount_cents=credit_amount_cents,
+        rounding_target_person_id=rounding_target_person_id,
+        use_default_rounding_target=use_default_rounding_target,
+        override_total_amount_cents=override_total_amount_cents,
+        override_self_weight=override_self_weight,
+        member_overrides=member_overrides,
+        check_duplicates=not allow_duplicate,
+        strict_duplicates=not allow_duplicate,
+        strict_sources=True,
+    )
+
+    if not allow_duplicate and plan.duplicate_matches:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"A transaction matching '{plan.description}' already exists in Firefly III. "
+                "Confirm allow_duplicate=true to create anyway."
+            ),
+        )
+
+    created_summaries: list[CreatedTransactionSummary] = []
+    for idx, group in enumerate(plan.planned_transactions):
+        payload = build_firefly_transaction_payload(plan, group)
+        try:
+            resp = await firefly_client.create_transaction(payload)
+        except (httpx.HTTPError, ValueError, RuntimeError) as exc:
+            if idx > 0 and created_summaries and created_summaries[0].firefly_transaction_id is not None:
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        f"Credit transaction #{created_summaries[0].firefly_transaction_id} was "
+                        f"created in Firefly III, but the card remainder transaction failed: {exc}. "
+                        "Avoid re-posting the credit transaction."
+                    ),
+                ) from exc
+            raise HTTPException(
+                status_code=502,
+                detail=f"Failed to create transaction in Firefly III: {exc}",
+            ) from exc
+
+        raw_id = resp.get("data", {}).get("id") if isinstance(resp, dict) else None
+        try:
+            ff_tx_id: Optional[int] = int(raw_id) if raw_id is not None else None
+        except (TypeError, ValueError):
+            ff_tx_id = None
+
+        created_summaries.append(
+            CreatedTransactionSummary(
+                role=group.role,
+                firefly_transaction_id=ff_tx_id,
+                source_account_id=group.source_account_id,
+                source_account_name=group.source_account_name,
+                total_cents=group.total_cents,
+                split_count=len(group.splits),
+            )
+        )
+
+    if (
+        any(group.role == "card" for group in plan.planned_transactions)
+        and fallback_asset_account_id is not None
+    ):
+        plan.subscription.last_fallback_asset_account_id = fallback_asset_account_id
+        plan.subscription.updated_at = datetime.now(timezone.utc)
+        session.add(plan.subscription)
+        session.commit()
+
+    return ExecutionResult(
+        slug=plan.subscription.slug,
+        description=plan.description,
+        charge_timestamp=plan.charge_timestamp,
+        total_amount_cents=plan.total_amount_cents,
+        credit_amount_cents=plan.credit_amount_cents,
+        card_amount_cents=plan.card_amount_cents,
+        transactions_created=len(created_summaries),
+        created_transactions=created_summaries,
+        warnings=plan.warnings,
+    )
