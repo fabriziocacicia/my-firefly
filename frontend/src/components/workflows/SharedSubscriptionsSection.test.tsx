@@ -1,0 +1,902 @@
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
+import type {
+  FireflyAssetAccount,
+  FireflyBillBrief,
+  FireflyExpenseAccountBrief,
+  Person,
+  SharedSubscription,
+  SubscriptionExecuteResponse,
+  SubscriptionPreviewRequest,
+  SubscriptionPreviewResponse,
+} from '../../types';
+import { SharedSubscriptionsSection } from './SharedSubscriptionsSection';
+
+afterEach(() => {
+  cleanup();
+  const maybeSpy = globalThis.fetch as unknown as { mockRestore?: () => void };
+  if (maybeSpy.mockRestore) {
+    maybeSpy.mockRestore();
+  }
+});
+
+interface RecordedRequest {
+  url: string;
+  method: string;
+  body: unknown;
+}
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+const sampleAssetAccounts: FireflyAssetAccount[] = [
+  {
+    id: 201,
+    name: 'Apple App Store Balance',
+    current_balance: '5.50',
+    active: true,
+    currency_code: 'EUR',
+    asset_type: 'digital_credit',
+    is_exact_multiple: false,
+    balance_discrepancy: 0,
+  },
+  {
+    id: 202,
+    name: 'Revolut',
+    current_balance: '1200.00',
+    active: true,
+    currency_code: 'EUR',
+    asset_type: 'bank_account',
+    is_exact_multiple: false,
+    balance_discrepancy: 0,
+  },
+  {
+    id: 203,
+    name: 'Fineco',
+    current_balance: '3400.00',
+    active: true,
+    currency_code: 'EUR',
+    asset_type: 'bank_account',
+    is_exact_multiple: false,
+    balance_discrepancy: 0,
+  },
+];
+
+const sampleBills: FireflyBillBrief[] = [
+  {
+    id: 301,
+    name: 'Spotify Family',
+    active: true,
+    amount_min: '20.99',
+    amount_max: '20.99',
+    currency_code: 'EUR',
+    repeat_freq: 'monthly',
+  },
+  {
+    id: 302,
+    name: 'iCloud+ 2TB',
+    active: true,
+    amount_min: '9.99',
+    amount_max: '9.99',
+    currency_code: 'EUR',
+    repeat_freq: 'monthly',
+  },
+];
+
+const samplePeople: Person[] = [
+  {
+    id: 1,
+    display_name: 'Martina Puccio',
+    notes: null,
+    created_at: '2026-12-14T10:00:00Z',
+    updated_at: '2026-12-14T10:00:00Z',
+    firefly_enriched: true,
+    accounts: [
+      {
+        firefly_account_id: 601,
+        account_type: 'liability',
+        currency_code: 'EUR',
+        account_name: 'IOU Martina Puccio',
+        active: true,
+        current_balance: '-5.00',
+        created_at: '2026-12-14T10:00:00Z',
+      },
+    ],
+  },
+  {
+    id: 2,
+    display_name: 'Riccardo',
+    notes: null,
+    created_at: '2026-12-14T10:00:00Z',
+    updated_at: '2026-12-14T10:00:00Z',
+    firefly_enriched: true,
+    accounts: [
+      {
+        firefly_account_id: 602,
+        account_type: 'liability',
+        currency_code: 'EUR',
+        account_name: 'IOU Riccardo',
+        active: true,
+        current_balance: '-2.50',
+        created_at: '2026-12-14T10:00:00Z',
+      },
+    ],
+  },
+  {
+    id: 3,
+    display_name: 'Enrico Casella',
+    notes: null,
+    created_at: '2026-12-14T10:00:00Z',
+    updated_at: '2026-12-14T10:00:00Z',
+    firefly_enriched: true,
+    accounts: [
+      {
+        firefly_account_id: 603,
+        account_type: 'liability',
+        currency_code: 'USD',
+        account_name: 'IOU Enrico USD',
+        active: true,
+        current_balance: '0.00',
+        created_at: '2026-12-14T10:00:00Z',
+      },
+    ],
+  },
+];
+
+function makeUnconfiguredSub(slug: 'spotify' | 'icloud'): SharedSubscription {
+  const isSpotify = slug === 'spotify';
+  return {
+    id: isSpotify ? 1 : 2,
+    slug,
+    display_name: isSpotify ? 'Spotify' : 'iCloud+',
+    title_template: isSpotify
+      ? 'Abbonamento Spotify {month} {year}'
+      : 'Abbonamento iCloud+ {month} {year}',
+    default_month_offset: isSpotify ? 0 : 1,
+    supports_mixed_credit: !isSpotify,
+    currency_code: 'EUR',
+    total_amount_cents: 0,
+    self_weight: 1,
+    default_rounding_target_person_id: null,
+    personal_expense_account_id: null,
+    personal_expense_account_name: null,
+    bill_id: null,
+    bill_name: null,
+    credit_asset_account_id: null,
+    credit_asset_account_name: null,
+    live_credit_balance_cents: null,
+    last_fallback_asset_account_id: null,
+    last_fallback_asset_account_name: null,
+    personal_category_name: null,
+    member_category_name: null,
+    personal_tags: [],
+    member_tags: [],
+    is_configured: false,
+    missing_config_reasons: [
+      'Monthly total amount must be greater than €0.00.',
+      'Personal expense account is not configured.',
+    ],
+    firefly_enriched: true,
+    members: [],
+    created_at: '2026-12-15T10:00:00Z',
+    updated_at: '2026-12-15T10:00:00Z',
+  };
+}
+
+function makeConfiguredSpotify(): SharedSubscription {
+  return {
+    id: 1,
+    slug: 'spotify',
+    display_name: 'Spotify',
+    title_template: 'Abbonamento Spotify {month} {year}',
+    default_month_offset: 0,
+    supports_mixed_credit: false,
+    currency_code: 'EUR',
+    total_amount_cents: 2099,
+    self_weight: 1,
+    default_rounding_target_person_id: null,
+    personal_expense_account_id: 500,
+    personal_expense_account_name: 'Spotify',
+    bill_id: 301,
+    bill_name: 'Spotify Family',
+    credit_asset_account_id: null,
+    credit_asset_account_name: null,
+    live_credit_balance_cents: null,
+    last_fallback_asset_account_id: 202,
+    last_fallback_asset_account_name: 'Revolut',
+    personal_category_name: 'Abbonamenti',
+    member_category_name: 'Spese Condivise',
+    personal_tags: ['musica'],
+    member_tags: ['split'],
+    is_configured: true,
+    missing_config_reasons: [],
+    firefly_enriched: true,
+    members: [
+      {
+        person_id: 1,
+        display_name: 'Martina Puccio',
+        weight: 1,
+        sort_order: 0,
+        liability_account_id: 601,
+        liability_account_name: 'IOU Martina Puccio',
+        has_valid_liability: true,
+      },
+    ],
+    created_at: '2026-12-15T10:00:00Z',
+    updated_at: '2026-12-15T10:00:00Z',
+  };
+}
+
+function makeConfiguredICloud(liveCreditCents = 550): SharedSubscription {
+  return {
+    id: 2,
+    slug: 'icloud',
+    display_name: 'iCloud+',
+    title_template: 'Abbonamento iCloud+ {month} {year}',
+    default_month_offset: 1,
+    supports_mixed_credit: true,
+    currency_code: 'EUR',
+    total_amount_cents: 999,
+    self_weight: 1,
+    default_rounding_target_person_id: null,
+    personal_expense_account_id: 501,
+    personal_expense_account_name: 'Apple',
+    bill_id: 302,
+    bill_name: 'iCloud+ 2TB',
+    credit_asset_account_id: 201,
+    credit_asset_account_name: 'Apple App Store Balance',
+    live_credit_balance_cents: liveCreditCents,
+    last_fallback_asset_account_id: 202,
+    last_fallback_asset_account_name: 'Revolut',
+    personal_category_name: 'Cloud',
+    member_category_name: 'Spese Condivise',
+    personal_tags: ['apple'],
+    member_tags: ['split'],
+    is_configured: true,
+    missing_config_reasons: [],
+    firefly_enriched: true,
+    members: [
+      {
+        person_id: 1,
+        display_name: 'Martina Puccio',
+        weight: 1,
+        sort_order: 0,
+        liability_account_id: 601,
+        liability_account_name: 'IOU Martina Puccio',
+        has_valid_liability: true,
+      },
+      {
+        person_id: 2,
+        display_name: 'Riccardo',
+        weight: 2,
+        sort_order: 1,
+        liability_account_id: 602,
+        liability_account_name: 'IOU Riccardo',
+        has_valid_liability: true,
+      },
+    ],
+    created_at: '2026-12-15T10:00:00Z',
+    updated_at: '2026-12-15T10:00:00Z',
+  };
+}
+
+function installFetchMock(
+  handler: (req: RecordedRequest) => Response | Promise<Response>
+): RecordedRequest[] {
+  const recorded: RecordedRequest[] = [];
+  spyOn(globalThis, 'fetch').mockImplementation(
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      let parsedBody: unknown = null;
+      if (typeof init?.body === 'string') {
+        parsedBody = JSON.parse(init.body);
+      }
+      const req: RecordedRequest = { url, method, body: parsedBody };
+      recorded.push(req);
+      return handler(req);
+    }
+  );
+  return recorded;
+}
+
+const ITALIAN_MONTHS_LIST = [
+  'Gennaio',
+  'Febbraio',
+  'Marzo',
+  'Aprile',
+  'Maggio',
+  'Giugno',
+  'Luglio',
+  'Agosto',
+  'Settembre',
+  'Ottobre',
+  'Novembre',
+  'Dicembre',
+];
+
+function buildPreviewFromRequest(
+  slug: 'spotify' | 'icloud',
+  body: SubscriptionPreviewRequest,
+  opts?: { requiresDuplicate?: boolean; warningMessage?: string }
+): SubscriptionPreviewResponse {
+  const monthName = ITALIAN_MONTHS_LIST[body.billing_month - 1] ?? 'Gennaio';
+  const serviceLabel = slug === 'spotify' ? 'Spotify' : 'iCloud+';
+  const description = `Abbonamento ${serviceLabel} ${monthName} ${body.billing_year}`;
+  const isMartinaRounding = body.rounding_target_person_id === 1;
+  const skipMartina = body.member_overrides?.some(
+    (m) => m.person_id === 1 && m.weight === 0
+  );
+
+  const total = body.override_total_amount_cents ?? (slug === 'spotify' ? 2099 : 999);
+  const credit = body.credit_amount_cents ?? 0;
+  const card = total - credit;
+
+  const shares =
+    slug === 'spotify'
+      ? [
+          {
+            recipient_key: 'self',
+            person_id: null,
+            display_name: 'Personal Share',
+            weight: 1,
+            amount_cents: isMartinaRounding ? 1050 : 1049,
+            is_rounding_recipient: !isMartinaRounding,
+            destination_account_id: 500,
+            destination_account_name: 'Spotify',
+            is_self: true,
+          },
+          ...(!skipMartina
+            ? [
+                {
+                  recipient_key: 'person:1',
+                  person_id: 1,
+                  display_name: 'Martina Puccio',
+                  weight: 1,
+                  amount_cents: isMartinaRounding ? 1049 : 1050,
+                  is_rounding_recipient: isMartinaRounding,
+                  destination_account_id: 601,
+                  destination_account_name: 'IOU Martina Puccio',
+                  is_self: false,
+                },
+              ]
+            : []),
+        ]
+      : [
+          {
+            recipient_key: 'self',
+            person_id: null,
+            display_name: 'Personal Share',
+            weight: 1,
+            amount_cents: isMartinaRounding ? 250 : 249,
+            is_rounding_recipient: !isMartinaRounding,
+            destination_account_id: 501,
+            destination_account_name: 'Apple',
+            is_self: true,
+          },
+          ...(!skipMartina
+            ? [
+                {
+                  recipient_key: 'person:1',
+                  person_id: 1,
+                  display_name: 'Martina Puccio',
+                  weight: 1,
+                  amount_cents: isMartinaRounding ? 249 : 250,
+                  is_rounding_recipient: isMartinaRounding,
+                  destination_account_id: 601,
+                  destination_account_name: 'IOU Martina Puccio',
+                  is_self: false,
+                },
+              ]
+            : []),
+          {
+            recipient_key: 'person:2',
+            person_id: 2,
+            display_name: 'Riccardo',
+            weight: 2,
+            amount_cents: 500,
+            is_rounding_recipient: false,
+            destination_account_id: 602,
+            destination_account_name: 'IOU Riccardo',
+            is_self: false,
+          },
+        ];
+
+  const planned_transactions = [];
+  if (credit > 0) {
+    planned_transactions.push({
+      role: 'credit' as const,
+      source_account_id: 201,
+      source_account_name: 'Apple App Store Balance',
+      total_cents: credit,
+      splits: [
+        {
+          recipient_key: 'self',
+          display_name: 'Personal Share',
+          is_self: true,
+          amount_cents: 249,
+          destination_account_id: 501,
+          destination_account_name: 'Apple',
+          category_name: 'Cloud',
+          bill_id: 302,
+          tags: ['apple'],
+        },
+        ...(credit > 249
+          ? [
+              {
+                recipient_key: 'person:1',
+                display_name: 'Martina Puccio',
+                is_self: false,
+                amount_cents: credit - 249,
+                destination_account_id: 601,
+                destination_account_name: 'IOU Martina Puccio',
+                category_name: 'Spese Condivise',
+                bill_id: null,
+                tags: ['split'],
+              },
+            ]
+          : []),
+      ],
+    });
+  }
+  if (card > 0) {
+    planned_transactions.push({
+      role: 'card' as const,
+      source_account_id: body.fallback_asset_account_id ?? 202,
+      source_account_name:
+        body.fallback_asset_account_id === 203 ? 'Fineco' : 'Revolut',
+      total_cents: card,
+      splits: [
+        ...(credit === 0 && slug === 'icloud'
+          ? [
+              {
+                recipient_key: 'self',
+                display_name: 'Personal Share',
+                is_self: true,
+                amount_cents: 249,
+                destination_account_id: 501,
+                destination_account_name: 'Apple',
+                category_name: 'Cloud',
+                bill_id: 302,
+                tags: ['apple'],
+              },
+            ]
+          : []),
+        {
+          recipient_key: 'person:2',
+          display_name: 'Riccardo',
+          is_self: false,
+          amount_cents: card,
+          destination_account_id: 602,
+          destination_account_name: 'IOU Riccardo',
+          category_name: 'Spese Condivise',
+          bill_id: slug === 'spotify' ? 301 : null,
+          tags: ['split'],
+        },
+      ],
+    });
+  }
+
+  return {
+    description,
+    charge_timestamp: `${body.charge_date}T${body.charge_time}:00`,
+    total_amount_cents: total,
+    credit_amount_cents: credit,
+    card_amount_cents: card,
+    unit_ceil_cents: slug === 'spotify' ? 1050 : 250,
+    remainder_cents: 1,
+    active_rounding_target_person_id: isMartinaRounding ? 1 : null,
+    shares,
+    planned_transactions,
+    warnings: opts?.warningMessage
+      ? [{ code: 'member_share_split', message: opts.warningMessage }]
+      : [],
+    duplicate_matches: opts?.requiresDuplicate
+      ? [
+          {
+            transaction_group_id: 9901,
+            date: '2026-12-01',
+            amount: '9.99',
+            description,
+            source_name: 'Revolut',
+          },
+        ]
+      : [],
+    requires_duplicate_confirmation: Boolean(opts?.requiresDuplicate),
+  };
+}
+
+describe('SharedSubscriptionsSection', () => {
+  it('renders unconfigured cards, enforces EUR IOU member eligibility, and saves config via PUT', async () => {
+    let subs: SharedSubscription[] = [
+      makeUnconfiguredSub('spotify'),
+      makeUnconfiguredSub('icloud'),
+    ];
+    const configuredICloud = makeConfiguredICloud();
+
+    const recorded = installFetchMock((req) => {
+      if (req.url === '/api/v1/shared-subscriptions' && req.method === 'GET') {
+        return jsonResponse(subs);
+      }
+      if (req.url === '/api/v1/people' && req.method === 'GET') {
+        return jsonResponse(samplePeople);
+      }
+      if (req.url === '/api/v1/firefly/bills' && req.method === 'GET') {
+        return jsonResponse(sampleBills);
+      }
+      if (req.url === '/api/v1/categories' && req.method === 'GET') {
+        return jsonResponse(['Cloud', 'Abbonamenti', 'Spese Condivise']);
+      }
+      if (req.url.startsWith('/api/v1/firefly/expense-accounts/search')) {
+        const results: FireflyExpenseAccountBrief[] = [{ id: 501, name: 'Apple' }];
+        return jsonResponse(results);
+      }
+      if (req.url === '/api/v1/shared-subscriptions/icloud' && req.method === 'PUT') {
+        subs = [subs[0], configuredICloud];
+        return jsonResponse(configuredICloud);
+      }
+      if (req.url === '/api/v1/shared-subscriptions/icloud/preview' && req.method === 'POST') {
+        return jsonResponse(
+          buildPreviewFromRequest('icloud', req.body as SubscriptionPreviewRequest)
+        );
+      }
+      return jsonResponse({ detail: `Unhandled ${req.method} ${req.url}` }, 404);
+    });
+
+    render(<SharedSubscriptionsSection assetAccounts={sampleAssetAccounts} />);
+
+    const configButtons = await screen.findAllByRole('button', {
+      name: 'Configure iCloud+',
+    });
+    expect(configButtons.length).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getAllByText('Monthly total amount must be greater than €0.00.')
+        .length
+    ).toBe(2);
+
+    fireEvent.click(configButtons[configButtons.length - 1]);
+
+    const dialog = await screen.findByRole('dialog');
+    const modal = within(dialog);
+
+    // Enrico only has a USD IOU -> disabled with clear message
+    const enricoCheckbox = modal.getByRole('checkbox', {
+      name: 'Include Enrico Casella',
+    }) as HTMLInputElement;
+    expect(enricoCheckbox.disabled).toBe(true);
+    expect(
+      modal.getByText(/No EUR IOU linked — configure in Accounts & Chains/)
+    ).toBeTruthy();
+
+    fireEvent.change(modal.getByLabelText(/Total Monthly Amount/i), {
+      target: { value: '9.99' },
+    });
+
+    const expenseInput = modal.getByRole('combobox', {
+      name: /Personal Expense Account/i,
+    });
+    fireEvent.change(expenseInput, { target: { value: 'Apple' } });
+    const storeListbox = await modal.findByRole('listbox', {
+      name: 'Store suggestions',
+    });
+    const appleOption = await within(storeListbox).findByRole('option', {
+      name: /Apple/,
+    });
+    fireEvent.mouseDown(appleOption);
+
+    fireEvent.change(modal.getByLabelText(/Firefly Bill/i), {
+      target: { value: '302' },
+    });
+    fireEvent.change(modal.getByLabelText(/Apple \/ Digital Credit Asset Account/i), {
+      target: { value: '201' },
+    });
+
+    fireEvent.click(modal.getByRole('checkbox', { name: 'Include Martina Puccio' }));
+    fireEvent.click(modal.getByRole('checkbox', { name: 'Include Riccardo' }));
+    fireEvent.change(modal.getByLabelText('Shares for Riccardo'), {
+      target: { value: '2' },
+    });
+
+    fireEvent.change(modal.getByLabelText('Personal Split Tags'), {
+      target: { value: 'apple' },
+    });
+    fireEvent.keyDown(modal.getByLabelText('Personal Split Tags'), {
+      key: 'Enter',
+    });
+
+    fireEvent.click(modal.getByRole('button', { name: 'Save Configuration' }));
+    expect(modal.queryByRole('alert')?.textContent ?? null).toBeNull();
+
+    await waitFor(() => {
+      const putCall = recorded.find(
+        (r) =>
+          r.url === '/api/v1/shared-subscriptions/icloud' && r.method === 'PUT'
+      );
+      expect(putCall).toBeTruthy();
+      expect(putCall?.body).toEqual({
+        currency_code: 'EUR',
+        total_amount_cents: 999,
+        self_weight: 1,
+        default_rounding_target_person_id: null,
+        personal_expense_account_id: 501,
+        bill_id: 302,
+        credit_asset_account_id: 201,
+        personal_category_name: null,
+        member_category_name: null,
+        personal_tags: ['apple'],
+        member_tags: [],
+        members: [
+          { person_id: 1, weight: 1 },
+          { person_id: 2, weight: 2 },
+        ],
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.getByText(/Live balance: €5\.50/)).toBeTruthy();
+    });
+  });
+
+  it('auto-suggests billing month/year (offset 0 vs +1 Dec->Jan) and respects manual edits', async () => {
+    const subs = [makeConfiguredSpotify(), makeConfiguredICloud()];
+    const recorded = installFetchMock((req) => {
+      if (req.url === '/api/v1/shared-subscriptions') return jsonResponse(subs);
+      if (req.url === '/api/v1/people') return jsonResponse(samplePeople);
+      if (req.url === '/api/v1/firefly/bills') return jsonResponse(sampleBills);
+      if (req.url === '/api/v1/categories') return jsonResponse([]);
+      if (req.url === '/api/v1/shared-subscriptions/spotify/preview') {
+        return jsonResponse(
+          buildPreviewFromRequest('spotify', req.body as SubscriptionPreviewRequest)
+        );
+      }
+      if (req.url === '/api/v1/shared-subscriptions/icloud/preview') {
+        return jsonResponse(
+          buildPreviewFromRequest('icloud', req.body as SubscriptionPreviewRequest)
+        );
+      }
+      return jsonResponse({ detail: 'not found' }, 404);
+    });
+
+    render(<SharedSubscriptionsSection assetAccounts={sampleAssetAccounts} />);
+
+    const spotifyDateInput = (await screen.findByLabelText('Charge Date', {
+      selector: '#spotify-charge-date',
+    })) as HTMLInputElement;
+    const iCloudDateInput = screen.getByLabelText('Charge Date', {
+      selector: '#icloud-charge-date',
+    }) as HTMLInputElement;
+
+    fireEvent.change(spotifyDateInput, { target: { value: '2026-12-28' } });
+    fireEvent.change(iCloudDateInput, { target: { value: '2026-12-28' } });
+
+    const spotifyMonth = screen.getByLabelText('Spotify billing month') as HTMLSelectElement;
+    const spotifyYear = screen.getByLabelText('Spotify billing year') as HTMLInputElement;
+    const icloudMonth = screen.getByLabelText('iCloud+ billing month') as HTMLSelectElement;
+    const icloudYear = screen.getByLabelText('iCloud+ billing year') as HTMLInputElement;
+
+    expect(spotifyMonth.value).toBe('12');
+    expect(spotifyYear.value).toBe('2026');
+    expect(icloudMonth.value).toBe('1');
+    expect(icloudYear.value).toBe('2027');
+
+    // Stepper shifts iCloud+ manually to Febbraio 2027
+    fireEvent.click(screen.getByRole('button', { name: 'iCloud+ next billing month' }));
+    expect(icloudMonth.value).toBe('2');
+    expect(icloudYear.value).toBe('2027');
+
+    // Changing charge_date after manual override keeps Febbraio 2027 until reset
+    fireEvent.change(iCloudDateInput, { target: { value: '2026-11-10' } });
+    expect(icloudMonth.value).toBe('2');
+    expect(icloudYear.value).toBe('2027');
+
+    await waitFor(() => {
+      const lastICloudPreview = [...recorded]
+        .reverse()
+        .find((r) => r.url === '/api/v1/shared-subscriptions/icloud/preview');
+      expect(lastICloudPreview).toBeTruthy();
+      const body = lastICloudPreview?.body as SubscriptionPreviewRequest;
+      expect(body.billing_month).toBe(2);
+      expect(body.billing_year).toBe(2027);
+    });
+
+    // Reset snaps back to Nov + 1 = Dicembre 2026
+    fireEvent.click(screen.getByRole('button', { name: 'Reset suggestion' }));
+    expect(icloudMonth.value).toBe('12');
+    expect(icloudYear.value).toBe('2026');
+  });
+
+  it('relocates -0.01 EUR interactively and sends monthly overrides without saving config', async () => {
+    const subs = [makeConfiguredSpotify()];
+    const recorded = installFetchMock((req) => {
+      if (req.url === '/api/v1/shared-subscriptions') return jsonResponse(subs);
+      if (req.url === '/api/v1/people') return jsonResponse(samplePeople);
+      if (req.url === '/api/v1/firefly/bills') return jsonResponse(sampleBills);
+      if (req.url === '/api/v1/categories') return jsonResponse([]);
+      if (req.url === '/api/v1/shared-subscriptions/spotify/preview') {
+        return jsonResponse(
+          buildPreviewFromRequest('spotify', req.body as SubscriptionPreviewRequest)
+        );
+      }
+      return jsonResponse({ detail: 'not found' }, 404);
+    });
+
+    render(<SharedSubscriptionsSection assetAccounts={sampleAssetAccounts} />);
+
+    // Initial preview shows Give -0.01 € for Martina Puccio
+    const giveRoundingBtn = await screen.findByRole('button', { name: 'Give -0.01 €' });
+    fireEvent.click(giveRoundingBtn);
+
+    await waitFor(() => {
+      const lastPreview = [...recorded]
+        .reverse()
+        .find((r) => r.url === '/api/v1/shared-subscriptions/spotify/preview');
+      expect((lastPreview?.body as SubscriptionPreviewRequest).rounding_target_person_id).toBe(1);
+    });
+
+    // Open one-off overrides drawer and skip Martina (weight 0)
+    fireEvent.click(screen.getByRole('button', { name: /This month only/i }));
+    fireEvent.change(screen.getByLabelText('Monthly shares for Martina Puccio'), {
+      target: { value: '0' },
+    });
+
+    await waitFor(() => {
+      const lastPreview = [...recorded]
+        .reverse()
+        .find((r) => r.url === '/api/v1/shared-subscriptions/spotify/preview');
+      const body = lastPreview?.body as SubscriptionPreviewRequest;
+      expect(body.member_overrides).toEqual([{ person_id: 1, weight: 0 }]);
+      // Since Martina has weight 0, client omits rounding_target_person_id: 1
+      expect(body.rounding_target_person_id).toBeUndefined();
+    });
+
+    expect(recorded.some((r) => r.method === 'PUT')).toBe(false);
+  });
+
+  it('handles iCloud+ mixed credit chips, duplicate confirmation gate, execute, and 502 error', async () => {
+    let currentSub = makeConfiguredICloud(550);
+    let failNextExecute = false;
+
+    const recorded = installFetchMock((req) => {
+      if (req.url === '/api/v1/shared-subscriptions') return jsonResponse([currentSub]);
+      if (req.url === '/api/v1/people') return jsonResponse(samplePeople);
+      if (req.url === '/api/v1/firefly/bills') return jsonResponse(sampleBills);
+      if (req.url === '/api/v1/categories') return jsonResponse([]);
+      if (req.url === '/api/v1/shared-subscriptions/icloud/preview') {
+        const body = req.body as SubscriptionPreviewRequest;
+        return jsonResponse(
+          buildPreviewFromRequest('icloud', body, {
+            requiresDuplicate: true,
+            warningMessage:
+              body.credit_amount_cents > 249
+                ? 'Apple credit exceeds your personal share; Martina Puccio IOU was split across Credit TX and Card TX.'
+                : undefined,
+          })
+        );
+      }
+      if (req.url === '/api/v1/shared-subscriptions/icloud/execute') {
+        if (failNextExecute) {
+          return jsonResponse(
+            {
+              detail:
+                'Credit transaction #7101 succeeded in Firefly, but fallback card transaction failed: gateway timeout.',
+            },
+            502
+          );
+        }
+        currentSub = makeConfiguredICloud(0);
+        const execResp: SubscriptionExecuteResponse = {
+          slug: 'icloud',
+          description: 'Abbonamento iCloud+ Gennaio 2027',
+          charge_timestamp: '2026-12-16T09:00:00',
+          total_amount_cents: 999,
+          credit_amount_cents: 550,
+          card_amount_cents: 449,
+          transactions_created: 2,
+          created_transactions: [
+            {
+              role: 'credit',
+              firefly_transaction_id: 7001,
+              source_account_id: 201,
+              source_account_name: 'Apple App Store Balance',
+              total_cents: 550,
+              split_count: 2,
+            },
+            {
+              role: 'card',
+              firefly_transaction_id: 7002,
+              source_account_id: 202,
+              source_account_name: 'Revolut',
+              total_cents: 449,
+              split_count: 1,
+            },
+          ],
+          warnings: [],
+        };
+        return jsonResponse(execResp, 201);
+      }
+      return jsonResponse({ detail: 'not found' }, 404);
+    });
+
+    render(<SharedSubscriptionsSection assetAccounts={sampleAssetAccounts} />);
+
+    // Wait for initial preview with duplicate prompt, Credit TX + Card TX, Bill pill, warning
+    await screen.findByText(/Possible duplicate found in Firefly/i);
+    expect(screen.getByText('Credit TX')).toBeTruthy();
+    expect(screen.getByText('Card TX')).toBeTruthy();
+    expect(screen.getByText('Bill')).toBeTruthy();
+    expect(
+      screen.getByText(/Apple credit exceeds your personal share/i)
+    ).toBeTruthy();
+
+    const creditInput = screen.getByLabelText(/Credit Used/i) as HTMLInputElement;
+    expect(creditInput.value).toBe('5.50');
+
+    // Quick chip 0 € updates credit to 0.00 and Max restores 5.50
+    fireEvent.click(screen.getByRole('button', { name: '0 €' }));
+    expect(creditInput.value).toBe('0.00');
+    fireEvent.click(screen.getByRole('button', { name: 'Max' }));
+    expect(creditInput.value).toBe('5.50');
+
+    await waitFor(() => {
+      const lastPreview = [...recorded]
+        .reverse()
+        .find((r) => r.url === '/api/v1/shared-subscriptions/icloud/preview');
+      expect((lastPreview?.body as SubscriptionPreviewRequest).credit_amount_cents).toBe(
+        550
+      );
+    });
+
+    // Execute is disabled until duplicate checkbox is checked
+    const submitBtn = screen.getByRole('button', {
+      name: /Post "Abbonamento iCloud\+/i,
+    }) as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+
+    fireEvent.click(
+      screen.getByRole('checkbox', {
+        name: /Confirm posting anyway/i,
+      })
+    );
+    await waitFor(() => {
+      expect(submitBtn.disabled).toBe(false);
+    });
+
+    // First verify partial-failure 502 error displays TX1 ID cleanly without losing form
+    failNextExecute = true;
+    fireEvent.click(submitBtn);
+
+    await screen.findByText(/Credit transaction #7101 succeeded in Firefly/i);
+
+    // Now succeed on retry
+    failNextExecute = false;
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Posted "Abbonamento iCloud\+ .* \(2 TX: Credit #7001 \(€5\.50\) \+ Card #7002 \(€4\.49\)\)/)
+      ).toBeTruthy();
+    });
+
+    const executeCall = [...recorded]
+      .reverse()
+      .find((r) => r.url === '/api/v1/shared-subscriptions/icloud/execute');
+    expect((executeCall?.body as { allow_duplicate: boolean }).allow_duplicate).toBe(true);
+
+    // Live balance refreshed to €0.00 after reload
+    await waitFor(() => {
+      expect(screen.getByText('Live balance: €0.00')).toBeTruthy();
+    });
+  });
+});
