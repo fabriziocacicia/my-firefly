@@ -641,11 +641,19 @@ describe('SharedSubscriptionsSection', () => {
 
     expect(modal.getByText('1 person total')).toBeTruthy();
     expect(modal.getByText('You + 0 shared')).toBeTruthy();
+    expect(modal.getByText('Participants (You + 0 selected) — pinned')).toBeTruthy();
+
+    const selfShareRow = modal.getByTestId('self-share-preview');
+    expect(within(selfShareRow).getByText('→ Apple')).toBeTruthy();
+    expect(within(selfShareRow).getByText('1x share')).toBeTruthy();
+    expect(within(selfShareRow).getByText('€9.99')).toBeTruthy();
 
     fireEvent.click(modal.getByRole('checkbox', { name: 'Include Martina Puccio' }));
-    expect(modal.getByText('Selected (1) — pinned')).toBeTruthy();
+    expect(modal.getByText('Participants (You + 1 selected) — pinned')).toBeTruthy();
     expect(modal.getByText('2 people total')).toBeTruthy();
     expect(modal.getByText('You + 1 shared')).toBeTruthy();
+    expect(within(selfShareRow).getByText('€4.99')).toBeTruthy();
+    expect(within(selfShareRow).getByText('-€0.01')).toBeTruthy();
 
     // Filter shared members by IOU account name: Martina stays pinned at top while Enrico is filtered out
     const memberFilterInput = modal.getByLabelText(
@@ -660,9 +668,29 @@ describe('SharedSubscriptionsSection', () => {
     fireEvent.change(modal.getByLabelText('Shares for Riccardo'), {
       target: { value: '2' },
     });
-    expect(modal.getByText('Selected (2) — pinned')).toBeTruthy();
+    expect(modal.getByText('Participants (You + 2 selected) — pinned')).toBeTruthy();
     expect(modal.getByText('3 people total')).toBeTruthy();
     expect(modal.getByText('You + 2 shared')).toBeTruthy();
+    expect(within(selfShareRow).getByText('€2.49')).toBeTruthy();
+    expect(within(selfShareRow).getByText('-€0.01')).toBeTruthy();
+
+    const martinaRow = modal.getByTestId('member-share-preview-1');
+    expect(within(martinaRow).getByText('€2.50')).toBeTruthy();
+    const riccardoRow = modal.getByTestId('member-share-preview-2');
+    expect(within(riccardoRow).getByText('€5.00')).toBeTruthy();
+
+    // Switching the rounding recipient moves the -€0.01 badge and exact discount away from You
+    const roundingSelect = modal.getByLabelText('Default -0.01 € Rounding Recipient');
+    fireEvent.change(roundingSelect, { target: { value: '1' } });
+    expect(within(selfShareRow).getByText('€2.50')).toBeTruthy();
+    expect(within(selfShareRow).queryByText('-€0.01')).toBeNull();
+    expect(within(martinaRow).getByText('€2.49')).toBeTruthy();
+    expect(within(martinaRow).getByText('-€0.01')).toBeTruthy();
+
+    // Restore You as default rounding recipient before saving
+    fireEvent.change(roundingSelect, { target: { value: '' } });
+    expect(within(selfShareRow).getByText('€2.49')).toBeTruthy();
+    expect(within(selfShareRow).getByText('-€0.01')).toBeTruthy();
 
     fireEvent.click(modal.getByRole('button', { name: 'Clear member filter' }));
     expect(modal.getByRole('checkbox', { name: 'Include Enrico Casella' })).toBeTruthy();

@@ -467,6 +467,7 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
             <SharedMembersPicker
               people={people}
               currencyCode={subscription.currency_code}
+              personalExpenseAccountName={personalExpenseAccountName}
               memberWeights={memberWeights}
               totalAmountCents={parsedTotalCents}
               selfWeight={safeSelfWeight}

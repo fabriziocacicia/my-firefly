@@ -6,6 +6,7 @@ import { formatCents, getPersonLiabilityForCurrency } from './subscriptionUtils'
 export interface SharedMembersPickerProps {
   people: Person[];
   currencyCode: string;
+  personalExpenseAccountName?: string;
   memberWeights: Record<number, string>;
   totalAmountCents: number | null;
   selfWeight: number;
@@ -14,18 +15,18 @@ export interface SharedMembersPickerProps {
   onChangeWeight: (personId: number, weightValue: string) => void;
 }
 
-function estimateMemberShareCents(
-  memberWeight: number,
+function computeShareCents(
+  weight: number,
   totalAmountCents: number | null,
   totalWeight: number,
   isDefaultRoundingRecipient: boolean,
   totalRemainderCents: number
 ): number | null {
-  if (!totalAmountCents || totalAmountCents <= 0 || totalWeight <= 0 || memberWeight <= 0) {
+  if (!totalAmountCents || totalAmountCents <= 0 || totalWeight <= 0 || weight <= 0) {
     return null;
   }
   const unitCeil = Math.ceil(totalAmountCents / totalWeight);
-  let share = memberWeight * unitCeil;
+  let share = weight * unitCeil;
   if (isDefaultRoundingRecipient) {
     share -= totalRemainderCents;
   }
@@ -35,6 +36,7 @@ function estimateMemberShareCents(
 export const SharedMembersPicker: React.FC<SharedMembersPickerProps> = ({
   people,
   currencyCode,
+  personalExpenseAccountName = '',
   memberWeights,
   totalAmountCents,
   selfWeight,
@@ -60,6 +62,17 @@ export const SharedMembersPicker: React.FC<SharedMembersPickerProps> = ({
       : 0;
   const totalRemainderCents =
     totalAmountCents && totalAmountCents > 0 ? unitCeil * totalShares - totalAmountCents : 0;
+
+  const isSelfRoundingRecipient = defaultRoundingTargetPersonId === null;
+  const selfShareCents = computeShareCents(
+    safeSelfWeight,
+    totalAmountCents,
+    totalShares,
+    isSelfRoundingRecipient,
+    totalRemainderCents
+  );
+  const showSelfRoundingDiscount =
+    isSelfRoundingRecipient && totalRemainderCents > 0 && selfShareCents !== null;
 
   const trimmedQuery = searchQuery.trim();
   const queryLower = trimmedQuery.toLowerCase();
@@ -109,6 +122,151 @@ export const SharedMembersPicker: React.FC<SharedMembersPickerProps> = ({
         </span>
       </div>
 
+      {/* Pinned Participants (You + Selected Co-Subscribers) */}
+      <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 overflow-hidden">
+        <div className="px-3 py-1.5 bg-indigo-50/90 border-b border-indigo-200/80 flex items-center justify-between text-[11px] font-semibold text-indigo-900">
+          <span className="inline-flex items-center space-x-1.5">
+            <Pin className="w-3 h-3 text-indigo-600" />
+            <span>Participants (You + {selectedPeople.length} selected) — pinned</span>
+          </span>
+          {totalAmountCents !== null && totalAmountCents > 0 && (
+            <span className="text-indigo-700 font-medium">Exact split preview</span>
+          )}
+        </div>
+
+        <div className="divide-y divide-indigo-100 bg-white/80 max-h-56 overflow-y-auto">
+          {/* Pinned Personal Row ("You") */}
+          <div
+            data-testid="self-share-preview"
+            className="px-3 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 bg-indigo-50/35"
+          >
+            <div className="flex items-start space-x-2.5 min-w-0 flex-1">
+              <span className="mt-0.5 inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-600 text-[10px] font-bold uppercase tracking-wide text-white shrink-0">
+                You
+              </span>
+              <span className="min-w-0 block">
+                <span className="block text-xs font-semibold text-slate-900 truncate">
+                  Your Personal Share
+                </span>
+                <span className="block text-[11px] text-slate-600 truncate">
+                  → {personalExpenseAccountName.trim() || 'Personal expense account'}
+                </span>
+              </span>
+            </div>
+
+            <div className="flex items-center space-x-2 shrink-0">
+              <span className="px-2 py-0.5 rounded-md border border-indigo-200 bg-white text-[11px] font-semibold text-indigo-800 tabular-nums">
+                {safeSelfWeight}x {safeSelfWeight === 1 ? 'share' : 'shares'}
+              </span>
+              {showSelfRoundingDiscount && (
+                <span
+                  title="Receives remainder rounding adjustment"
+                  className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold tabular-nums"
+                >
+                  -{formatCents(totalRemainderCents)}
+                </span>
+              )}
+              {selfShareCents !== null && (
+                <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[11px] font-bold tabular-nums min-w-[4.25rem] text-right">
+                  {formatCents(selfShareCents)}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {selectedPeople.map((person) => {
+            const liability = getPersonLiabilityForCurrency(person, currencyCode);
+            const hasValidLiability = liability !== null && liability.active !== false;
+            const parsedWeight = Number(memberWeights[person.id]);
+            const isMemberRoundingRecipient = defaultRoundingTargetPersonId === person.id;
+            const estimatedCents = computeShareCents(
+              Number.isInteger(parsedWeight) && parsedWeight >= 1 ? parsedWeight : 0,
+              totalAmountCents,
+              totalShares,
+              isMemberRoundingRecipient,
+              totalRemainderCents
+            );
+            const showMemberRoundingDiscount =
+              isMemberRoundingRecipient && totalRemainderCents > 0 && estimatedCents !== null;
+
+            return (
+              <div
+                key={person.id}
+                data-testid={`member-share-preview-${person.id}`}
+                className="px-3 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5"
+              >
+                <label className="flex items-start space-x-2.5 flex-1 min-w-0 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={true}
+                    onChange={(e) => onToggleMember(person, e.target.checked)}
+                    aria-label={`Include ${person.display_name}`}
+                    className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span className="min-w-0 block">
+                    <span className="block text-xs font-semibold text-slate-900 truncate">
+                      {person.display_name}
+                    </span>
+                    {hasValidLiability ? (
+                      <span className="block text-[11px] text-emerald-700 truncate">
+                        IOU: {liability.account_name || `#${liability.firefly_account_id}`}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center space-x-1 text-[11px] text-amber-800">
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>
+                          Inactive or missing {currencyCode} IOU — uncheck or fix in People
+                        </span>
+                      </span>
+                    )}
+                  </span>
+                </label>
+
+                <div className="flex items-center space-x-2 shrink-0">
+                  <label
+                    htmlFor={`member-weight-${person.id}`}
+                    className="text-[11px] text-slate-600"
+                  >
+                    Shares
+                  </label>
+                  <input
+                    id={`member-weight-${person.id}`}
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={memberWeights[person.id]}
+                    onChange={(e) => onChangeWeight(person.id, e.target.value)}
+                    aria-label={`Shares for ${person.display_name}`}
+                    className="w-16 px-2 py-1 border border-slate-300 bg-white rounded-md text-xs text-center font-semibold focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
+                  />
+                  {showMemberRoundingDiscount && (
+                    <span
+                      title="Receives remainder rounding adjustment"
+                      className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold tabular-nums"
+                    >
+                      -{formatCents(totalRemainderCents)}
+                    </span>
+                  )}
+                  {estimatedCents !== null && (
+                    <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 text-[11px] font-semibold tabular-nums min-w-[4.25rem] text-right">
+                      {formatCents(estimatedCents)}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onToggleMember(person, false)}
+                    aria-label={`Remove ${person.display_name}`}
+                    className="p-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
       {people.length === 0 ? (
         <div
           role="status"
@@ -119,103 +277,6 @@ export const SharedMembersPicker: React.FC<SharedMembersPickerProps> = ({
         </div>
       ) : (
         <div className="space-y-3">
-          {/* Pinned Selected Co-Subscribers */}
-          {selectedPeople.length > 0 && (
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 overflow-hidden">
-              <div className="px-3 py-1.5 bg-indigo-50/90 border-b border-indigo-200/80 flex items-center justify-between text-[11px] font-semibold text-indigo-900">
-                <span className="inline-flex items-center space-x-1.5">
-                  <Pin className="w-3 h-3 text-indigo-600" />
-                  <span>Selected ({selectedPeople.length}) — pinned</span>
-                </span>
-                {totalAmountCents !== null && totalAmountCents > 0 && (
-                  <span className="text-indigo-700 font-medium">Estimated split</span>
-                )}
-              </div>
-
-              <div className="divide-y divide-indigo-100 bg-white/80 max-h-48 overflow-y-auto">
-                {selectedPeople.map((person) => {
-                  const liability = getPersonLiabilityForCurrency(person, currencyCode);
-                  const hasValidLiability =
-                    liability !== null && liability.active !== false;
-                  const parsedWeight = Number(memberWeights[person.id]);
-                  const estimatedCents = estimateMemberShareCents(
-                    Number.isInteger(parsedWeight) && parsedWeight >= 1 ? parsedWeight : 0,
-                    totalAmountCents,
-                    totalShares,
-                    defaultRoundingTargetPersonId === person.id,
-                    totalRemainderCents
-                  );
-
-                  return (
-                    <div
-                      key={person.id}
-                      className="px-3 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5"
-                    >
-                      <label className="flex items-start space-x-2.5 flex-1 min-w-0 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={true}
-                          onChange={(e) => onToggleMember(person, e.target.checked)}
-                          aria-label={`Include ${person.display_name}`}
-                          className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                        />
-                        <span className="min-w-0 block">
-                          <span className="block text-xs font-semibold text-slate-900 truncate">
-                            {person.display_name}
-                          </span>
-                          {hasValidLiability ? (
-                            <span className="block text-[11px] text-emerald-700 truncate">
-                              IOU: {liability.account_name || `#${liability.firefly_account_id}`}
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center space-x-1 text-[11px] text-amber-800">
-                              <AlertTriangle className="w-3 h-3 shrink-0" />
-                              <span>
-                                Inactive or missing {currencyCode} IOU — uncheck or fix in People
-                              </span>
-                            </span>
-                          )}
-                        </span>
-                      </label>
-
-                      <div className="flex items-center space-x-2 shrink-0">
-                        <label
-                          htmlFor={`member-weight-${person.id}`}
-                          className="text-[11px] text-slate-600"
-                        >
-                          Shares
-                        </label>
-                        <input
-                          id={`member-weight-${person.id}`}
-                          type="number"
-                          min={1}
-                          step={1}
-                          value={memberWeights[person.id]}
-                          onChange={(e) => onChangeWeight(person.id, e.target.value)}
-                          aria-label={`Shares for ${person.display_name}`}
-                          className="w-16 px-2 py-1 border border-slate-300 bg-white rounded-md text-xs text-center font-semibold focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
-                        />
-                        {estimatedCents !== null && (
-                          <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-semibold tabular-nums min-w-[4.25rem] text-right">
-                            ~{formatCents(estimatedCents)}
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onToggleMember(person, false)}
-                          aria-label={`Remove ${person.display_name}`}
-                          className="p-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 transition"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           {/* Filter & Unselected People Directory */}
           <div className="space-y-2">
             <div className="relative">
