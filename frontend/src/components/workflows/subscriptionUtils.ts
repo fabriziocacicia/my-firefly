@@ -1,4 +1,10 @@
-import { Person, PersonAccountLink } from '../../types';
+import {
+  MonthlyMemberOverride,
+  Person,
+  PersonAccountLink,
+  SharedSubscription,
+  SubscriptionPreviewRequest,
+} from '../../types';
 
 export const ITALIAN_MONTHS = [
   'Gennaio',
@@ -98,4 +104,195 @@ export function getPersonLiabilityForCurrency(
         (acc.currency_code || '').trim().toUpperCase() === targetCurrency
     ) ?? null
   );
+}
+
+export interface BuildPreviewRequestParams {
+  subscription: SharedSubscription;
+  chargeDate: string;
+  chargeTime: string;
+  billingMonth: number;
+  billingYearInput: string;
+  creditAmountInput: string;
+  fallbackAssetAccountId: number | null;
+  assetAccountsLoading: boolean;
+  assetAccountsError: string | null;
+  overrideTotalInput: string;
+  overrideSelfWeightInput: string;
+  memberWeightOverrides: Record<number, string>;
+  roundingOverride: number | null | undefined;
+}
+
+export interface BuildPreviewRequestResult {
+  payload: SubscriptionPreviewRequest | null;
+  validationError: string | null;
+  deferringAccountsLoad: boolean;
+  effectiveTotalCents: number;
+  effectiveCreditCents: number;
+  parsedCreditCents: number | null;
+  cardNeeded: boolean;
+  hasMixedCreditEnabled: boolean;
+}
+
+export function buildPreviewRequest(
+  params: BuildPreviewRequestParams
+): BuildPreviewRequestResult {
+  const {
+    subscription,
+    chargeDate,
+    chargeTime,
+    billingMonth,
+    billingYearInput,
+    creditAmountInput,
+    fallbackAssetAccountId,
+    assetAccountsLoading,
+    assetAccountsError,
+    overrideTotalInput,
+    overrideSelfWeightInput,
+    memberWeightOverrides,
+    roundingOverride,
+  } = params;
+
+  const hasMixedCreditEnabled =
+    subscription.supports_mixed_credit && subscription.credit_asset_account_id !== null;
+  const parsedOverrideTotalCents =
+    overrideTotalInput.trim() === '' ? null : parseEuroInputToCents(overrideTotalInput);
+  const effectiveTotalCents =
+    parsedOverrideTotalCents !== null ? parsedOverrideTotalCents : subscription.total_amount_cents;
+  const parsedCreditCents = hasMixedCreditEnabled
+    ? parseEuroInputToCents(creditAmountInput)
+    : 0;
+  const effectiveCreditCents = hasMixedCreditEnabled ? parsedCreditCents ?? 0 : 0;
+  const cardNeeded = effectiveCreditCents < effectiveTotalCents;
+
+  const fail = (
+    validationError: string | null,
+    deferringAccountsLoad = false
+  ): BuildPreviewRequestResult => ({
+    payload: null,
+    validationError,
+    deferringAccountsLoad,
+    effectiveTotalCents,
+    effectiveCreditCents,
+    parsedCreditCents,
+    cardNeeded,
+    hasMixedCreditEnabled,
+  });
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(chargeDate)) {
+    return fail('Choose a valid charge date.');
+  }
+  if (!/^\d{2}:\d{2}$/.test(chargeTime)) {
+    return fail('Choose a valid charge time.');
+  }
+  const trimmedYear = billingYearInput.trim();
+  const parsedBillingYear = /^\d{4}$/.test(trimmedYear) ? Number(trimmedYear) : NaN;
+  if (!Number.isInteger(parsedBillingYear) || parsedBillingYear < 2000 || parsedBillingYear > 2100) {
+    return fail('Billing year must be between 2000 and 2100.');
+  }
+  if (overrideTotalInput.trim() !== '') {
+    if (parsedOverrideTotalCents === null || parsedOverrideTotalCents < 1) {
+      return fail('One-off monthly total must be greater than €0.00.');
+    }
+  }
+  if (effectiveTotalCents < 1) {
+    return fail('Total monthly amount must be > €0.00.');
+  }
+
+  let overrideSelfWeight: number | null = null;
+  if (overrideSelfWeightInput.trim() !== '') {
+    const parsed = Number(overrideSelfWeightInput);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      return fail('One-off self shares must be an integer >= 0.');
+    }
+    overrideSelfWeight = parsed;
+  }
+
+  const hasAnyMemberOverride = subscription.members.some(
+    (member) => (memberWeightOverrides[member.person_id] ?? '').trim() !== ''
+  );
+  const fullMemberOverrides: MonthlyMemberOverride[] = [];
+  for (const member of subscription.members) {
+    const raw = memberWeightOverrides[member.person_id];
+    if (raw !== undefined && raw.trim() !== '') {
+      const parsed = Number(raw);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        return fail(`One-off shares for ${member.display_name} must be an integer >= 0.`);
+      }
+      fullMemberOverrides.push({ person_id: member.person_id, weight: parsed });
+    } else if (hasAnyMemberOverride) {
+      fullMemberOverrides.push({ person_id: member.person_id, weight: member.weight });
+    }
+  }
+
+  if (hasMixedCreditEnabled) {
+    if (parsedCreditCents === null) {
+      return fail('Enter a valid Apple Credit amount.');
+    }
+    if (parsedCreditCents > effectiveTotalCents) {
+      return fail(
+        `Apple Credit used (${formatCents(parsedCreditCents)}) cannot exceed total (${formatCents(
+          effectiveTotalCents
+        )}).`
+      );
+    }
+  }
+
+  if (cardNeeded && fallbackAssetAccountId === null) {
+    if (assetAccountsLoading) {
+      return fail(null, true);
+    }
+    return fail(assetAccountsError || 'Select a payment card / fallback asset account.');
+  }
+
+  const effectiveSelfWeight = overrideSelfWeight ?? subscription.self_weight;
+  const activeMemberIds = new Set<number>();
+  for (const member of subscription.members) {
+    const override = fullMemberOverrides.find((o) => o.person_id === member.person_id);
+    const effectiveWeight = override ? override.weight : member.weight;
+    if (effectiveWeight > 0) {
+      activeMemberIds.add(member.person_id);
+    }
+  }
+
+  if (effectiveSelfWeight <= 0 && activeMemberIds.size === 0) {
+    return fail('At least one participant must have shares > 0.');
+  }
+
+  let safeRoundingTarget: number | null | undefined = roundingOverride;
+  if (safeRoundingTarget === null && effectiveSelfWeight <= 0) {
+    safeRoundingTarget = undefined;
+  } else if (
+    typeof safeRoundingTarget === 'number' &&
+    !activeMemberIds.has(safeRoundingTarget)
+  ) {
+    safeRoundingTarget = undefined;
+  }
+
+  const payload: SubscriptionPreviewRequest = {
+    charge_date: chargeDate,
+    charge_time: chargeTime,
+    billing_month: billingMonth,
+    billing_year: parsedBillingYear,
+    fallback_asset_account_id: cardNeeded ? fallbackAssetAccountId : null,
+    credit_amount_cents: effectiveCreditCents,
+    ...(safeRoundingTarget !== undefined
+      ? { rounding_target_person_id: safeRoundingTarget }
+      : {}),
+    ...(parsedOverrideTotalCents !== null
+      ? { override_total_amount_cents: parsedOverrideTotalCents }
+      : {}),
+    ...(overrideSelfWeight !== null ? { override_self_weight: overrideSelfWeight } : {}),
+    ...(hasAnyMemberOverride ? { member_overrides: fullMemberOverrides } : {}),
+  };
+
+  return {
+    payload,
+    validationError: null,
+    deferringAccountsLoad: false,
+    effectiveTotalCents,
+    effectiveCreditCents,
+    parsedCreditCents,
+    cardNeeded,
+    hasMixedCreditEnabled,
+  };
 }

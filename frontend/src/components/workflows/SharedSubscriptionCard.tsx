@@ -1,35 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertCircle,
-  CheckCircle2,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ChevronUp,
-  Cloud,
-  Music2,
-  RotateCcw,
-  Send,
-  Settings,
-  SlidersHorizontal,
-} from 'lucide-react';
+import { AlertCircle, CheckCircle2, Cloud, Music2, Send, Settings } from 'lucide-react';
 import { api } from '../../api/client';
 import {
   FireflyAssetAccount,
-  MonthlyMemberOverride,
   SharedSubscription,
-  SubscriptionPreviewRequest,
   SubscriptionPreviewResponse,
 } from '../../types';
+import { BillingPeriodControl } from './BillingPeriodControl';
 import { LiveSplitPreview } from './LiveSplitPreview';
+import { MixedCreditControl } from './MixedCreditControl';
+import { MonthlyOverridesPanel } from './MonthlyOverridesPanel';
+import { UnconfiguredSubscriptionCard } from './UnconfiguredSubscriptionCard';
 import {
-  ITALIAN_MONTHS,
+  buildPreviewRequest,
   formatCents,
   formatCentsInput,
   getCurrentTimeString,
   getErrorMessage,
   getTodayDateString,
-  parseEuroInputToCents,
   shiftBillingMonth,
   suggestBillingMonth,
 } from './subscriptionUtils';
@@ -45,6 +33,27 @@ export interface SharedSubscriptionCardProps {
 
 function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === 'AbortError';
+}
+
+function computeSuggestedCreditInput(sub: SharedSubscription): string {
+  if (!sub.supports_mixed_credit || sub.credit_asset_account_id === null) {
+    return '0.00';
+  }
+  const available = Math.max(0, sub.live_credit_balance_cents ?? 0);
+  return formatCentsInput(Math.min(available, Math.max(0, sub.total_amount_cents)));
+}
+
+function resolveDefaultFallbackId(
+  sub: SharedSubscription,
+  accounts: FireflyAssetAccount[]
+): number | null {
+  if (
+    sub.last_fallback_asset_account_id !== null &&
+    accounts.some((a) => a.id === sub.last_fallback_asset_account_id)
+  ) {
+    return sub.last_fallback_asset_account_id;
+  }
+  return accounts[0]?.id ?? null;
 }
 
 export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
@@ -70,14 +79,6 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
   );
   const [isBillingPeriodManual, setIsBillingPeriodManual] = useState(false);
 
-  const computeSuggestedCreditInput = (sub: SharedSubscription): string => {
-    if (!sub.supports_mixed_credit || sub.credit_asset_account_id === null) {
-      return '0.00';
-    }
-    const available = Math.max(0, sub.live_credit_balance_cents ?? 0);
-    return formatCentsInput(Math.min(available, Math.max(0, sub.total_amount_cents)));
-  };
-
   const [creditAmountInput, setCreditAmountInput] = useState<string>(() =>
     computeSuggestedCreditInput(subscription)
   );
@@ -97,31 +98,15 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
     ]
   );
 
-  const resolveDefaultFallbackId = (
-    sub: SharedSubscription,
-    accounts: FireflyAssetAccount[]
-  ): number | null => {
-    if (
-      sub.last_fallback_asset_account_id !== null &&
-      accounts.some((a) => a.id === sub.last_fallback_asset_account_id)
-    ) {
-      return sub.last_fallback_asset_account_id;
-    }
-    return accounts[0]?.id ?? null;
-  };
-
   const [fallbackAssetAccountId, setFallbackAssetAccountId] = useState<number | null>(() =>
     resolveDefaultFallbackId(subscription, eligibleFallbackAccounts)
   );
   const [fallbackUserEdited, setFallbackUserEdited] = useState(false);
 
-  // One-off monthly overrides ("This month only")
   const [overridesOpen, setOverridesOpen] = useState(false);
   const [overrideTotalInput, setOverrideTotalInput] = useState('');
   const [overrideSelfWeightInput, setOverrideSelfWeightInput] = useState('');
   const [memberWeightOverrides, setMemberWeightOverrides] = useState<Record<number, string>>({});
-
-  // undefined = use saved subscription default; null = "You"; number = person_id
   const [roundingOverride, setRoundingOverride] = useState<number | null | undefined>(undefined);
 
   const [preview, setPreview] = useState<SubscriptionPreviewResponse | null>(null);
@@ -135,7 +120,6 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
 
   const previewAbortRef = useRef<AbortController | null>(null);
 
-  // Keep credit proposal synced when subscription live balance / config refreshes unless user edited
   useEffect(() => {
     if (!creditUserEdited) {
       setCreditAmountInput(computeSuggestedCreditInput(subscription));
@@ -148,7 +132,6 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
     subscription.total_amount_cents,
   ]);
 
-  // Keep fallback account synced with async assetAccounts load and last_fallback_asset_account_id
   useEffect(() => {
     if (!fallbackUserEdited) {
       setFallbackAssetAccountId(
@@ -171,25 +154,27 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
     subscription.last_fallback_asset_account_id,
   ]);
 
-  const parsedBillingYear = /^\d{4}$/.test(billingYearInput.trim())
-    ? Number(billingYearInput.trim())
-    : NaN;
+  const applySuggestedPeriod = (dateStr: string) => {
+    const suggested = suggestBillingMonth(dateStr, subscription.default_month_offset);
+    setBillingMonth(suggested.month);
+    setBillingYearInput(String(suggested.year));
+  };
 
-  // Auto-reset billing period suggestion if subscription offset/date changes and user hasn't edited
   const handleChargeDateChange = (nextDate: string) => {
     setChargeDate(nextDate);
     setExecuteSuccess(null);
     if (!isBillingPeriodManual) {
-      const suggested = suggestBillingMonth(nextDate, subscription.default_month_offset);
-      setBillingMonth(suggested.month);
-      setBillingYearInput(String(suggested.year));
+      applySuggestedPeriod(nextDate);
     }
   };
 
   const handleShiftPeriod = (delta: number) => {
+    const parsedYear = /^\d{4}$/.test(billingYearInput.trim())
+      ? Number(billingYearInput.trim())
+      : NaN;
     const baseYear =
-      Number.isInteger(parsedBillingYear) && parsedBillingYear >= 2000 && parsedBillingYear <= 2100
-        ? parsedBillingYear
+      Number.isInteger(parsedYear) && parsedYear >= 2000 && parsedYear <= 2100
+        ? parsedYear
         : new Date().getFullYear();
     const shifted = shiftBillingMonth(billingMonth, baseYear, delta);
     setBillingMonth(shifted.month);
@@ -199,19 +184,15 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
   };
 
   const handleResetPeriod = () => {
-    const suggested = suggestBillingMonth(chargeDate, subscription.default_month_offset);
-    setBillingMonth(suggested.month);
-    setBillingYearInput(String(suggested.year));
+    applySuggestedPeriod(chargeDate);
     setIsBillingPeriodManual(false);
     setExecuteSuccess(null);
   };
 
-  // Reset duplicate ack whenever core transaction identity changes
   useEffect(() => {
     setAllowDuplicate(false);
   }, [subscription.slug, billingMonth, billingYearInput, chargeDate]);
 
-  // Reset one-off rounding / prune stale member overrides when saved config updates
   useEffect(() => {
     setRoundingOverride(undefined);
     const activeIds = new Set(subscription.members.map((m) => m.person_id));
@@ -230,20 +211,6 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
     });
   }, [subscription.updated_at, subscription.default_rounding_target_person_id, subscription.members]);
 
-  const hasMixedCreditEnabled =
-    subscription.supports_mixed_credit && subscription.credit_asset_account_id !== null;
-
-  const parsedOverrideTotalCents =
-    overrideTotalInput.trim() === '' ? null : parseEuroInputToCents(overrideTotalInput);
-  const effectiveTotalCents =
-    parsedOverrideTotalCents !== null ? parsedOverrideTotalCents : subscription.total_amount_cents;
-
-  const parsedCreditCents = hasMixedCreditEnabled
-    ? parseEuroInputToCents(creditAmountInput)
-    : 0;
-  const effectiveCreditCents = hasMixedCreditEnabled ? parsedCreditCents ?? 0 : 0;
-  const cardNeeded = effectiveCreditCents < effectiveTotalCents;
-
   const hasActiveOverrides =
     overrideTotalInput.trim() !== '' ||
     overrideSelfWeightInput.trim() !== '' ||
@@ -258,142 +225,30 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
     setRoundingOverride(undefined);
   };
 
-  const buildPreviewRequestPayload = (): {
-    payload: SubscriptionPreviewRequest | null;
-    validationError: string | null;
-    deferringAccountsLoad?: boolean;
-  } => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(chargeDate)) {
-      return { payload: null, validationError: 'Choose a valid charge date.' };
-    }
-    if (!/^\d{2}:\d{2}$/.test(chargeTime)) {
-      return { payload: null, validationError: 'Choose a valid charge time.' };
-    }
-    if (!Number.isInteger(parsedBillingYear) || parsedBillingYear < 2000 || parsedBillingYear > 2100) {
-      return { payload: null, validationError: 'Billing year must be between 2000 and 2100.' };
-    }
-    if (overrideTotalInput.trim() !== '') {
-      if (parsedOverrideTotalCents === null || parsedOverrideTotalCents < 1) {
-        return {
-          payload: null,
-          validationError: 'One-off monthly total must be greater than €0.00.',
-        };
-      }
-    }
-    if (effectiveTotalCents < 1) {
-      return { payload: null, validationError: 'Total monthly amount must be > €0.00.' };
-    }
-
-    let overrideSelfWeight: number | null = null;
-    if (overrideSelfWeightInput.trim() !== '') {
-      const parsed = Number(overrideSelfWeightInput);
-      if (!Number.isInteger(parsed) || parsed < 0) {
-        return {
-          payload: null,
-          validationError: 'One-off self shares must be an integer >= 0.',
-        };
-      }
-      overrideSelfWeight = parsed;
-    }
-
-    const hasAnyMemberOverride = subscription.members.some(
-      (member) => (memberWeightOverrides[member.person_id] ?? '').trim() !== ''
-    );
-    const fullMemberOverrides: MonthlyMemberOverride[] = [];
-    for (const member of subscription.members) {
-      const raw = memberWeightOverrides[member.person_id];
-      if (raw !== undefined && raw.trim() !== '') {
-        const parsed = Number(raw);
-        if (!Number.isInteger(parsed) || parsed < 0) {
-          return {
-            payload: null,
-            validationError: `One-off shares for ${member.display_name} must be an integer >= 0.`,
-          };
-        }
-        fullMemberOverrides.push({ person_id: member.person_id, weight: parsed });
-      } else if (hasAnyMemberOverride) {
-        fullMemberOverrides.push({ person_id: member.person_id, weight: member.weight });
-      }
-    }
-
-    if (hasMixedCreditEnabled) {
-      if (parsedCreditCents === null) {
-        return { payload: null, validationError: 'Enter a valid Apple Credit amount.' };
-      }
-      if (parsedCreditCents > effectiveTotalCents) {
-        return {
-          payload: null,
-          validationError: `Apple Credit used (${formatCents(
-            parsedCreditCents
-          )}) cannot exceed total (${formatCents(effectiveTotalCents)}).`,
-        };
-      }
-    }
-
-    if (cardNeeded && fallbackAssetAccountId === null) {
-      if (assetAccountsLoading) {
-        return { payload: null, validationError: null, deferringAccountsLoad: true };
-      }
-      return {
-        payload: null,
-        validationError:
-          assetAccountsError || 'Select a payment card / fallback asset account.',
-      };
-    }
-
-    // Ensure rounding target still refers to an active participant (weight > 0)
-    const effectiveSelfWeight = overrideSelfWeight ?? subscription.self_weight;
-    const activeMemberIds = new Set<number>();
-    for (const member of subscription.members) {
-      const override = fullMemberOverrides.find((o) => o.person_id === member.person_id);
-      const effectiveWeight = override ? override.weight : member.weight;
-      if (effectiveWeight > 0) {
-        activeMemberIds.add(member.person_id);
-      }
-    }
-
-    if (effectiveSelfWeight <= 0 && activeMemberIds.size === 0) {
-      return {
-        payload: null,
-        validationError: 'At least one participant must have shares > 0.',
-      };
-    }
-
-    let safeRoundingTarget: number | null | undefined = roundingOverride;
-    if (safeRoundingTarget === null && effectiveSelfWeight <= 0) {
-      safeRoundingTarget = undefined;
-    } else if (
-      typeof safeRoundingTarget === 'number' &&
-      !activeMemberIds.has(safeRoundingTarget)
-    ) {
-      safeRoundingTarget = undefined;
-    }
-
-    const payload: SubscriptionPreviewRequest = {
-      charge_date: chargeDate,
-      charge_time: chargeTime,
-      billing_month: billingMonth,
-      billing_year: parsedBillingYear,
-      fallback_asset_account_id: cardNeeded ? fallbackAssetAccountId : null,
-      credit_amount_cents: effectiveCreditCents,
-      ...(safeRoundingTarget !== undefined
-        ? { rounding_target_person_id: safeRoundingTarget }
-        : {}),
-      ...(parsedOverrideTotalCents !== null
-        ? { override_total_amount_cents: parsedOverrideTotalCents }
-        : {}),
-      ...(overrideSelfWeight !== null ? { override_self_weight: overrideSelfWeight } : {}),
-      ...(hasAnyMemberOverride ? { member_overrides: fullMemberOverrides } : {}),
-    };
-
-    return { payload, validationError: null };
-  };
-
   const {
     payload: requestPayload,
     validationError,
     deferringAccountsLoad,
-  } = buildPreviewRequestPayload();
+    effectiveTotalCents,
+    parsedCreditCents,
+    cardNeeded,
+    hasMixedCreditEnabled,
+  } = buildPreviewRequest({
+    subscription,
+    chargeDate,
+    chargeTime,
+    billingMonth,
+    billingYearInput,
+    creditAmountInput,
+    fallbackAssetAccountId,
+    assetAccountsLoading,
+    assetAccountsError,
+    overrideTotalInput,
+    overrideSelfWeightInput,
+    memberWeightOverrides,
+    roundingOverride,
+  });
+
   const payloadKey = requestPayload ? JSON.stringify(requestPayload) : '';
 
   useEffect(() => {
@@ -405,18 +260,14 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
     }
 
     if (deferringAccountsLoad) {
-      if (previewAbortRef.current) {
-        previewAbortRef.current.abort();
-      }
+      previewAbortRef.current?.abort();
       setPreviewError(null);
       setPreviewLoading(true);
       return;
     }
 
     if (validationError || !requestPayload) {
-      if (previewAbortRef.current) {
-        previewAbortRef.current.abort();
-      }
+      previewAbortRef.current?.abort();
       setPreviewLoading(false);
       setPreviewError(validationError);
       return;
@@ -509,75 +360,22 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
     }
   };
 
-  const iconBgClass = isSpotify
-    ? 'bg-emerald-50 text-emerald-700'
-    : 'bg-sky-50 text-sky-700';
-
-  const ServiceIcon = isSpotify ? Music2 : Cloud;
-
   if (!subscription.is_configured) {
     return (
-      <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm flex flex-col justify-between space-y-4">
-        <div>
-          <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-100">
-            <div className="flex items-center space-x-3">
-              <div className={`p-2.5 rounded-xl ${iconBgClass}`}>
-                <ServiceIcon className="w-6 h-6" />
-              </div>
-              <div>
-                <div className="flex items-center space-x-2">
-                  <h3 className="text-base font-bold text-slate-900">
-                    {subscription.display_name}
-                  </h3>
-                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-semibold">
-                    Not configured
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Configure amounts, accounts, and shared family members to enable 1-click entry.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onConfigure}
-              aria-label={`Configure ${subscription.display_name}`}
-              className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
-          </div>
-
-          {subscription.missing_config_reasons.length > 0 && (
-            <ul className="mt-4 space-y-1.5 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3.5 list-disc pl-6">
-              {subscription.missing_config_reasons.map((reason) => (
-                <li key={reason}>{reason}</li>
-              ))}
-            </ul>
-          )}
-        </div>
-
-        <button
-          type="button"
-          onClick={onConfigure}
-          className="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-sm transition inline-flex items-center justify-center space-x-1.5"
-        >
-          <Settings className="w-4 h-4" />
-          <span>Configure {subscription.display_name}</span>
-        </button>
-      </div>
+      <UnconfiguredSubscriptionCard
+        subscription={subscription}
+        onConfigure={onConfigure}
+      />
     );
   }
 
+  const iconBgClass = isSpotify
+    ? 'bg-emerald-50 text-emerald-700'
+    : 'bg-sky-50 text-sky-700';
+  const ServiceIcon = isSpotify ? Music2 : Cloud;
   const totalSharesCount =
     subscription.self_weight +
     subscription.members.reduce((sum, member) => sum + member.weight, 0);
-
-  const liveCreditExceedsBalance =
-    hasMixedCreditEnabled &&
-    subscription.live_credit_balance_cents !== null &&
-    parsedCreditCents !== null &&
-    parsedCreditCents > subscription.live_credit_balance_cents;
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm flex flex-col justify-between space-y-5">
@@ -667,149 +465,40 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
             </div>
           </div>
 
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-xs font-semibold text-slate-700">
-                Billing Month &amp; Year
-              </span>
-              {isBillingPeriodManual ? (
-                <button
-                  type="button"
-                  onClick={handleResetPeriod}
-                  className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center space-x-1"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>Reset suggestion</span>
-                </button>
-              ) : (
-                <span className="text-[11px] text-slate-400">
-                  Suggested ({subscription.default_month_offset === 0 ? 'same month' : '+1 month'})
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center space-x-2">
-              <button
-                type="button"
-                onClick={() => handleShiftPeriod(-1)}
-                aria-label={`${subscription.display_name} previous billing month`}
-                className="p-2 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-50"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-
-              <select
-                aria-label={`${subscription.display_name} billing month`}
-                value={billingMonth}
-                onChange={(e) => {
-                  setBillingMonth(Number(e.target.value));
-                  setIsBillingPeriodManual(true);
-                  setExecuteSuccess(null);
-                }}
-                className="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold bg-white"
-              >
-                {ITALIAN_MONTHS.map((name, idx) => (
-                  <option key={name} value={idx + 1}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-
-              <input
-                type="number"
-                aria-label={`${subscription.display_name} billing year`}
-                min={2000}
-                max={2100}
-                value={billingYearInput}
-                onChange={(e) => {
-                  setBillingYearInput(e.target.value);
-                  setIsBillingPeriodManual(true);
-                  setExecuteSuccess(null);
-                }}
-                className="w-24 px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold text-center"
-              />
-
-              <button
-                type="button"
-                onClick={() => handleShiftPeriod(1)}
-                aria-label={`${subscription.display_name} next billing month`}
-                className="p-2 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-50"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
+          <BillingPeriodControl
+            displayName={subscription.display_name}
+            defaultMonthOffset={subscription.default_month_offset}
+            billingMonth={billingMonth}
+            billingYearInput={billingYearInput}
+            isManual={isBillingPeriodManual}
+            onShift={handleShiftPeriod}
+            onMonthChange={(nextMonth) => {
+              setBillingMonth(nextMonth);
+              setIsBillingPeriodManual(true);
+              setExecuteSuccess(null);
+            }}
+            onYearChange={(nextYearInput) => {
+              setBillingYearInput(nextYearInput);
+              setIsBillingPeriodManual(true);
+              setExecuteSuccess(null);
+            }}
+            onReset={handleResetPeriod}
+          />
 
           {hasMixedCreditEnabled && (
-            <div className="p-3.5 rounded-xl bg-sky-50/70 border border-sky-200 space-y-2.5">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-sky-900">
-                  {subscription.credit_asset_account_name || 'Credit Account'}
-                </span>
-                <span className="text-sky-800 font-medium">
-                  {subscription.live_credit_balance_cents !== null
-                    ? `Live balance: ${formatCents(subscription.live_credit_balance_cents)}`
-                    : 'Live balance unavailable'}
-                </span>
-              </div>
-
-              <div className="flex items-center space-x-2">
-                <div className="flex-1">
-                  <label
-                    htmlFor={`${subscription.slug}-credit-used`}
-                    className="block text-[11px] font-semibold text-slate-700 mb-1"
-                  >
-                    Credit Used ({subscription.currency_code})
-                  </label>
-                  <input
-                    id={`${subscription.slug}-credit-used`}
-                    type="text"
-                    inputMode="decimal"
-                    value={creditAmountInput}
-                    onChange={(e) => {
-                      setCreditAmountInput(e.target.value);
-                      setCreditUserEdited(true);
-                    }}
-                    className="w-full px-3 py-1.5 border border-sky-300 bg-white rounded-lg text-sm font-semibold"
-                  />
-                </div>
-
-                <div className="flex items-center space-x-1.5 pt-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCreditAmountInput('0.00');
-                      setCreditUserEdited(true);
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg border border-sky-300 bg-white hover:bg-sky-100 text-xs font-semibold text-sky-800"
-                  >
-                    0 €
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const available =
-                        subscription.live_credit_balance_cents !== null
-                          ? Math.max(0, subscription.live_credit_balance_cents)
-                          : effectiveTotalCents;
-                      const maxCredit = Math.min(available, effectiveTotalCents);
-                      setCreditAmountInput(formatCentsInput(maxCredit));
-                      setCreditUserEdited(true);
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg border border-sky-300 bg-white hover:bg-sky-100 text-xs font-semibold text-sky-800"
-                  >
-                    Max
-                  </button>
-                </div>
-              </div>
-
-              {liveCreditExceedsBalance && (
-                <div className="text-[11px] text-amber-800 font-medium">
-                  Entered credit exceeds live Firefly balance (
-                  {formatCents(subscription.live_credit_balance_cents ?? 0)}).
-                </div>
-              )}
-            </div>
+            <MixedCreditControl
+              slug={subscription.slug}
+              currencyCode={subscription.currency_code}
+              creditAccountName={subscription.credit_asset_account_name}
+              liveCreditBalanceCents={subscription.live_credit_balance_cents}
+              effectiveTotalCents={effectiveTotalCents}
+              creditAmountInput={creditAmountInput}
+              parsedCreditCents={parsedCreditCents}
+              onChangeCreditInput={(nextInput) => {
+                setCreditAmountInput(nextInput);
+                setCreditUserEdited(true);
+              }}
+            />
           )}
 
           <div>
@@ -846,123 +535,24 @@ export const SharedSubscriptionCard: React.FC<SharedSubscriptionCardProps> = ({
             )}
           </div>
 
-          <div className="border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-3.5 py-2.5 bg-slate-50 flex items-center justify-between">
-              <button
-                type="button"
-                aria-expanded={overridesOpen}
-                onClick={() => setOverridesOpen((prev) => !prev)}
-                className="flex items-center space-x-2 text-xs font-semibold text-slate-700 hover:text-slate-900"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
-                <span>This month only</span>
-                {hasActiveOverrides && (
-                  <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px] font-bold">
-                    Modified
-                  </span>
-                )}
-                {overridesOpen ? (
-                  <ChevronUp className="w-3.5 h-3.5 text-slate-500" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
-                )}
-              </button>
-              {hasActiveOverrides && (
-                <button
-                  type="button"
-                  onClick={resetOverrides}
-                  className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800"
-                >
-                  Reset overrides
-                </button>
-              )}
-            </div>
-
-            {overridesOpen && (
-              <div className="p-3.5 border-t border-slate-200 space-y-3 bg-white">
-                <p className="text-[11px] text-slate-500">
-                  Temporary adjustments apply only to this posting and never change saved defaults.
-                </p>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label
-                      htmlFor={`${subscription.slug}-override-total`}
-                      className="block text-[11px] font-semibold text-slate-700 mb-1"
-                    >
-                      Temporary Total (€)
-                    </label>
-                    <input
-                      id={`${subscription.slug}-override-total`}
-                      type="text"
-                      inputMode="decimal"
-                      placeholder={formatCentsInput(subscription.total_amount_cents)}
-                      value={overrideTotalInput}
-                      onChange={(e) => setOverrideTotalInput(e.target.value)}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor={`${subscription.slug}-override-self-weight`}
-                      className="block text-[11px] font-semibold text-slate-700 mb-1"
-                    >
-                      Your Shares (0 = skip)
-                    </label>
-                    <input
-                      id={`${subscription.slug}-override-self-weight`}
-                      type="number"
-                      min={0}
-                      step={1}
-                      placeholder={String(subscription.self_weight)}
-                      value={overrideSelfWeightInput}
-                      onChange={(e) => setOverrideSelfWeightInput(e.target.value)}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
-                    />
-                  </div>
-                </div>
-
-                {subscription.members.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-semibold text-slate-600">
-                      Member Shares (0 = skip this month)
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {subscription.members.map((member) => (
-                        <div
-                          key={member.person_id}
-                          className="flex items-center justify-between space-x-2 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200"
-                        >
-                          <label
-                            htmlFor={`${subscription.slug}-override-member-${member.person_id}`}
-                            className="text-xs text-slate-700 truncate"
-                          >
-                            {member.display_name}
-                          </label>
-                          <input
-                            id={`${subscription.slug}-override-member-${member.person_id}`}
-                            type="number"
-                            min={0}
-                            step={1}
-                            placeholder={String(member.weight)}
-                            value={memberWeightOverrides[member.person_id] ?? ''}
-                            onChange={(e) =>
-                              setMemberWeightOverrides((prev) => ({
-                                ...prev,
-                                [member.person_id]: e.target.value,
-                              }))
-                            }
-                            aria-label={`Monthly shares for ${member.display_name}`}
-                            className="w-16 px-2 py-1 border border-slate-300 bg-white rounded-md text-xs text-center"
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+          <MonthlyOverridesPanel
+            slug={subscription.slug}
+            totalAmountCents={subscription.total_amount_cents}
+            selfWeight={subscription.self_weight}
+            members={subscription.members}
+            isOpen={overridesOpen}
+            hasActiveOverrides={hasActiveOverrides}
+            overrideTotalInput={overrideTotalInput}
+            overrideSelfWeightInput={overrideSelfWeightInput}
+            memberWeightOverrides={memberWeightOverrides}
+            onToggleOpen={() => setOverridesOpen((prev) => !prev)}
+            onReset={resetOverrides}
+            onOverrideTotalChange={setOverrideTotalInput}
+            onOverrideSelfWeightChange={setOverrideSelfWeightInput}
+            onOverrideMemberWeightChange={(personId, val) =>
+              setMemberWeightOverrides((prev) => ({ ...prev, [personId]: val }))
+            }
+          />
 
           <LiveSplitPreview
             preview={preview}
