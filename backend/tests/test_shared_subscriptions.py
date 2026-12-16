@@ -549,6 +549,8 @@ class SharedSubscriptionApiTests(unittest.TestCase):
 
     def test_list_unconfigured_and_graceful_firefly_degradation(self):
         with self._mock_firefly():
+            from app.services.shared_subscriptions import firefly_client as ss_firefly
+
             res = self.client.get("/api/v1/shared-subscriptions")
             self.assertEqual(res.status_code, 200)
             items = res.json()
@@ -558,7 +560,7 @@ class SharedSubscriptionApiTests(unittest.TestCase):
             self.assertIn("Monthly total amount is not configured", items[0]["missing_config_reasons"])
             self.assertEqual(self.client.get("/api/v1/shared-subscriptions/unknown").status_code, 404)
 
-            # Configure Spotify then verify GET degrades gracefully if Firefly is down
+            # Configure Spotify then verify PUT does not redundantly sweep expense directory or re-fetch bill
             put_res = self.client.put(
                 "/api/v1/shared-subscriptions/spotify",
                 json={
@@ -575,9 +577,13 @@ class SharedSubscriptionApiTests(unittest.TestCase):
                 },
             )
             self.assertEqual(put_res.status_code, 200, put_res.text)
+            self.assertEqual(put_res.json()["personal_expense_account_name"], "Spotify")
+            self.assertEqual(put_res.json()["bill_name"], "Spotify Family")
+            ss_firefly.get_all_expense_accounts.assert_not_called()
+            ss_firefly.get_all_bills.assert_not_called()
 
         with patch(
-            "app.services.shared_subscriptions.firefly_client.get_all_expense_accounts",
+            "app.services.shared_subscriptions.firefly_client.get_account_by_id",
             new=AsyncMock(side_effect=httpx.ConnectError("offline")),
         ):
             offline = self.client.get("/api/v1/shared-subscriptions/spotify")

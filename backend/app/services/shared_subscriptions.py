@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 import logging
 from dataclasses import dataclass
@@ -13,7 +15,10 @@ from sqlmodel import Session, select
 from app.models.person import Person, PersonAccountType
 from app.models.shared_subscription import SharedSubscription, SharedSubscriptionMember
 from app.services.firefly import firefly_client
-from app.services.people import get_person_account_for_currency, normalize_currency_code
+from app.services.people import (
+    get_people_accounts_for_currency,
+    normalize_currency_code,
+)
 from app.services.vouchers import to_cents
 
 logger = logging.getLogger(__name__)
@@ -522,7 +527,7 @@ async def _validate_firefly_bill(bill_id: int) -> dict[str, Any]:
     return bill
 
 
-async def save_subscription_config(
+async def _save_subscription_config_with_preloaded(
     session: Session,
     slug: str,
     *,
@@ -538,7 +543,7 @@ async def save_subscription_config(
     personal_tags: Sequence[str],
     member_tags: Sequence[str],
     members: Sequence[tuple[int, int]],
-) -> SharedSubscription:
+) -> tuple[SharedSubscription, dict[str, dict[int, dict[str, Any]]]]:
     """Validate Firefly links, Person IOU liabilities, and persist subscription configuration."""
     sub = get_subscription_by_slug(session, slug)
 
@@ -561,6 +566,7 @@ async def save_subscription_config(
         )
 
     seen_person_ids: set[int] = set()
+    ordered_person_ids: list[int] = []
     for person_id, weight in members:
         if person_id in seen_person_ids:
             raise HTTPException(
@@ -572,6 +578,7 @@ async def save_subscription_config(
                 status_code=400, detail=f"Member #{person_id} weight must be at least 1"
             )
         seen_person_ids.add(person_id)
+        ordered_person_ids.append(person_id)
 
     if (
         default_rounding_target_person_id is not None
@@ -582,36 +589,53 @@ async def save_subscription_config(
             detail="Default rounding target person must be a configured member of this subscription",
         )
 
-    for person_id, _ in members:
-        person = session.get(Person, person_id)
-        if person is None:
-            raise HTTPException(status_code=404, detail=f"Person #{person_id} not found")
-        iou_link = get_person_account_for_currency(
-            session, person_id, PersonAccountType.LIABILITY, normalized_currency
+    if ordered_person_ids:
+        people_by_id = {
+            p.id: p
+            for p in session.exec(select(Person).where(Person.id.in_(ordered_person_ids))).all()
+            if p.id is not None
+        }
+        iou_by_person = get_people_accounts_for_currency(
+            session, ordered_person_ids, PersonAccountType.LIABILITY, normalized_currency
         )
-        if iou_link is None:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"Person '{person.display_name}' does not have a linked IOU liability "
-                    f"account for {normalized_currency}. Link one in Accounts & Chains → People first."
-                ),
-            )
+        for person_id in ordered_person_ids:
+            person = people_by_id.get(person_id)
+            if person is None:
+                raise HTTPException(status_code=404, detail=f"Person #{person_id} not found")
+            if person_id not in iou_by_person:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Person '{person.display_name}' does not have a linked IOU liability "
+                        f"account for {normalized_currency}. Link one in Accounts & Chains → People first."
+                    ),
+                )
 
+    validation_keys: list[tuple[str, int]] = [("expense", personal_expense_account_id)]
     validations = [
         _validate_firefly_account(
             personal_expense_account_id, "expense", expected_currency=normalized_currency
         )
     ]
     if credit_asset_account_id is not None:
+        validation_keys.append(("asset", credit_asset_account_id))
         validations.append(
             _validate_firefly_account(
                 credit_asset_account_id, "asset", expected_currency=normalized_currency
             )
         )
     if bill_id is not None:
+        validation_keys.append(("bill", bill_id))
         validations.append(_validate_firefly_bill(bill_id))
-    await asyncio.gather(*validations)
+    validated_objs = await asyncio.gather(*validations)
+
+    preloaded: dict[str, dict[int, dict[str, Any]]] = {
+        "expense": {},
+        "asset": {},
+        "bill": {},
+    }
+    for (kind, obj_id), obj in zip(validation_keys, validated_objs):
+        preloaded[kind][obj_id] = obj
 
     now = datetime.now(timezone.utc)
     sub.currency_code = normalized_currency
@@ -652,7 +676,81 @@ async def save_subscription_config(
             detail="Subscription configuration conflicts with existing membership constraints",
         ) from exc
 
-    return get_subscription_by_slug(session, slug)
+    return get_subscription_by_slug(session, slug), preloaded
+
+
+async def save_subscription_config(
+    session: Session,
+    slug: str,
+    *,
+    currency_code: str,
+    total_amount_cents: int,
+    self_weight: int,
+    default_rounding_target_person_id: Optional[int],
+    personal_expense_account_id: int,
+    bill_id: Optional[int],
+    credit_asset_account_id: Optional[int],
+    personal_category_name: Optional[str],
+    member_category_name: Optional[str],
+    personal_tags: Sequence[str],
+    member_tags: Sequence[str],
+    members: Sequence[tuple[int, int]],
+) -> SharedSubscription:
+    """Validate Firefly links, Person IOU liabilities, and persist subscription configuration."""
+    sub, _ = await _save_subscription_config_with_preloaded(
+        session,
+        slug,
+        currency_code=currency_code,
+        total_amount_cents=total_amount_cents,
+        self_weight=self_weight,
+        default_rounding_target_person_id=default_rounding_target_person_id,
+        personal_expense_account_id=personal_expense_account_id,
+        bill_id=bill_id,
+        credit_asset_account_id=credit_asset_account_id,
+        personal_category_name=personal_category_name,
+        member_category_name=member_category_name,
+        personal_tags=personal_tags,
+        member_tags=member_tags,
+        members=members,
+    )
+    return sub
+
+
+async def save_subscription_config_and_enrich(
+    session: Session,
+    slug: str,
+    *,
+    currency_code: str,
+    total_amount_cents: int,
+    self_weight: int,
+    default_rounding_target_person_id: Optional[int],
+    personal_expense_account_id: int,
+    bill_id: Optional[int],
+    credit_asset_account_id: Optional[int],
+    personal_category_name: Optional[str],
+    member_category_name: Optional[str],
+    personal_tags: Sequence[str],
+    member_tags: Sequence[str],
+    members: Sequence[tuple[int, int]],
+) -> EnrichedSubscriptionData:
+    """Save config and enrich it reusing already-validated Firefly expense/credit/bill objects."""
+    sub, preloaded = await _save_subscription_config_with_preloaded(
+        session,
+        slug,
+        currency_code=currency_code,
+        total_amount_cents=total_amount_cents,
+        self_weight=self_weight,
+        default_rounding_target_person_id=default_rounding_target_person_id,
+        personal_expense_account_id=personal_expense_account_id,
+        bill_id=bill_id,
+        credit_asset_account_id=credit_asset_account_id,
+        personal_category_name=personal_category_name,
+        member_category_name=member_category_name,
+        personal_tags=personal_tags,
+        member_tags=member_tags,
+        members=members,
+    )
+    return await enrich_subscription(session, sub, preloaded_lookups=preloaded)
 
 
 @dataclass(frozen=True)
@@ -744,59 +842,85 @@ def _index_firefly_objects(items: Sequence[dict[str, Any]]) -> dict[int, dict[st
 async def enrich_subscriptions(
     session: Session,
     subscriptions: Sequence[SharedSubscription],
+    *,
+    preloaded_lookups: Optional[dict[str, dict[int, dict[str, Any]]]] = None,
 ) -> list[EnrichedSubscriptionData]:
     """Enrich subscriptions read-only with live Firefly III names, Bill, and credit balance."""
     if not subscriptions:
         return []
 
-    need_expense = False
+    lookups: dict[str, dict[int, dict[str, Any]]] = {
+        "expense": dict((preloaded_lookups or {}).get("expense", {})),
+        "asset": dict((preloaded_lookups or {}).get("asset", {})),
+        "liability": dict((preloaded_lookups or {}).get("liability", {})),
+        "bill": dict((preloaded_lookups or {}).get("bill", {})),
+    }
+
+    # Batch-load member IOU liability links grouped by currency
+    person_ids_by_currency: dict[str, set[int]] = {}
+    for sub in subscriptions:
+        if sub.members:
+            bucket = person_ids_by_currency.setdefault(sub.currency_code, set())
+            for member in sub.members:
+                bucket.add(member.person_id)
+
+    iou_by_currency_and_person: dict[tuple[str, int], Any] = {}
+    for currency_code, pids in person_ids_by_currency.items():
+        links = get_people_accounts_for_currency(
+            session, sorted(pids), PersonAccountType.LIABILITY, currency_code
+        )
+        for pid, link in links.items():
+            iou_by_currency_and_person[(currency_code, pid)] = link
+
+    missing_expense_ids: set[int] = set()
     need_asset = False
     need_bill = False
     need_liability = False
     member_links: dict[tuple[int, int], Any] = {}
 
     for sub in subscriptions:
-        if sub.personal_expense_account_id is not None:
-            need_expense = True
-        if sub.credit_asset_account_id is not None or sub.last_fallback_asset_account_id is not None:
-            need_asset = True
-        if sub.bill_id is not None:
+        if (
+            sub.personal_expense_account_id is not None
+            and sub.personal_expense_account_id not in lookups["expense"]
+        ):
+            missing_expense_ids.add(sub.personal_expense_account_id)
+        for asset_id in (sub.credit_asset_account_id, sub.last_fallback_asset_account_id):
+            if asset_id is not None and asset_id not in lookups["asset"]:
+                need_asset = True
+        if sub.bill_id is not None and sub.bill_id not in lookups["bill"]:
             need_bill = True
         for member in sub.members:
-            link = get_person_account_for_currency(
-                session, member.person_id, PersonAccountType.LIABILITY, sub.currency_code
-            )
+            link = iou_by_currency_and_person.get((sub.currency_code, member.person_id))
             member_links[(sub.id or 0, member.person_id)] = link
-            if link is not None:
+            if link is not None and link.firefly_account_id not in lookups["liability"]:
                 need_liability = True
 
-    fetch_keys: list[str] = []
+    sorted_missing_expense_ids = sorted(missing_expense_ids)
+    fetch_kinds: list[tuple[str, Optional[int]]] = []
     fetch_coros: list[Any] = []
-    if need_expense:
-        fetch_keys.append("expense")
-        fetch_coros.append(firefly_client.get_all_expense_accounts())
+    for exp_id in sorted_missing_expense_ids:
+        fetch_kinds.append(("expense_single", exp_id))
+        fetch_coros.append(firefly_client.get_account_by_id(exp_id, expected_type="expense"))
     if need_asset:
-        fetch_keys.append("asset")
+        fetch_kinds.append(("asset", None))
         fetch_coros.append(firefly_client.get_all_asset_accounts())
     if need_liability:
-        fetch_keys.append("liability")
+        fetch_kinds.append(("liability", None))
         fetch_coros.append(firefly_client.get_all_liability_accounts())
     if need_bill:
-        fetch_keys.append("bill")
+        fetch_kinds.append(("bill", None))
         fetch_coros.append(firefly_client.get_all_bills())
 
-    lookups: dict[str, dict[int, dict[str, Any]]] = {
-        "expense": {},
-        "asset": {},
-        "liability": {},
-        "bill": {},
-    }
     firefly_enriched = True
     if fetch_coros:
         try:
-            fetched_lists = await asyncio.gather(*fetch_coros)
-            for key, raw_items in zip(fetch_keys, fetched_lists):
-                lookups[key] = _index_firefly_objects(raw_items)
+            fetched_results = await asyncio.gather(*fetch_coros)
+            for (kind, target_id), result in zip(fetch_kinds, fetched_results):
+                if kind == "expense_single":
+                    if isinstance(result, dict) and target_id is not None:
+                        lookups["expense"][target_id] = result
+                elif isinstance(result, list):
+                    lookups[kind].update(_index_firefly_objects(result))
         except (httpx.HTTPError, ValueError, RuntimeError) as exc:
             logger.warning("Failed to enrich shared subscriptions from Firefly: %s", exc)
             firefly_enriched = False
@@ -907,9 +1031,11 @@ async def enrich_subscriptions(
 async def enrich_subscription(
     session: Session,
     sub: SharedSubscription,
+    *,
+    preloaded_lookups: Optional[dict[str, dict[int, dict[str, Any]]]] = None,
 ) -> EnrichedSubscriptionData:
     """Enrich a single SharedSubscription record."""
-    return (await enrich_subscriptions(session, [sub]))[0]
+    return (await enrich_subscriptions(session, [sub], preloaded_lookups=preloaded_lookups))[0]
 
 
 async def find_duplicate_transactions(
@@ -1089,6 +1215,7 @@ async def build_subscription_execution_plan(
     resolved_members: list[tuple[Person, int, int]] = []  # (person, weight, liability_id)
     if member_overrides is not None:
         seen_override_ids: set[int] = set()
+        override_pairs: list[tuple[int, int]] = []
         for person_id, weight in member_overrides:
             if person_id in seen_override_ids:
                 raise HTTPException(
@@ -1100,14 +1227,29 @@ async def build_subscription_execution_plan(
                     status_code=400, detail=f"Member #{person_id} weight cannot be negative"
                 )
             seen_override_ids.add(person_id)
-            person = session.get(Person, person_id)
+            override_pairs.append((person_id, weight))
+
+        override_ids = [pid for pid, _ in override_pairs]
+        people_by_id = (
+            {
+                p.id: p
+                for p in session.exec(select(Person).where(Person.id.in_(override_ids))).all()
+                if p.id is not None
+            }
+            if override_ids
+            else {}
+        )
+        active_override_ids = [pid for pid, weight in override_pairs if weight > 0]
+        iou_by_person = get_people_accounts_for_currency(
+            session, active_override_ids, PersonAccountType.LIABILITY, sub.currency_code
+        )
+        for person_id, weight in override_pairs:
+            person = people_by_id.get(person_id)
             if person is None:
                 raise HTTPException(status_code=404, detail=f"Person #{person_id} not found")
             if weight == 0:
                 continue
-            link = get_person_account_for_currency(
-                session, person_id, PersonAccountType.LIABILITY, sub.currency_code
-            )
+            link = iou_by_person.get(person_id)
             if link is None:
                 raise HTTPException(
                     status_code=409,
@@ -1118,17 +1260,28 @@ async def build_subscription_execution_plan(
                 )
             resolved_members.append((person, weight, link.firefly_account_id))
     else:
-        for member in sub.members:
-            if member.weight <= 0:
-                continue
-            person = member.person or session.get(Person, member.person_id)
+        active_saved = [member for member in sub.members if member.weight > 0]
+        saved_ids = [member.person_id for member in active_saved]
+        missing_person_ids = [m.person_id for m in active_saved if m.person is None]
+        fetched_people = (
+            {
+                p.id: p
+                for p in session.exec(select(Person).where(Person.id.in_(missing_person_ids))).all()
+                if p.id is not None
+            }
+            if missing_person_ids
+            else {}
+        )
+        iou_by_person = get_people_accounts_for_currency(
+            session, saved_ids, PersonAccountType.LIABILITY, sub.currency_code
+        )
+        for member in active_saved:
+            person = member.person or fetched_people.get(member.person_id)
             if person is None:
                 raise HTTPException(
                     status_code=404, detail=f"Person #{member.person_id} not found"
                 )
-            link = get_person_account_for_currency(
-                session, member.person_id, PersonAccountType.LIABILITY, sub.currency_code
-            )
+            link = iou_by_person.get(member.person_id)
             if link is None:
                 raise HTTPException(
                     status_code=409,

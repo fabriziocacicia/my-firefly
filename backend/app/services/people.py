@@ -599,6 +599,27 @@ def get_person_account_for_currency(
     ).first()
 
 
+def get_people_accounts_for_currency(
+    session: Session,
+    person_ids: Sequence[int],
+    account_type: PersonAccountType,
+    currency_code: str = "EUR",
+) -> dict[int, PersonAccountLink]:
+    """Batch-resolve linked Firefly accounts by person_id for a given type and currency."""
+    unique_ids = sorted({pid for pid in person_ids if pid})
+    if not unique_ids:
+        return {}
+    normalized_currency = normalize_currency_code(currency_code)
+    rows = session.exec(
+        select(PersonAccountLink).where(
+            PersonAccountLink.person_id.in_(unique_ids),
+            PersonAccountLink.account_type == account_type,
+            PersonAccountLink.currency_code == normalized_currency,
+        )
+    ).all()
+    return {link.person_id: link for link in rows}
+
+
 def list_people_with_account_type(
     session: Session,
     account_type: PersonAccountType,

@@ -16,7 +16,7 @@ from app.services.shared_subscriptions import (
     ensure_builtin_subscriptions,
     execute_subscription_plan,
     get_subscription_by_slug,
-    save_subscription_config,
+    save_subscription_config_and_enrich,
 )
 
 router = APIRouter(prefix="/shared-subscriptions", tags=["Shared Subscriptions"])
@@ -339,7 +339,7 @@ async def update_shared_subscription(
     payload: SharedSubscriptionConfigUpdate,
     session: Session = Depends(get_session),
 ):
-    sub = await save_subscription_config(
+    enriched = await save_subscription_config_and_enrich(
         session,
         slug,
         currency_code=payload.currency_code,
@@ -355,7 +355,7 @@ async def update_shared_subscription(
         member_tags=payload.member_tags,
         members=[(m.person_id, m.weight) for m in payload.members],
     )
-    return _to_subscription_read(await enrich_subscription(session, sub))
+    return _to_subscription_read(enriched)
 
 
 @router.post("/{slug}/preview", response_model=SubscriptionPreviewResponse)
