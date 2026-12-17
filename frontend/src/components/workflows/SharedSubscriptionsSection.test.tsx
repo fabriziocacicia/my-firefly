@@ -1045,24 +1045,46 @@ describe('SharedSubscriptionsSection', () => {
     await modal.findByText(/Credit transaction #7101 succeeded in Firefly/i);
 
     // Now succeed on retry
+    const previewCallsBeforeSuccess = recorded.filter(
+      (r) => r.url === '/api/v1/shared-subscriptions/icloud/preview'
+    ).length;
     failNextExecute = false;
     fireEvent.click(submitBtn);
 
+    // Creation modal is replaced immediately by the dedicated confirmation modal
     await waitFor(() => {
       expect(
-        modal.getByText(/Posted "Abbonamento iCloud\+ .* \(2 TX: Credit #7001 \(€5\.50\) \+ Card #7002 \(€4\.49\)\)/)
+        Boolean(screen.queryByRole('heading', { name: 'Log iCloud+ Payment' }))
+      ).toBe(false);
+      expect(
+        Boolean(screen.queryByText(/Possible duplicate found in Firefly/i))
+      ).toBe(false);
+      expect(
+        screen.getByRole('heading', { name: 'Payment Posted to Firefly' })
       ).toBeTruthy();
     });
+
+    const successModal = within(screen.getByRole('dialog'));
+    expect(successModal.getByText('Abbonamento iCloud+ Gennaio 2027')).toBeTruthy();
+    expect(successModal.getByText('#7001')).toBeTruthy();
+    expect(successModal.getByText('#7002')).toBeTruthy();
 
     const executeCall = [...recorded]
       .reverse()
       .find((r) => r.url === '/api/v1/shared-subscriptions/icloud/execute');
     expect((executeCall?.body as { allow_duplicate: boolean }).allow_duplicate).toBe(true);
 
-    // Live balance refreshed to €0.00 after reload inside modal
+    // Live balance refreshed to €0.00 inside success modal, with zero extra /preview calls
     await waitFor(() => {
-      expect(modal.getByText('Live balance: €0.00')).toBeTruthy();
+      expect(successModal.getByText('Live balance: €0.00')).toBeTruthy();
     });
+    await new Promise((r) => setTimeout(r, 160));
+    expect(
+      recorded.filter((r) => r.url === '/api/v1/shared-subscriptions/icloud/preview').length
+    ).toBe(previewCallsBeforeSuccess);
+
+    fireEvent.click(successModal.getByRole('button', { name: 'Done' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('preserves unmodified members when overriding one member on a multi-member subscription', async () => {

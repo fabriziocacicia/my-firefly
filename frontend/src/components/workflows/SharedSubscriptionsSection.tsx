@@ -6,10 +6,12 @@ import {
   FireflyBillBrief,
   Person,
   SharedSubscription,
+  SubscriptionExecuteResponse,
 } from '../../types';
 import { SharedSubscriptionCard } from './SharedSubscriptionCard';
 import { SharedSubscriptionConfigModal } from './SharedSubscriptionConfigModal';
 import { SharedSubscriptionLogModal } from './SharedSubscriptionLogModal';
+import { SharedSubscriptionSuccessModal } from './SharedSubscriptionSuccessModal';
 import { getErrorMessage } from './subscriptionUtils';
 
 export interface SharedSubscriptionsSectionProps {
@@ -35,6 +37,11 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
   const [warningMessage, setWarningMessage] = useState<string | null>(null);
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
   const [loggingSlug, setLoggingSlug] = useState<string | null>(null);
+  const [lastExecution, setLastExecution] = useState<{
+    slug: string;
+    displayName: string;
+    result: SubscriptionExecuteResponse;
+  } | null>(null);
   const requestSeqRef = useRef(0);
   const hasLoadedOnceRef = useRef(false);
 
@@ -133,6 +140,10 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
     loggingSlug !== null
       ? subscriptions.find((item) => item.slug === loggingSlug) ?? null
       : null;
+  const executedSub =
+    lastExecution !== null
+      ? subscriptions.find((item) => item.slug === lastExecution.slug) ?? null
+      : null;
 
   return (
     <section aria-labelledby="shared-subscriptions-heading" className="space-y-4">
@@ -221,7 +232,24 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
             setLoggingSlug(null);
             setEditingSlug(loggingSub.slug);
           }}
-          onExecuted={() => loadData(true)}
+          onExecuted={(result) => {
+            setLoggingSlug(null);
+            setLastExecution({
+              slug: loggingSub.slug,
+              displayName: loggingSub.display_name,
+              result,
+            });
+            void loadData(true);
+          }}
+        />
+      )}
+
+      {lastExecution && (
+        <SharedSubscriptionSuccessModal
+          displayName={lastExecution.displayName}
+          result={lastExecution.result}
+          subscription={executedSub}
+          onClose={() => setLastExecution(null)}
         />
       )}
 

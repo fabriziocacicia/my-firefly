@@ -366,8 +366,8 @@ class SubscriptionExecuteRequest(SubscriptionPreviewRequest):
      - Displays every recipient row with weight pill (`1x`, `2x`), EUR amount, destination account (`Spotify` / `Apple` or `IOU ...`), and an interactive **`-0.01 €` rounding pill** (when `remainder_cents > 0`, highlighted on the active recipient and clickable on any active recipient row to move the `-0.01 €` live!).
      - **`Planned Firefly Transactions` disclosure:** Collapsed by default when there is a single transaction and no warnings; automatically expanded when mixed credit creates 2 transaction groups (`Credit TX` + `Card TX`) or warnings exist. Split rows stack badges below destination account with fixed right-aligned amounts so amounts never wrap under tags.
      - If `duplicate_matches.length > 0`: renders an amber **Possible duplicate found in Firefly** alert listing existing dates/amounts and a checkbox **"Confirm posting anyway (duplicate check acknowledged)"** that enables Submit.
-  6. **Submit Feedback:**
-     - Keeps the modal open after posting so the user sees created Firefly transaction IDs (including partial-failure message if TX 1 succeeded and TX 2 failed) and updated credit balance without `window.alert`.
+  6. **Submit Feedback (`SharedSubscriptionSuccessModal.tsx`):**
+     - On successful `/execute`, `SharedSubscriptionLogModal` closes immediately (preventing redundant `/preview` calls or a false self-duplicate warning on the transaction just posted) and transitions to a compact `SharedSubscriptionSuccessModal` summarizing the created Firefly description, transaction IDs/amounts, refreshed credit balance, and non-blocking warnings until the user dismisses with **Done**. Failures (e.g. `502` partial failure) keep `SharedSubscriptionLogModal` open with all inputs intact.
 
 ### 7.3 Configuration Modal (`SharedSubscriptionConfigModal.tsx`)
 
@@ -419,6 +419,7 @@ frontend/
       SharedSubscriptionsSection.tsx         # Loads subscriptions, People & config directories; coordinates modals
       SharedSubscriptionCard.tsx             # Compact launcher card (unconfigured state or quick summary + Log Payment CTA)
       SharedSubscriptionLogModal.tsx         # Wide 2-column Log Payment modal (inputs, month stepper, mixed credit, overrides)
+      SharedSubscriptionSuccessModal.tsx     # Compact post-submit confirmation dialog (TX IDs, totals & refreshed balance)
       SharedSubscriptionConfigModal.tsx      # Full UI configuration modal
       LiveSplitPreview.tsx                   # Interactive -0.01 € preview, collapsible 1–2 TX details & duplicate warning
       SharedSubscriptionsSection.test.tsx    # Config save, launcher card, 2-col modal, -0.01 € shift, mixed credit, duplicate warning

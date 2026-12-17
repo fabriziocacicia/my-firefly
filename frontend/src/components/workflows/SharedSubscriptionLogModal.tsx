@@ -1,7 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  CheckCircle2,
   Cloud,
   Music2,
   Send,
@@ -12,6 +11,7 @@ import { api } from '../../api/client';
 import {
   FireflyAssetAccount,
   SharedSubscription,
+  SubscriptionExecuteResponse,
   SubscriptionPreviewResponse,
 } from '../../types';
 import { BillingPeriodControl } from './BillingPeriodControl';
@@ -36,7 +36,7 @@ export interface SharedSubscriptionLogModalProps {
   assetAccountsError?: string | null;
   onClose: () => void;
   onConfigure: () => void;
-  onExecuted: () => Promise<void> | void;
+  onExecuted: (result: SubscriptionExecuteResponse) => void;
 }
 
 const FOCUSABLE_SELECTOR =
@@ -132,7 +132,6 @@ export const SharedSubscriptionLogModal: React.FC<SharedSubscriptionLogModalProp
   const [allowDuplicate, setAllowDuplicate] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [executeError, setExecuteError] = useState<string | null>(null);
-  const [executeSuccess, setExecuteSuccess] = useState<string | null>(null);
 
   const previewAbortRef = useRef<AbortController | null>(null);
 
@@ -213,7 +212,6 @@ export const SharedSubscriptionLogModal: React.FC<SharedSubscriptionLogModalProp
 
   const handleChargeDateChange = (nextDate: string) => {
     setChargeDate(nextDate);
-    setExecuteSuccess(null);
     if (!isBillingPeriodManual) {
       applySuggestedPeriod(nextDate);
     }
@@ -231,13 +229,11 @@ export const SharedSubscriptionLogModal: React.FC<SharedSubscriptionLogModalProp
     setBillingMonth(shifted.month);
     setBillingYearInput(String(shifted.year));
     setIsBillingPeriodManual(true);
-    setExecuteSuccess(null);
   };
 
   const handleResetPeriod = () => {
     applySuggestedPeriod(chargeDate);
     setIsBillingPeriodManual(false);
-    setExecuteSuccess(null);
   };
 
   useEffect(() => {
@@ -381,29 +377,13 @@ export const SharedSubscriptionLogModal: React.FC<SharedSubscriptionLogModalProp
 
     setExecuting(true);
     setExecuteError(null);
-    setExecuteSuccess(null);
 
     try {
       const result = await api.sharedSubscriptions.execute(subscription.slug, {
         ...requestPayload,
         allow_duplicate: allowDuplicate,
       });
-      const txSummary = result.created_transactions
-        .map((tx) => {
-          const roleLabel = tx.role === 'credit' ? 'Credit' : 'Card';
-          const idPart = tx.firefly_transaction_id ? `#${tx.firefly_transaction_id}` : 'created';
-          return `${roleLabel} ${idPart} (${formatCents(tx.total_cents)})`;
-        })
-        .join(' + ');
-
-      setExecuteSuccess(
-        `Posted "${result.description}" (${result.transactions_created} TX: ${txSummary})`
-      );
-      setAllowDuplicate(false);
-      setCreditUserEdited(false);
-      setFallbackUserEdited(false);
-      resetOverrides();
-      await onExecuted();
+      onExecuted(result);
     } catch (err: unknown) {
       setExecuteError(getErrorMessage(err, 'Failed to create Firefly transaction(s).'));
     } finally {
@@ -479,16 +459,6 @@ export const SharedSubscriptionLogModal: React.FC<SharedSubscriptionLogModalProp
           onSubmit={handleExecute}
           className="flex-1 overflow-y-auto px-6 py-5 space-y-5"
         >
-          {executeSuccess && (
-            <div
-              role="status"
-              className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-start space-x-2"
-            >
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-              <span>{executeSuccess}</span>
-            </div>
-          )}
-
           {executeError && (
             <div
               role="alert"
@@ -549,12 +519,10 @@ export const SharedSubscriptionLogModal: React.FC<SharedSubscriptionLogModalProp
                 onMonthChange={(nextMonth) => {
                   setBillingMonth(nextMonth);
                   setIsBillingPeriodManual(true);
-                  setExecuteSuccess(null);
                 }}
                 onYearChange={(nextYearInput) => {
                   setBillingYearInput(nextYearInput);
                   setIsBillingPeriodManual(true);
-                  setExecuteSuccess(null);
                 }}
                 onReset={handleResetPeriod}
               />
