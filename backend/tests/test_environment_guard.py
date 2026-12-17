@@ -430,3 +430,196 @@ def test_environment_api_in_dev_toggles_writes_and_reflects_status(monkeypatch):
         }
     finally:
         firefly_write_guard.reset()
+
+
+def _prepare_downgraded_file_db(db_path):
+    from pathlib import Path
+    import sqlite3
+
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine
+
+    from app.core.database import configure_sqlite_pragmas
+    from app.main import run_db_migrations
+
+    eng = create_engine(
+        f"sqlite:///{db_path}",
+        connect_args={"check_same_thread": False},
+    )
+    configure_sqlite_pragmas(eng, foreign_keys=True)
+    run_db_migrations(eng)
+    eng.dispose()
+
+    # Write a row while in WAL mode to verify WAL-safe backup preserves live data
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute(
+            "INSERT INTO company (name, business_types, created_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
+            ("Test Supermarket", "[]"),
+        )
+        conn.commit()
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    alembic_cfg = Config(str(backend_dir / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(backend_dir / "migrations"))
+    alembic_cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
+    command.downgrade(alembic_cfg, "0022_people_and_account_links")
+
+    return eng
+
+
+def test_run_db_migrations_creates_wal_backup_before_pending_prod_upgrade_and_skips_at_head(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+
+    from sqlalchemy import create_engine
+
+    from app.core.config import settings
+    from app.core.database import configure_sqlite_pragmas
+    from app.main import run_db_migrations
+
+    db_path = tmp_path / "companion.db"
+    _prepare_downgraded_file_db(db_path)
+
+    monkeypatch.setattr(settings, "APP_ENV", "prod")
+    eng = create_engine(
+        f"sqlite:///{db_path}",
+        connect_args={"check_same_thread": False},
+    )
+    configure_sqlite_pragmas(eng, foreign_keys=True)
+
+    try:
+        run_db_migrations(eng)
+
+        backups_dir = tmp_path / "backups"
+        assert backups_dir.is_dir()
+        backups = list(backups_dir.glob("companion-*-pre-0022_people_and_account_links.db"))
+        assert len(backups) == 1
+
+        # Verify backup contains pre-migration row and pre-migration Alembic revision
+        with sqlite3.connect(str(backups[0])) as bconn:
+            rev = bconn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+            assert rev == "0022_people_and_account_links"
+            row = bconn.execute("SELECT name FROM company WHERE name = ?", ("Test Supermarket",)).fetchone()
+            assert row == ("Test Supermarket",)
+
+        # Verify live DB upgraded to head
+        with sqlite3.connect(str(db_path)) as lconn:
+            live_rev = lconn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+            assert live_rev == "0023_shared_subscriptions"
+
+        # Second run at head creates no extra backup
+        run_db_migrations(eng)
+        assert len(list(backups_dir.glob("companion-*.db"))) == 1
+    finally:
+        eng.dispose()
+
+
+def test_run_db_migrations_skips_backup_in_dev_mode(tmp_path, monkeypatch):
+    import sqlite3
+
+    from sqlalchemy import create_engine
+
+    from app.core.config import settings
+    from app.core.database import configure_sqlite_pragmas
+    from app.main import run_db_migrations
+
+    db_path = tmp_path / "companion.db"
+    _prepare_downgraded_file_db(db_path)
+
+    monkeypatch.setattr(settings, "APP_ENV", "dev")
+    eng = create_engine(
+        f"sqlite:///{db_path}",
+        connect_args={"check_same_thread": False},
+    )
+    configure_sqlite_pragmas(eng, foreign_keys=True)
+
+    try:
+        run_db_migrations(eng)
+        assert not (tmp_path / "backups").exists()
+        with sqlite3.connect(str(db_path)) as lconn:
+            live_rev = lconn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+            assert live_rev == "0023_shared_subscriptions"
+    finally:
+        eng.dispose()
+
+
+def test_run_db_migrations_prunes_backups_to_max_ten(tmp_path, monkeypatch):
+    import os
+    import time
+
+    from sqlalchemy import create_engine
+
+    from app.core.config import settings
+    from app.core.database import configure_sqlite_pragmas
+    from app.main import run_db_migrations
+
+    db_path = tmp_path / "companion.db"
+    _prepare_downgraded_file_db(db_path)
+
+    backups_dir = tmp_path / "backups"
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    base_ts = time.time() - 1000
+    old_names = []
+    for idx in range(12):
+        fname = f"companion-20260101T0000{idx:02d}Z-pre-0001.db"
+        p = backups_dir / fname
+        p.write_bytes(b"old")
+        os.utime(p, (base_ts + idx * 10, base_ts + idx * 10))
+        old_names.append(fname)
+
+    monkeypatch.setattr(settings, "APP_ENV", "prod")
+    eng = create_engine(
+        f"sqlite:///{db_path}",
+        connect_args={"check_same_thread": False},
+    )
+    configure_sqlite_pragmas(eng, foreign_keys=True)
+
+    try:
+        run_db_migrations(eng)
+        remaining = sorted(p.name for p in backups_dir.glob("companion-*.db"))
+        assert len(remaining) == 10
+        # The 3 oldest seeded files must have been pruned
+        for pruned_name in old_names[:3]:
+            assert pruned_name not in remaining
+        # The 9 newer seeded files + the newly created backup must remain
+        for kept_name in old_names[3:]:
+            assert kept_name in remaining
+        assert any("pre-0022_people_and_account_links.db" in name for name in remaining)
+    finally:
+        eng.dispose()
+
+
+def test_run_db_migrations_aborts_upgrade_when_backup_fails(tmp_path, monkeypatch):
+    import sqlite3
+
+    from sqlalchemy import create_engine
+
+    from app import main as app_main
+    from app.core.config import settings
+    from app.core.database import configure_sqlite_pragmas
+
+    db_path = tmp_path / "companion.db"
+    _prepare_downgraded_file_db(db_path)
+
+    def fail_backup(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(settings, "APP_ENV", "prod")
+    monkeypatch.setattr(app_main, "_create_sqlite_pre_migration_backup", fail_backup)
+    eng = create_engine(
+        f"sqlite:///{db_path}",
+        connect_args={"check_same_thread": False},
+    )
+    configure_sqlite_pragmas(eng, foreign_keys=True)
+
+    try:
+        with pytest.raises(OSError, match="disk full"):
+            app_main.run_db_migrations(eng)
+
+        with sqlite3.connect(str(db_path)) as lconn:
+            live_rev = lconn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+            assert live_rev == "0022_people_and_account_links"
+    finally:
+        eng.dispose()
