@@ -121,7 +121,8 @@ The application uses unified (lockstep) SemVer across backend and frontend, star
 ### Cutting a Release (On-Demand)
 1. Go to GitHub **Actions → Release → Run workflow** on `main` (enable `dry_run: true` to validate GitHub App token generation, manifest sync, and render an explicit **Release Preview** of the computed version and curated release notes in the Job Summary without committing or tagging; or set `force` to override).
 2. [`python-semantic-release`](releaserc.toml) authenticates using a short-lived installation token generated from the repository's GitHub App (`RELEASE_APP_CLIENT_ID` variable and `RELEASE_APP_PRIVATE_KEY` secret, added to the `main` Ruleset bypass list with **Always**), computes the SemVer bump strictly from Conventional Commit PR titles (`parse_squash_commits = false`: `fix:` → patch, `feat:` → minor), promotes `CHANGELOG.md` `## [Unreleased]` via `scripts/release_changelog.py`, bumps `backend/pyproject.toml`, `backend/uv.lock`, and `frontend/package.json`, pushes the release commit and `vX.Y.Z` tag, and publishes a GitHub Release with the curated notes.
-3. Update your home server manually:
+3. For real releases (`dry_run: false` when a new version is published), the `publish-images` job runs on `ubuntu-24.04-arm` from the new `vX.Y.Z` tag, building and pushing `linux/arm64` Docker images to GHCR (`ghcr.io/fabriziocacicia/my-firefly-backend` and `ghcr.io/fabriziocacicia/my-firefly-frontend`, tagged `:vX.Y.Z` and `:latest`; never published on `:main`).
+4. Update your home server manually:
    ```bash
    git pull && docker compose up -d --build
    ```
@@ -167,9 +168,11 @@ Open [http://localhost:5173](http://localhost:5173).
 
 ## Running the CI checks locally
 
-[CI](.github/workflows/ci.yml) runs three independent checks on Ubuntu for pull
-requests targeting `main` and pushes to `main`. Neither check needs Firefly
-credentials or a running Firefly instance. Start each block at the repository root.
+[CI](.github/workflows/ci.yml) runs four independent checks on Ubuntu for pull
+requests targeting `main` and pushes to `main` (including native `linux/arm64`
+`docker-build` checks with `push: false` for both `backend` and `frontend` on
+`ubuntu-24.04-arm`). None of the checks need Firefly credentials or a running
+Firefly instance. Start each block at the repository root.
 
 **Version sync** (Python 3):
 
