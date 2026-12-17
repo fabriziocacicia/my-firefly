@@ -9,6 +9,7 @@ import {
 } from '../../types';
 import { SharedSubscriptionCard } from './SharedSubscriptionCard';
 import { SharedSubscriptionConfigModal } from './SharedSubscriptionConfigModal';
+import { SharedSubscriptionLogModal } from './SharedSubscriptionLogModal';
 import { getErrorMessage } from './subscriptionUtils';
 
 export interface SharedSubscriptionsSectionProps {
@@ -32,7 +33,8 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [warningMessage, setWarningMessage] = useState<string | null>(null);
-  const [editingSub, setEditingSub] = useState<SharedSubscription | null>(null);
+  const [editingSlug, setEditingSlug] = useState<string | null>(null);
+  const [loggingSlug, setLoggingSlug] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
   const hasLoadedOnceRef = useRef(false);
 
@@ -123,6 +125,15 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
     );
   };
 
+  const editingSub =
+    editingSlug !== null
+      ? subscriptions.find((item) => item.slug === editingSlug) ?? null
+      : null;
+  const loggingSub =
+    loggingSlug !== null
+      ? subscriptions.find((item) => item.slug === loggingSlug) ?? null
+      : null;
+
   return (
     <section aria-labelledby="shared-subscriptions-heading" className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -187,19 +198,31 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
           {subscriptions.map((sub) => (
             <SharedSubscriptionCard
               key={sub.slug}
               subscription={sub}
-              assetAccounts={assetAccounts}
-              assetAccountsLoading={assetAccountsLoading}
-              assetAccountsError={assetAccountsError}
-              onConfigure={() => setEditingSub(sub)}
-              onExecuted={() => loadData(true)}
+              onLogPayment={() => setLoggingSlug(sub.slug)}
+              onConfigure={() => setEditingSlug(sub.slug)}
             />
           ))}
         </div>
+      )}
+
+      {loggingSub && loggingSub.is_configured && (
+        <SharedSubscriptionLogModal
+          subscription={loggingSub}
+          assetAccounts={assetAccounts}
+          assetAccountsLoading={assetAccountsLoading}
+          assetAccountsError={assetAccountsError}
+          onClose={() => setLoggingSlug(null)}
+          onConfigure={() => {
+            setLoggingSlug(null);
+            setEditingSlug(loggingSub.slug);
+          }}
+          onExecuted={() => loadData(true)}
+        />
       )}
 
       {editingSub && (
@@ -211,7 +234,7 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
           assetAccounts={assetAccounts}
           categories={categories}
           availableTags={availableTags}
-          onClose={() => setEditingSub(null)}
+          onClose={() => setEditingSlug(null)}
           onSaved={handleSavedConfig}
         />
       )}

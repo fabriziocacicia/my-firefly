@@ -342,30 +342,32 @@ class SubscriptionExecuteRequest(SubscriptionPreviewRequest):
 ### 7.1 `WorkflowsPage.tsx` Layout
 
 - Retain the existing header (`Quick Workflows & Automation`) and the **Buoni Pasto / Split Payment Wizard** card on the left.
-- Replace *Family Subscription Replicator* with `<SharedSubscriptionsSection />` rendering the configured **Spotify** and **iCloud+** cards side-by-side (or stacked cleanly within the workflows grid/section so each subscription card has comfortable breathing room for its live split preview).
-- Fetch `api.firefly.getAssetAccounts()` and `api.sharedSubscriptions.list()` in parallel (plus `api.people.list()`, `api.firefly.listExpenseAccounts()`, `api.firefly.getBills()`, `api.firefly.getCategories()`, `api.firefly.getTags()` when opening **Configure**, or in parallel lazily/with caching).
+- Replace *Family Subscription Replicator* with `<SharedSubscriptionsSection />` rendering balanced compact **Spotify** and **iCloud+** launcher cards side-by-side (`md:grid-cols-2`), keeping *Buoni Pasto / Split Payment Wizard* immediately visible below without scrolling.
+- Fetch `api.firefly.getAssetAccounts()`, `api.sharedSubscriptions.list()`, `api.people.list()`, `api.firefly.getBills()`, `api.firefly.getCategories()`, and `api.firefly.getTags()` in parallel when `Quick Workflows` loads. `/preview` requests only trigger after opening **Log Payment** on a configured subscription.
 
-### 7.2 Quick Add Card UX (`SharedSubscriptionCard.tsx`)
+### 7.2 Compact Launcher Card & 2-Column Log Modal (`SharedSubscriptionCard.tsx`, `SharedSubscriptionLogModal.tsx`)
 
-1. **Header:** Icon + Title (`Spotify` / `iCloud+`) + configured amount pill + **Configure** button (`Settings` icon).
-   - If `!sub.is_configured`: show an inviting setup state prompting the user to click **Configure** and choose their accounts, monthly price, and members.
-2. **Fast Execution Inputs:**
-   - **Charge Date & Time:** `date` input (default today) + `time` input (default current local `HH:MM`).
-   - **Billing Month & Year (Editable!):** Pre-suggested automatically when `charge_date` changes (`default_month_offset`: same month for Spotify, next month rolling `Dec -> Jan YYYY+1` for iCloud+) — **unless** the user manually edited month/year in this session, with quick **`←` / `→` month stepper buttons** + Month `<select>` (Italian names `Gennaio`–`Dicembre`) + Year input so changing `"Dicembre 2026"` → `"Gennaio 2027"` takes one click.
-   - **Payment Source(s):**
+- **Launcher Card (`SharedSubscriptionCard.tsx`):**
+  - If `!sub.is_configured`: delegates to `<UnconfiguredSubscriptionCard />`, prompting the user to click **Configure** and choose accounts, monthly price, and members.
+  - If configured: displays service icon + title + monthly amount pill (`€20.99 / mo`), **Configure** icon button, total participants + computed personal share (`{N} people • You €X.XX + K shared`), personal expense account, optional Bill badge, remembered fallback card, live credit balance row (for mixed-credit subscriptions like iCloud+), and primary **`Log {DisplayName} Payment`** CTA.
+- **2-Column Log Payment Modal (`SharedSubscriptionLogModal.tsx`):**
+  - Opens a wide (`max-w-5xl`) accessible modal (`Escape` + `Tab` focus trap) with **Fast Execution Inputs** on the left and **`LiveSplitPreview`** always visible beside them on the right, plus a sticky footer summary and submit button:
+  1. **Charge Date & Time:** `date` input (default today) + `time` input (default current local `HH:MM`).
+  2. **Billing Month & Year (Editable!):** Pre-suggested automatically when `charge_date` changes (`default_month_offset`: same month for Spotify, next month rolling `Dec -> Jan YYYY+1` for iCloud+) — **unless** the user manually edited month/year in this session, with quick **`←` / `→` month stepper buttons** + Month `<select>` (Italian names `Gennaio`–`Dicembre`) + Year input so changing `"Dicembre 2026"` → `"Gennaio 2027"` takes one click.
+  3. **Payment Source(s):**
      - When `sub.supports_mixed_credit && sub.credit_asset_account_id`: **"Apple Credit Used (€)"** numeric input pre-filled with `min(live_credit_balance_cents, total_amount_cents)` (editable proposal!), displaying live balance (`Live balance: €X.XX`) + **`0 €`** and **`Max`** quick buttons. If `credit_amount < total_amount`, card selector is required and enabled; if `credit_amount === total_amount`, card selector clearly indicates full coverage by credit.
      - **Card / Bank Asset Selector:** Pre-filled with `sub.last_fallback_asset_account_id` (or first active bank/cash asset if unset).
-3. **One-Off Monthly Overrides (`This month only` collapsible):**
-   - Collapsed by default so normal months require only 1 click.
-   - Allows temporary edit of `Total (€)`, `Self weight`, and toggling/editing individual member weights (including `0` to skip for that month) without changing saved config.
-4. **Interactive Live Preview Panel (`LiveSplitPreview.tsx`):**
-   - Debounced (~150ms) `POST /api/v1/shared-subscriptions/{slug}/preview` whenever inputs change.
-   - Displays exact Firefly description badge (`"Abbonamento iCloud+ Gennaio 2027"`).
-   - Displays every recipient row with weight pill (`1x`, `2x`), EUR amount, destination account (`Spotify` / `Apple` or `IOU ...`), and an interactive **`-0.01 €` rounding pill** (when `remainder_cents > 0`, highlighted on the active recipient and clickable on any active recipient row to move the `-0.01 €` live!).
-   - Clearly shows **1 or 2 Firefly Transaction Groups** (`Credit TX` from `Apple App Store Balance` + `Card TX` from chosen card, listing every split + `Bill` indicator on `self` splits + member-split warning if `member_share_split` occurs).
-   - If `duplicate_matches.length > 0`: renders an amber **Possible duplicate already on Firefly** alert listing existing dates/amounts and a checkbox **"I confirm this is not a duplicate — create anyway"** that enables Submit.
-5. **Submit Feedback:**
-   - Displays created Firefly transaction link/IDs (including partial-failure message if TX 1 succeeded and TX 2 failed) and keeps the UI responsive without `window.alert`.
+  4. **One-Off Monthly Overrides (`This month only` collapsible):**
+     - Collapsed by default so normal months require only 1 click.
+     - Allows temporary edit of `Total (€)`, `Self weight`, and toggling/editing individual member weights (including `0` to skip for that month) without changing saved config.
+  5. **Interactive Live Preview Panel (`LiveSplitPreview.tsx`):**
+     - Debounced (~120ms) `POST /api/v1/shared-subscriptions/{slug}/preview` whenever inputs change inside the modal.
+     - Displays exact Firefly description badge (`"Abbonamento iCloud+ Gennaio 2027"`).
+     - Displays every recipient row with weight pill (`1x`, `2x`), EUR amount, destination account (`Spotify` / `Apple` or `IOU ...`), and an interactive **`-0.01 €` rounding pill** (when `remainder_cents > 0`, highlighted on the active recipient and clickable on any active recipient row to move the `-0.01 €` live!).
+     - **`Planned Firefly Transactions` disclosure:** Collapsed by default when there is a single transaction and no warnings; automatically expanded when mixed credit creates 2 transaction groups (`Credit TX` + `Card TX`) or warnings exist. Split rows stack badges below destination account with fixed right-aligned amounts so amounts never wrap under tags.
+     - If `duplicate_matches.length > 0`: renders an amber **Possible duplicate found in Firefly** alert listing existing dates/amounts and a checkbox **"Confirm posting anyway (duplicate check acknowledged)"** that enables Submit.
+  6. **Submit Feedback:**
+     - Keeps the modal open after posting so the user sees created Firefly transaction IDs (including partial-failure message if TX 1 succeeded and TX 2 failed) and updated credit balance without `window.alert`.
 
 ### 7.3 Configuration Modal (`SharedSubscriptionConfigModal.tsx`)
 
@@ -414,11 +416,12 @@ frontend/
     api/client.ts                            # api.sharedSubscriptions.*, api.firefly.getBills(); remove familyPlan
     pages/WorkflowsPage.tsx                  # Replace Family Subscription Replicator with SharedSubscriptionsSection
     components/workflows/
-      SharedSubscriptionsSection.tsx         # Loads subscriptions, People & config directories
-      SharedSubscriptionCard.tsx             # Quick Add form, billing month stepper, Apple balance proposal, overrides
+      SharedSubscriptionsSection.tsx         # Loads subscriptions, People & config directories; coordinates modals
+      SharedSubscriptionCard.tsx             # Compact launcher card (unconfigured state or quick summary + Log Payment CTA)
+      SharedSubscriptionLogModal.tsx         # Wide 2-column Log Payment modal (inputs, month stepper, mixed credit, overrides)
       SharedSubscriptionConfigModal.tsx      # Full UI configuration modal
-      LiveSplitPreview.tsx                   # Interactive -0.01 € preview, 1–2 TX groups & duplicate warning
-      SharedSubscriptionsSection.test.tsx    # Config save, month suggestion + override, -0.01 € shift, mixed credit, duplicate warning
+      LiveSplitPreview.tsx                   # Interactive -0.01 € preview, collapsible 1–2 TX details & duplicate warning
+      SharedSubscriptionsSection.test.tsx    # Config save, launcher card, 2-col modal, -0.01 € shift, mixed credit, duplicate warning
 ```
 
 ### 8.3 Code Style Example (Integer-Cent Splitter)

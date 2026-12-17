@@ -754,7 +754,11 @@ describe('SharedSubscriptionsSection', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(screen.getByText(/Live balance: €5\.50/)).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Log iCloud+ Payment' })).toBeTruthy();
     });
+    expect(
+      recorded.some((r) => r.url === '/api/v1/shared-subscriptions/icloud/preview')
+    ).toBe(false);
   });
 
   it('auto-suggests billing month/year (offset 0 vs +1 Dec->Jan) and respects manual edits', async () => {
@@ -780,28 +784,52 @@ describe('SharedSubscriptionsSection', () => {
 
     render(<SharedSubscriptionsSection assetAccounts={sampleAssetAccounts} />);
 
-    const spotifyDateInput = (await screen.findByLabelText('Charge Date', {
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Log Spotify Payment' })
+    );
+    const spotifyDialog = await screen.findByRole('dialog');
+    const spotifyModal = within(spotifyDialog);
+
+    const spotifyDateInput = spotifyModal.getByLabelText('Charge Date', {
       selector: '#spotify-charge-date',
-    })) as HTMLInputElement;
-    const iCloudDateInput = screen.getByLabelText('Charge Date', {
-      selector: '#icloud-charge-date',
     }) as HTMLInputElement;
-
     fireEvent.change(spotifyDateInput, { target: { value: '2026-12-28' } });
-    fireEvent.change(iCloudDateInput, { target: { value: '2026-12-28' } });
 
-    const spotifyMonth = screen.getByLabelText('Spotify billing month') as HTMLSelectElement;
-    const spotifyYear = screen.getByLabelText('Spotify billing year') as HTMLInputElement;
-    const icloudMonth = screen.getByLabelText('iCloud+ billing month') as HTMLSelectElement;
-    const icloudYear = screen.getByLabelText('iCloud+ billing year') as HTMLInputElement;
-
+    const spotifyMonth = spotifyModal.getByLabelText(
+      'Spotify billing month'
+    ) as HTMLSelectElement;
+    const spotifyYear = spotifyModal.getByLabelText(
+      'Spotify billing year'
+    ) as HTMLInputElement;
     expect(spotifyMonth.value).toBe('12');
     expect(spotifyYear.value).toBe('2026');
+
+    fireEvent.click(spotifyModal.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Log iCloud+ Payment' }));
+    const icloudDialog = await screen.findByRole('dialog');
+    const icloudModal = within(icloudDialog);
+
+    const iCloudDateInput = icloudModal.getByLabelText('Charge Date', {
+      selector: '#icloud-charge-date',
+    }) as HTMLInputElement;
+    fireEvent.change(iCloudDateInput, { target: { value: '2026-12-28' } });
+
+    const icloudMonth = icloudModal.getByLabelText(
+      'iCloud+ billing month'
+    ) as HTMLSelectElement;
+    const icloudYear = icloudModal.getByLabelText(
+      'iCloud+ billing year'
+    ) as HTMLInputElement;
+
     expect(icloudMonth.value).toBe('1');
     expect(icloudYear.value).toBe('2027');
 
     // Stepper shifts iCloud+ manually to Febbraio 2027
-    fireEvent.click(screen.getByRole('button', { name: 'iCloud+ next billing month' }));
+    fireEvent.click(
+      icloudModal.getByRole('button', { name: 'iCloud+ next billing month' })
+    );
     expect(icloudMonth.value).toBe('2');
     expect(icloudYear.value).toBe('2027');
 
@@ -821,12 +849,12 @@ describe('SharedSubscriptionsSection', () => {
     });
 
     // Reset snaps back to Nov + 1 = Dicembre 2026
-    fireEvent.click(screen.getByRole('button', { name: 'Reset suggestion' }));
+    fireEvent.click(icloudModal.getByRole('button', { name: 'Reset suggestion' }));
     expect(icloudMonth.value).toBe('12');
     expect(icloudYear.value).toBe('2026');
   });
 
-  it('relocates -0.01 EUR interactively and sends monthly overrides without saving config', async () => {
+  it('relocates -0.01 EUR interactively, collapses single-TX details by default, and sends monthly overrides without saving config', async () => {
     const subs = [makeConfiguredSpotify()];
     const recorded = installFetchMock((req) => {
       if (req.url === '/api/v1/shared-subscriptions') return jsonResponse(subs);
@@ -844,8 +872,28 @@ describe('SharedSubscriptionsSection', () => {
 
     render(<SharedSubscriptionsSection assetAccounts={sampleAssetAccounts} />);
 
-    // Initial preview shows Give -0.01 € for Martina Puccio
-    const giveRoundingBtn = await screen.findByRole('button', { name: 'Give -0.01 €' });
+    // Compact launcher card shows exact self share without triggering /preview yet
+    expect(await screen.findByText(/2 people • You €10\.49 \+ 1 shared/)).toBeTruthy();
+    expect(
+      recorded.some((r) => r.url === '/api/v1/shared-subscriptions/spotify/preview')
+    ).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Log Spotify Payment' }));
+    const modal = within(await screen.findByRole('dialog'));
+
+    // Initial preview shows Give -0.01 € for Martina Puccio and collapses 1-TX details by default
+    const giveRoundingBtn = await modal.findByRole('button', { name: 'Give -0.01 €' });
+    const txDetailsToggle = modal.getByRole('button', {
+      name: /Planned Firefly Transactions/i,
+    });
+    expect(txDetailsToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(modal.queryByText('Card TX')).toBeNull();
+
+    // Expanding shows Card TX breakdown
+    fireEvent.click(txDetailsToggle);
+    expect(txDetailsToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(modal.getByText('Card TX')).toBeTruthy();
+
     fireEvent.click(giveRoundingBtn);
 
     await waitFor(() => {
@@ -856,8 +904,8 @@ describe('SharedSubscriptionsSection', () => {
     });
 
     // Open one-off overrides drawer and skip Martina (weight 0)
-    fireEvent.click(screen.getByRole('button', { name: /This month only/i }));
-    fireEvent.change(screen.getByLabelText('Monthly shares for Martina Puccio'), {
+    fireEvent.click(modal.getByRole('button', { name: /This month only/i }));
+    fireEvent.change(modal.getByLabelText('Monthly shares for Martina Puccio'), {
       target: { value: '0' },
     });
 
@@ -942,22 +990,28 @@ describe('SharedSubscriptionsSection', () => {
 
     render(<SharedSubscriptionsSection assetAccounts={sampleAssetAccounts} />);
 
-    // Wait for initial preview with duplicate prompt, Credit TX + Card TX, Bill pill, warning
-    await screen.findByText(/Possible duplicate found in Firefly/i);
-    expect(screen.getByText('Credit TX')).toBeTruthy();
-    expect(screen.getByText('Card TX')).toBeTruthy();
-    expect(screen.getByText('Bill')).toBeTruthy();
+    // Open iCloud+ Log Payment modal
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Log iCloud+ Payment' })
+    );
+    const modal = within(await screen.findByRole('dialog'));
+
+    // Wait for initial preview with duplicate prompt, auto-expanded Credit TX + Card TX, Bill pill, warning
+    await modal.findByText(/Possible duplicate found in Firefly/i);
+    expect(modal.getByText('Credit TX')).toBeTruthy();
+    expect(modal.getByText('Card TX')).toBeTruthy();
+    expect(modal.getByText('Bill')).toBeTruthy();
     expect(
-      screen.getByText(/Apple credit exceeds your personal share/i)
+      modal.getByText(/Apple credit exceeds your personal share/i)
     ).toBeTruthy();
 
-    const creditInput = screen.getByLabelText(/Credit Used/i) as HTMLInputElement;
+    const creditInput = modal.getByLabelText(/Credit Used/i) as HTMLInputElement;
     expect(creditInput.value).toBe('5.50');
 
     // Quick chip 0 € updates credit to 0.00 and Max restores 5.50
-    fireEvent.click(screen.getByRole('button', { name: '0 €' }));
+    fireEvent.click(modal.getByRole('button', { name: '0 €' }));
     expect(creditInput.value).toBe('0.00');
-    fireEvent.click(screen.getByRole('button', { name: 'Max' }));
+    fireEvent.click(modal.getByRole('button', { name: 'Max' }));
     expect(creditInput.value).toBe('5.50');
 
     await waitFor(() => {
@@ -970,13 +1024,13 @@ describe('SharedSubscriptionsSection', () => {
     });
 
     // Execute is disabled until duplicate checkbox is checked
-    const submitBtn = screen.getByRole('button', {
+    const submitBtn = modal.getByRole('button', {
       name: /Post "Abbonamento iCloud\+/i,
     }) as HTMLButtonElement;
     expect(submitBtn.disabled).toBe(true);
 
     fireEvent.click(
-      screen.getByRole('checkbox', {
+      modal.getByRole('checkbox', {
         name: /Confirm posting anyway/i,
       })
     );
@@ -988,7 +1042,7 @@ describe('SharedSubscriptionsSection', () => {
     failNextExecute = true;
     fireEvent.click(submitBtn);
 
-    await screen.findByText(/Credit transaction #7101 succeeded in Firefly/i);
+    await modal.findByText(/Credit transaction #7101 succeeded in Firefly/i);
 
     // Now succeed on retry
     failNextExecute = false;
@@ -996,7 +1050,7 @@ describe('SharedSubscriptionsSection', () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText(/Posted "Abbonamento iCloud\+ .* \(2 TX: Credit #7001 \(€5\.50\) \+ Card #7002 \(€4\.49\)\)/)
+        modal.getByText(/Posted "Abbonamento iCloud\+ .* \(2 TX: Credit #7001 \(€5\.50\) \+ Card #7002 \(€4\.49\)\)/)
       ).toBeTruthy();
     });
 
@@ -1005,9 +1059,9 @@ describe('SharedSubscriptionsSection', () => {
       .find((r) => r.url === '/api/v1/shared-subscriptions/icloud/execute');
     expect((executeCall?.body as { allow_duplicate: boolean }).allow_duplicate).toBe(true);
 
-    // Live balance refreshed to €0.00 after reload
+    // Live balance refreshed to €0.00 after reload inside modal
     await waitFor(() => {
-      expect(screen.getByText('Live balance: €0.00')).toBeTruthy();
+      expect(modal.getByText('Live balance: €0.00')).toBeTruthy();
     });
   });
 
@@ -1029,11 +1083,16 @@ describe('SharedSubscriptionsSection', () => {
 
     render(<SharedSubscriptionsSection assetAccounts={sampleAssetAccounts} />);
 
-    await screen.findByRole('button', { name: /This month only/i });
-    fireEvent.click(screen.getByRole('button', { name: /This month only/i }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Log iCloud+ Payment' })
+    );
+    const modal = within(await screen.findByRole('dialog'));
+
+    await modal.findByRole('button', { name: /This month only/i });
+    fireEvent.click(modal.getByRole('button', { name: /This month only/i }));
 
     // Skip Martina (0) while leaving Riccardo blank -> both must be sent with Riccardo weight=2
-    fireEvent.change(screen.getByLabelText('Monthly shares for Martina Puccio'), {
+    fireEvent.change(modal.getByLabelText('Monthly shares for Martina Puccio'), {
       target: { value: '0' },
     });
 
@@ -1078,12 +1137,6 @@ describe('SharedSubscriptionsSection', () => {
       name: 'Configure Spotify',
     });
 
-    // Wait >150ms and confirm NO /preview ran while assetAccountsLoading is true
-    await new Promise((r) => setTimeout(r, 180));
-    expect(
-      recorded.some((r) => r.url === '/api/v1/shared-subscriptions/spotify/preview')
-    ).toBe(false);
-
     // Open modal while peopleLoadError is active -> Save is disabled + alert shown
     fireEvent.click(configureBtn);
     const dialog = await screen.findByRole('dialog');
@@ -1094,6 +1147,14 @@ describe('SharedSubscriptionsSection', () => {
     }) as HTMLButtonElement;
     expect(saveBtn.disabled).toBe(true);
     fireEvent.click(modal.getByRole('button', { name: 'Cancel' }));
+
+    // Open Log Payment modal while assetAccountsLoading is true -> NO /preview yet
+    fireEvent.click(screen.getByRole('button', { name: 'Log Spotify Payment' }));
+    await screen.findByRole('dialog');
+    await new Promise((r) => setTimeout(r, 180));
+    expect(
+      recorded.some((r) => r.url === '/api/v1/shared-subscriptions/spotify/preview')
+    ).toBe(false);
 
     // Once assetAccounts finish loading, /preview fires normally with Revolut
     rerender(

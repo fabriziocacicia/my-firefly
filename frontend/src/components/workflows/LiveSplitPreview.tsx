@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   CalendarClock,
+  ChevronDown,
+  ChevronUp,
   Loader2,
   ReceiptText,
 } from 'lucide-react';
@@ -26,6 +28,15 @@ export const LiveSplitPreview: React.FC<LiveSplitPreviewProps> = ({
   onAllowDuplicateChange,
   onSelectRoundingTarget,
 }) => {
+  const autoExpandTxDetails = Boolean(
+    preview && (preview.planned_transactions.length > 1 || preview.warnings.length > 0)
+  );
+  const [txDetailsOpen, setTxDetailsOpen] = useState(autoExpandTxDetails);
+
+  useEffect(() => {
+    setTxDetailsOpen(autoExpandTxDetails);
+  }, [autoExpandTxDetails]);
+
   if (error) {
     return (
       <div
@@ -50,6 +61,11 @@ export const LiveSplitPreview: React.FC<LiveSplitPreviewProps> = ({
   if (!preview) {
     return null;
   }
+
+  const totalPlannedSplits = preview.planned_transactions.reduce(
+    (sum, group) => sum + group.splits.length,
+    0
+  );
 
   return (
     <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
@@ -157,75 +173,104 @@ export const LiveSplitPreview: React.FC<LiveSplitPreviewProps> = ({
         </div>
       </div>
 
-      <div>
-        <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 mb-2">
-          Planned Firefly Transactions
-        </div>
-        <div className="space-y-2.5">
-          {preview.planned_transactions.map((group) => (
-            <div
-              key={`${group.role}-${group.source_account_id}`}
-              className="bg-white rounded-lg border border-slate-200 p-3 space-y-2"
-            >
-              <div className="flex items-center justify-between text-xs pb-1.5 border-b border-slate-100">
-                <div className="flex items-center space-x-2 min-w-0">
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide ${
-                      group.role === 'credit'
-                        ? 'bg-sky-100 text-sky-800'
-                        : 'bg-indigo-100 text-indigo-800'
-                    }`}
-                  >
-                    {group.role === 'credit' ? 'Credit TX' : 'Card TX'}
-                  </span>
-                  <span className="font-semibold text-slate-800 truncate">
-                    {group.source_account_name}
-                  </span>
-                </div>
-                <span className="font-bold text-slate-900 tabular-nums shrink-0">
-                  {formatCents(group.total_cents)}
-                </span>
-              </div>
+      <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+        <button
+          type="button"
+          aria-expanded={txDetailsOpen}
+          onClick={() => setTxDetailsOpen((prev) => !prev)}
+          className="w-full px-3.5 py-2.5 bg-slate-50/80 hover:bg-slate-100/70 transition flex items-center justify-between gap-2 text-left"
+        >
+          <div className="flex items-center space-x-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+              Planned Firefly Transactions
+            </span>
+            <span className="px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700 text-[10px] font-semibold tabular-nums">
+              {preview.planned_transactions.length} TX • {totalPlannedSplits}{' '}
+              {totalPlannedSplits === 1 ? 'split' : 'splits'}
+            </span>
+          </div>
+          {txDetailsOpen ? (
+            <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+          )}
+        </button>
 
-              <div className="space-y-1.5">
-                {group.splits.map((split, idx) => (
-                  <div
-                    key={`${split.recipient_key}-${idx}`}
-                    className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700"
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                      <span className="font-medium text-slate-800">{split.display_name}</span>
-                      <span className="text-slate-400">→</span>
-                      <span className="text-slate-600">{split.destination_account_name}</span>
-                      {split.category_name && (
-                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-medium">
-                          {split.category_name}
-                        </span>
-                      )}
-                      {split.bill_id !== null && split.bill_id !== undefined && (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold inline-flex items-center space-x-0.5">
-                          <ReceiptText className="w-2.5 h-2.5" />
-                          <span>Bill</span>
-                        </span>
-                      )}
-                      {split.tags.map((tag) => (
-                        <span
-                          key={tag}
-                          className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px]"
-                        >
-                          #{tag}
-                        </span>
-                      ))}
-                    </div>
-                    <span className="font-semibold text-slate-900 tabular-nums">
-                      {formatCents(split.amount_cents)}
+        {txDetailsOpen && (
+          <div className="p-3 border-t border-slate-200 space-y-2.5">
+            {preview.planned_transactions.map((group) => (
+              <div
+                key={`${group.role}-${group.source_account_id}`}
+                className="bg-slate-50/60 rounded-lg border border-slate-200 p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between text-xs pb-1.5 border-b border-slate-200/80">
+                  <div className="flex items-center space-x-2 min-w-0">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide shrink-0 ${
+                        group.role === 'credit'
+                          ? 'bg-sky-100 text-sky-800'
+                          : 'bg-indigo-100 text-indigo-800'
+                      }`}
+                    >
+                      {group.role === 'credit' ? 'Credit TX' : 'Card TX'}
+                    </span>
+                    <span className="font-semibold text-slate-800 truncate">
+                      {group.source_account_name}
                     </span>
                   </div>
-                ))}
+                  <span className="font-bold text-slate-900 tabular-nums shrink-0">
+                    {formatCents(group.total_cents)}
+                  </span>
+                </div>
+
+                <div className="divide-y divide-slate-200/70">
+                  {group.splits.map((split, idx) => (
+                    <div
+                      key={`${split.recipient_key}-${idx}`}
+                      className="flex items-start justify-between gap-3 py-1.5 first:pt-0 last:pb-0 text-xs text-slate-700"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span className="font-medium text-slate-800">{split.display_name}</span>
+                          <span className="text-slate-400">→</span>
+                          <span className="text-slate-600">{split.destination_account_name}</span>
+                        </div>
+                        {(split.category_name ||
+                          (split.bill_id !== null && split.bill_id !== undefined) ||
+                          split.tags.length > 0) && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            {split.category_name && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-medium">
+                                {split.category_name}
+                              </span>
+                            )}
+                            {split.bill_id !== null && split.bill_id !== undefined && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold inline-flex items-center space-x-0.5">
+                                <ReceiptText className="w-2.5 h-2.5" />
+                                <span>Bill</span>
+                              </span>
+                            )}
+                            {split.tags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px]"
+                              >
+                                #{tag}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <span className="font-semibold text-slate-900 tabular-nums shrink-0 text-right">
+                        {formatCents(split.amount_cents)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {(preview.requires_duplicate_confirmation || preview.duplicate_matches.length > 0) && (
