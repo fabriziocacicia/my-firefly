@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   X,
 } from 'lucide-react';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
 import { SharedSubscription, SubscriptionExecuteResponse } from '../../types';
 import { formatCents } from './subscriptionUtils';
 
@@ -68,6 +69,7 @@ export const SharedSubscriptionSuccessModal: React.FC<SharedSubscriptionSuccessM
   const hasMixedCreditConfigured = Boolean(
     subscription?.supports_mixed_credit && subscription.credit_asset_account_id !== null
   );
+  const backdropHandlers = useModalBackdropClose({ onClose });
 
   return (
     <div
@@ -75,9 +77,7 @@ export const SharedSubscriptionSuccessModal: React.FC<SharedSubscriptionSuccessM
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      {...backdropHandlers}
     >
       <div
         ref={dialogRef}

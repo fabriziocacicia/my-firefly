@@ -15,6 +15,7 @@ import {
   SubscriptionExecuteResponse,
   SubscriptionPreviewResponse,
 } from '../../types';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
 import { PortalSelect, PortalSelectOption } from '../common/PortalSelect';
 import { BillingPeriodControl } from './BillingPeriodControl';
 import { LiveSplitPreview } from './LiveSplitPreview';
@@ -404,6 +405,10 @@ export const SharedSubscriptionLogModal: React.FC<SharedSubscriptionLogModalProp
   const fallbackAccountOptions: PortalSelectOption[] = formatAssetAccountOptions(
     eligibleFallbackAccounts
   );
+  const backdropHandlers = useModalBackdropClose({
+    onClose,
+    disabled: executing,
+  });
 
   return (
     <div
@@ -411,9 +416,7 @@ export const SharedSubscriptionLogModal: React.FC<SharedSubscriptionLogModalProp
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !executing) onClose();
-      }}
+      {...backdropHandlers}
     >
       <div
         ref={dialogRef}

@@ -1193,7 +1193,19 @@ describe('SharedSubscriptionsSection', () => {
       name: 'Save Configuration',
     }) as HTMLButtonElement;
     expect(saveBtn.disabled).toBe(true);
-    fireEvent.click(modal.getByRole('button', { name: 'Cancel' }));
+
+    // Dragging from inside the modal and releasing on the backdrop must NOT close it
+    const totalInput = modal.getByLabelText(/Total Monthly Amount/i);
+    fireEvent.pointerDown(totalInput);
+    fireEvent.pointerUp(dialog);
+    fireEvent.click(dialog);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    // Genuine click on backdrop closes it
+    fireEvent.pointerDown(dialog);
+    fireEvent.pointerUp(dialog);
+    fireEvent.click(dialog);
+    expect(Boolean(screen.queryByRole('dialog'))).toBe(false);
 
     // Open Log Payment modal while assetAccountsLoading is true -> NO /preview yet
     fireEvent.click(screen.getByRole('button', { name: 'Log Spotify Payment' }));

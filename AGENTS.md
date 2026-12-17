@@ -33,3 +33,7 @@ If modifying `CHANGELOG.md`, also verify that `python3 scripts/release_changelog
 
 ## Documentation Hygiene
 - Keep `README.md`, `AGENTS.md`, and `docs/` in sync whenever workflows, scripts, CLI flags, or public interfaces change.
+
+## Frontend UI Invariants
+- **Modal backdrop dismiss:** Never close a modal using a bare `onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}` handler (which accidentally closes the dialog when a user drags/selects text from inside the modal onto the backdrop). Always use [`useModalBackdropClose`](frontend/src/hooks/useModalBackdropClose.ts) so a modal only dismisses when both pointer-down and pointer-up happen on the backdrop itself.
+- **Dropdown controls in modals:** Prefer [`PortalSelect`](frontend/src/components/common/PortalSelect.tsx) or domain comboboxes over raw native `<select>` elements inside modals.

@@ -7,6 +7,7 @@ import {
   Person,
   SharedSubscription,
 } from '../../types';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
 import { CategoryCombobox } from '../common/CategoryCombobox';
 import { PortalSelect, PortalSelectOption } from '../common/PortalSelect';
 import { StoreCombobox } from '../common/StoreCombobox';
@@ -300,15 +301,18 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
     })),
   ];
 
+  const backdropHandlers = useModalBackdropClose({
+    onClose,
+    disabled: saving,
+  });
+
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !saving) onClose();
-      }}
+      {...backdropHandlers}
     >
       <div
         ref={dialogRef}
