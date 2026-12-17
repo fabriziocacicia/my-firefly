@@ -64,6 +64,10 @@ from app.models.person import (
     PersonAccountType,
     PersonAccountTypeDecorator,
 )
+from app.models.shared_subscription import (
+    SharedSubscription,
+    SharedSubscriptionMember,
+)
 from app.models.receipt import (
     Receipt,
     ReceiptBase,
@@ -102,4 +106,5 @@ __all__ = [
     "ReceiptAttachment", "ReceiptAttachmentBase", "ReceiptPushRequest",
     "MusicOrder", "MusicOrderTrack",
     "Person", "PersonAccountLink", "PersonAccountType", "PersonAccountTypeDecorator",
+    "SharedSubscription", "SharedSubscriptionMember",
 ]

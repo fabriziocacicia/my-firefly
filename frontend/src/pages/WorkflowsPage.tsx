@@ -1,11 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import { FireflyAssetAccount } from '../types';
-import { Ticket, Users, Send, CheckCircle2, Calculator } from 'lucide-react';
+import { Ticket, Send, CheckCircle2, Calculator } from 'lucide-react';
 import { StoreCombobox } from '../components/common/StoreCombobox';
+import { SharedSubscriptionsSection } from '../components/workflows/SharedSubscriptionsSection';
+
+import { getErrorMessage } from '../components/workflows/subscriptionUtils';
 
 export const WorkflowsPage: React.FC = () => {
   const [assetAccounts, setAssetAccounts] = useState<FireflyAssetAccount[]>([]);
+  const [assetAccountsLoading, setAssetAccountsLoading] = useState<boolean>(true);
+  const [assetAccountsError, setAssetAccountsError] = useState<string | null>(null);
 
   // Buoni Pasto State
   const [destAccountId, setDestAccountId] = useState<number | ''>('');
@@ -18,32 +23,30 @@ export const WorkflowsPage: React.FC = () => {
   const [voucherSubmitting, setVoucherSubmitting] = useState(false);
   const [voucherSuccess, setVoucherSuccess] = useState<string | null>(null);
 
-  // Family Subscription State
-  const [subServiceName, setSubServiceName] = useState('Spotify Family');
-  const [subMonthLabel, setSubMonthLabel] = useState(() => {
-    const d = new Date();
-    return d.toLocaleString('en-US', { month: 'long', year: 'numeric' });
-  });
-  const [subAmount, setSubAmount] = useState('17.99');
-  const [subSourceAccountId, setSubSourceAccountId] = useState<number | ''>('');
-  const [subExpenseAccountId, setSubExpenseAccountId] = useState<number | ''>('');
-  const [subExpenseAccountName, setSubExpenseAccountName] = useState<string>('');
-  const [subSubmitting, setSubSubmitting] = useState(false);
-  const [subSuccess, setSubSuccess] = useState<string | null>(null);
-
   useEffect(() => {
+    let active = true;
+    setAssetAccountsLoading(true);
+    setAssetAccountsError(null);
     api.firefly.getAssetAccounts()
       .then(ass => {
+        if (!active) return;
         setAssetAccounts(ass);
         if (ass.length > 0) {
           setTicketAccountId(ass[0].id);
           setCardAccountId(ass[ass.length > 1 ? 1 : 0].id);
-          setSubSourceAccountId(ass[0].id);
         }
       })
-      .catch(err => {
+      .catch((err: unknown) => {
+        if (!active) return;
         console.error(err);
+        setAssetAccountsError(getErrorMessage(err, 'Failed to load payment asset accounts.'));
+      })
+      .finally(() => {
+        if (active) setAssetAccountsLoading(false);
       });
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Compute live breakdown for Buoni Pasto
@@ -79,42 +82,26 @@ export const WorkflowsPage: React.FC = () => {
     }
   };
 
-  const handleExecuteFamilyPlan = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!subSourceAccountId || !subExpenseAccountId || parseFloat(subAmount) <= 0) return;
-
-    setSubSubmitting(true);
-    setSubSuccess(null);
-    try {
-      const res = await api.workflows.familyPlan({
-        purchase_date: new Date().toISOString().split('T')[0],
-        service_name: subServiceName,
-        month_label: subMonthLabel,
-        source_account_id: Number(subSourceAccountId),
-        expense_account_id: Number(subExpenseAccountId),
-        total_amount: parseFloat(subAmount)
-      });
-      setSubSuccess(`Created transaction: "${res.description}" for €${parseFloat(subAmount).toFixed(2)} in Firefly!`);
-    } catch (err: any) {
-      alert(`Error: ${err.message}`);
-    } finally {
-      setSubSubmitting(false);
-    }
-  };
-
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
       {/* Header */}
       <div className="pb-6 border-b border-slate-200">
         <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Quick Workflows & Automation</h1>
         <p className="text-sm text-slate-500 mt-1">
-          Eliminate repetitive financial math: automatically balance meal vouchers with card remainders, and generate recurring family splits with 1-click.
+          Eliminate repetitive financial math: manage shared subscriptions with live member/credit splitting, and balance meal vouchers with card remainders.
         </p>
       </div>
 
-      <div className="mt-8 grid grid-cols-1 lg:grid-cols-2 gap-8">
-        {/* WORKFLOW 1: BUONI PASTO SPLITTER */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm flex flex-col justify-between">
+      <div className="mt-8 space-y-10">
+        {/* WORKFLOW 1: SHARED SUBSCRIPTIONS */}
+        <SharedSubscriptionsSection
+          assetAccounts={assetAccounts}
+          assetAccountsLoading={assetAccountsLoading}
+          assetAccountsError={assetAccountsError}
+        />
+
+        {/* WORKFLOW 2: BUONI PASTO SPLITTER */}
+        <div className="max-w-2xl bg-white rounded-2xl border border-slate-200 p-6 shadow-sm flex flex-col justify-between">
           <div>
             <div className="flex items-center space-x-3 pb-4 border-b border-slate-100">
               <div className="p-2.5 rounded-xl bg-amber-50 text-amber-700">
@@ -236,121 +223,6 @@ export const WorkflowsPage: React.FC = () => {
               >
                 <Send className="w-4 h-4" />
                 <span>{voucherSubmitting ? 'Posting to Firefly...' : 'Create Both Transactions in Firefly'}</span>
-              </button>
-            </form>
-          </div>
-        </div>
-
-        {/* WORKFLOW 2: RECURRING FAMILY PLAN SUBSCRIPTION */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm flex flex-col justify-between">
-          <div>
-            <div className="flex items-center space-x-3 pb-4 border-b border-slate-100">
-              <div className="p-2.5 rounded-xl bg-indigo-50 text-indigo-700">
-                <Users className="w-6 h-6" />
-              </div>
-              <div>
-                <h2 className="text-base font-bold text-slate-900">Family Subscription Replicator</h2>
-                <p className="text-xs text-slate-500">1-click create monthly Spotify, iCloud, or Netflix shared bills</p>
-              </div>
-            </div>
-
-            {subSuccess && (
-              <div className="mt-4 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-start space-x-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                <span>{subSuccess}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleExecuteFamilyPlan} className="mt-5 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Service Preset</label>
-                <div className="grid grid-cols-3 gap-2">
-                  {['Spotify Family', 'iCloud 2TB', 'Netflix Premium'].map(s => (
-                    <button
-                      key={s}
-                      type="button"
-                      onClick={() => setSubServiceName(s)}
-                      className={`py-2 px-2 text-xs font-medium rounded-lg border transition ${
-                        subServiceName === s
-                          ? 'border-indigo-600 bg-indigo-50 text-indigo-700 font-semibold'
-                          : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-                      }`}
-                    >
-                      {s}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Target Billing Month</label>
-                <div className="flex space-x-2">
-                  <input
-                    type="text"
-                    required
-                    value={subMonthLabel}
-                    onChange={e => setSubMonthLabel(e.target.value)}
-                    className="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const d = new Date();
-                      setSubMonthLabel(d.toLocaleString('en-US', { month: 'long', year: 'numeric' }));
-                    }}
-                    className="px-3 py-2 bg-slate-100 text-slate-600 rounded-lg text-xs font-medium hover:bg-slate-200"
-                  >
-                    Current
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Total Amount (€)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    required
-                    value={subAmount}
-                    onChange={e => setSubAmount(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Source Account (Card)</label>
-                  <select
-                    value={subSourceAccountId}
-                    onChange={e => setSubSourceAccountId(Number(e.target.value))}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                  >
-                    {assetAccounts.map(a => (
-                      <option key={a.id} value={a.id}>{a.name}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Expense Account (Destination)</label>
-                <StoreCombobox
-                  value={subExpenseAccountId ? Number(subExpenseAccountId) : null}
-                  accountNameHint={subExpenseAccountName}
-                  onChange={(id, name) => {
-                    setSubExpenseAccountId(id ?? '');
-                    setSubExpenseAccountName(name);
-                  }}
-                  placeholder="Search expense account..."
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={subSubmitting || !subExpenseAccountId}
-                className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center justify-center space-x-1.5"
-              >
-                <Send className="w-4 h-4" />
-                <span>{subSubmitting ? 'Posting...' : `Post "${subServiceName} - ${subMonthLabel}"`}</span>
               </button>
             </form>
           </div>

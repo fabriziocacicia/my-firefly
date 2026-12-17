@@ -35,8 +35,8 @@ A companion web application for **Firefly III** to track SKU-level product price
    - Automatic unit price normalization (€/kg, €/L, €/pc) and **Deal Scoring** against historical baselines.
 
 4. **Smart Workflows**:
+   - **Shared Subscriptions (Spotify & iCloud+)**: Configure monthly totals, share weights, personal expense destinations, optional Firefly Bills, Apple/digital credit accounts, categories, tags, and `People` co-subscribers (`EUR` `IOU`) directly from the UI; Quick Add proposes the Italian billing month (`+0` for Spotify, `+1` for iCloud+, always editable) and live Apple balance, renders an interactive cent-accurate split preview with clickable `-0.01 €` rounding relocation, supports 1–2 transaction mixed credit + fallback card execution, guards against duplicates, remembers the last fallback card, and supports one-off monthly overrides.
    - **Buoni Pasto / Meal Voucher Splitter**: Auto-calculates voucher limits + card remainders and pushes **both balanced transactions** to Firefly III in 1-click.
-   - **Recurring Family Plan Generator**: 1-click generation of monthly Spotify Family or iCloud 2TB splits with dynamic month labels.
 
 5. **Music Orders (Track Purchases & Historical Recognition)**:
    - Bind expense accounts for **Beatport**, **Traxsource**, **Qobuz**, and **Bandcamp** to the `Music Store` role so their transactions stay isolated from the grocery `Firefly Backlog`.
@@ -51,9 +51,9 @@ A companion web application for **Firefly III** to track SKU-level product price
 my-firefly/
 ├── backend/                  # Python 3.13 + FastAPI + SQLModel
 │   ├── app/
-│   │   ├── api/v1/           # REST endpoints (companies, products, prices, firefly, firefly_sync, analytics, workflows, receipts, accounts, asset_accounts, categories, music_orders, people)
+│   │   ├── api/v1/           # REST endpoints (companies, products, prices, firefly, firefly_sync, analytics, workflows, shared_subscriptions, receipts, accounts, asset_accounts, categories, music_orders, people)
 │   │   ├── core/             # Configuration, version loading & SQLite connection
-│   │   ├── models/           # SQLModel domain models (Company, AccountMetadata, AssetAccountMetadata, Product, Price, SplitMergeGroup, Tag, TagImplication, ItemFireflyAlias, FireflySyncedSplit, FireflySyncJob, Receipt, MusicOrder, Person, PersonAccountLink)
+│   │   ├── models/           # SQLModel domain models (Company, AccountMetadata, AssetAccountMetadata, Product, Price, SplitMergeGroup, Tag, TagImplication, ItemFireflyAlias, FireflySyncedSplit, FireflySyncJob, Receipt, MusicOrder, Person, PersonAccountLink, SharedSubscription, SharedSubscriptionMember)
 │   │   ├── services/         # Firefly III client, backlog & async Firefly sync job workers, taxonomy DAG, voucher math, price normalization & music parsers
 │   │   └── main.py           # FastAPI entrypoint
 │   ├── pyproject.toml
@@ -62,7 +62,7 @@ my-firefly/
 ├── frontend/                 # TypeScript + React + Vite + Tailwind CSS
 │   ├── src/
 │   │   ├── api/client.ts     # Typed API client
-│   │   ├── components/       # UI components (workbench, accounts, catalog, common, charts, music)
+│   │   ├── components/       # UI components (workbench, accounts, catalog, common, charts, music, workflows)
 │   │   ├── context/          # React contexts (ReceiptWorkbenchContext)
 │   │   ├── hooks/            # Custom hooks (useFireflySyncJobs SSE client, usePortalDropdown)
 │   │   ├── pages/            # ReceiptWorkbenchPage, AccountsAndChainsPage, CatalogPage, WorkflowsPage, MusicOrdersPage
@@ -104,6 +104,7 @@ All significant architecture decisions, domain models, and RFCs are maintained i
 - [Loose-Weight Paid Price in Receipt Workbench](docs/designs/loose_weight_paid_price_workbench.md)
 - [Historical Meal-Voucher Split Merging & Price History Grouping](docs/designs/voucher_split_price_merge.md)
 - [First-Class Person Entity & Multi-Currency Firefly Account Linking](docs/designs/people_entity_and_account_linking.md)
+- [Shared Subscriptions in Quick Workflows (Spotify & iCloud+)](docs/designs/shared_subscriptions_quick_workflows.md)
 - [ADR-001: Multi-Type Business Modeling and Dynamic Category Tagging](docs/decisions/ADR-001-multi-type-business-modeling-and-dynamic-categories.md)
 - [ADR-002: Unified Application Versioning and On-Demand Semantic Releases](docs/decisions/ADR-002-unified-versioning.md)
 

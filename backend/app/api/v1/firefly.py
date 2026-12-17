@@ -281,6 +281,21 @@ class FireflyCategoryBrief(BaseModel):
     name: str
 
 
+class FireflyTagBrief(BaseModel):
+    id: int
+    name: str
+
+
+class FireflyBillBrief(BaseModel):
+    id: int
+    name: str
+    active: bool = True
+    amount_min: Optional[str] = None
+    amount_max: Optional[str] = None
+    currency_code: Optional[str] = None
+    repeat_freq: Optional[str] = None
+
+
 @router.get("/asset-accounts", response_model=List[FireflyAssetAccount])
 async def list_asset_accounts(session: Session = Depends(get_session)):
     try:
@@ -401,6 +416,50 @@ async def list_revenue_accounts(
     return results
 
 
+@router.get("/bills", response_model=List[FireflyBillBrief])
+async def list_firefly_bills(include_inactive: bool = Query(False)):
+    try:
+        bills = await firefly_client.get_all_bills()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Firefly API error: {str(e)}")
+
+    results: List[FireflyBillBrief] = []
+    for bill in bills:
+        try:
+            if not isinstance(bill, dict):
+                continue
+            raw_attr = bill.get("attributes")
+            attr = raw_attr if isinstance(raw_attr, dict) else {}
+            active = bool(attr.get("active", True))
+            if not include_inactive and not active:
+                continue
+            bill_id = int(bill.get("id"))
+            name = str(attr.get("name") or f"Bill #{bill_id}").strip()
+            results.append(
+                FireflyBillBrief(
+                    id=bill_id,
+                    name=name or f"Bill #{bill_id}",
+                    active=active,
+                    amount_min=(
+                        str(attr.get("amount_min"))
+                        if attr.get("amount_min") is not None
+                        else None
+                    ),
+                    amount_max=(
+                        str(attr.get("amount_max"))
+                        if attr.get("amount_max") is not None
+                        else None
+                    ),
+                    currency_code=attr.get("currency_code"),
+                    repeat_freq=attr.get("repeat_freq"),
+                )
+            )
+        except (ValueError, TypeError):
+            continue
+    results.sort(key=lambda b: b.name.lower())
+    return results
+
+
 @router.get("/categories", response_model=List[FireflyCategoryBrief])
 async def list_firefly_categories():
     try:
@@ -408,11 +467,44 @@ async def list_firefly_categories():
         results: List[FireflyCategoryBrief] = []
         for cat in categories:
             try:
+                if not isinstance(cat, dict):
+                    continue
                 cat_id = int(cat.get("id"))
-                name = str(cat.get("attributes", {}).get("name") or "").strip()
+                raw_attr = cat.get("attributes")
+                attr = raw_attr if isinstance(raw_attr, dict) else {}
+                name = str(attr.get("name") or "").strip()
                 if not name:
                     continue
                 results.append(FireflyCategoryBrief(id=cat_id, name=name))
+            except (ValueError, TypeError):
+                continue
+        results.sort(key=lambda x: x.name.lower())
+        return results
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Firefly API error: {str(e)}")
+
+
+@router.get("/tags", response_model=List[FireflyTagBrief])
+async def list_firefly_tags():
+    try:
+        tags = await firefly_client.get_all_tags()
+        results: List[FireflyTagBrief] = []
+        seen_lower: set[str] = set()
+        for tag in tags:
+            try:
+                if not isinstance(tag, dict):
+                    continue
+                tag_id = int(tag.get("id"))
+                raw_attr = tag.get("attributes")
+                attr = raw_attr if isinstance(raw_attr, dict) else {}
+                name = str(attr.get("tag") or attr.get("name") or "").strip()
+                if not name:
+                    continue
+                lower_name = name.lower()
+                if lower_name in seen_lower:
+                    continue
+                seen_lower.add(lower_name)
+                results.append(FireflyTagBrief(id=tag_id, name=name))
             except (ValueError, TypeError):
                 continue
         results.sort(key=lambda x: x.name.lower())

@@ -938,6 +938,112 @@ class CanonicalSchemaMigrationTests(unittest.TestCase):
             finally:
                 engine.dispose()
 
+    def test_0023_shared_subscriptions_migration_and_constraints(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            url = f"sqlite:///{Path(tmpdir) / 'shared_subs.db'}"
+            cfg = _alembic_config(url)
+            command.upgrade(cfg, "0022_people_and_account_links")
+            engine = create_engine(url)
+            configure_sqlite_pragmas(engine, foreign_keys=True)
+            try:
+                command.upgrade(cfg, "0023_shared_subscriptions")
+                inspector = inspect(engine)
+                tables = set(inspector.get_table_names())
+                self.assertIn("shared_subscription", tables)
+                self.assertIn("shared_subscription_member", tables)
+
+                sub_idx = {idx["name"] for idx in inspector.get_indexes("shared_subscription")}
+                self.assertIn("ix_shared_subscription_slug", sub_idx)
+
+                member_idx = {
+                    idx["name"] for idx in inspector.get_indexes("shared_subscription_member")
+                }
+                self.assertIn("ix_shared_subscription_member_subscription_id", member_idx)
+                self.assertIn("ix_shared_subscription_member_person_id", member_idx)
+                self.assertIn("uq_shared_subscription_member_sub_person", member_idx)
+
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            "INSERT INTO person (id, display_name, normalized_name, created_at, updated_at) "
+                            "VALUES (1, 'Martina Puccio', 'martina puccio', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                        )
+                    )
+                    conn.execute(
+                        text(
+                            "INSERT INTO shared_subscription "
+                            "(id, slug, display_name, title_template, created_at, updated_at) "
+                            "VALUES (10, 'icloud', 'iCloud+', 'Abbonamento iCloud+ {month} {year}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                        )
+                    )
+                    conn.execute(
+                        text(
+                            "INSERT INTO shared_subscription_member "
+                            "(id, subscription_id, person_id, weight, sort_order, created_at, updated_at) "
+                            "VALUES (100, 10, 1, 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                        )
+                    )
+
+                # Unique slug enforced
+                with self.assertRaises(IntegrityError):
+                    with engine.begin() as conn:
+                        conn.execute(
+                            text(
+                                "INSERT INTO shared_subscription "
+                                "(id, slug, display_name, title_template, created_at, updated_at) "
+                                "VALUES (11, 'icloud', 'iCloud+ Dup', 'Abbonamento iCloud+ {month} {year}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                            )
+                        )
+
+                # Unique (subscription_id, person_id) enforced
+                with self.assertRaises(IntegrityError):
+                    with engine.begin() as conn:
+                        conn.execute(
+                            text(
+                                "INSERT INTO shared_subscription_member "
+                                "(id, subscription_id, person_id, weight, sort_order, created_at, updated_at) "
+                                "VALUES (101, 10, 1, 2, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                            )
+                        )
+
+                # ON DELETE RESTRICT blocks deleting referenced Person
+                with self.assertRaises(IntegrityError):
+                    with engine.begin() as conn:
+                        conn.execute(text("DELETE FROM person WHERE id = 1"))
+
+                # ON DELETE CASCADE removes member rows when deleting SharedSubscription
+                with engine.begin() as conn:
+                    conn.execute(text("DELETE FROM shared_subscription WHERE id = 10"))
+                with engine.connect() as conn:
+                    remaining = conn.execute(
+                        text("SELECT COUNT(*) FROM shared_subscription_member")
+                    ).scalar_one()
+                    self.assertEqual(remaining, 0)
+
+                # Downgrade to 0022 removes both tables cleanly
+                command.downgrade(cfg, "0022_people_and_account_links")
+                inspector_down = inspect(engine)
+                tables_down = set(inspector_down.get_table_names())
+                self.assertNotIn("shared_subscription", tables_down)
+                self.assertNotIn("shared_subscription_member", tables_down)
+
+                # Verify create_db_and_tables parity on a 0022 DB
+                create_db_and_tables(engine)
+                inspector_auto = inspect(engine)
+                self.assertIn("shared_subscription", inspector_auto.get_table_names())
+                self.assertIn("shared_subscription_member", inspector_auto.get_table_names())
+                auto_sub_idx = {
+                    idx["name"] for idx in inspector_auto.get_indexes("shared_subscription")
+                }
+                self.assertIn("ix_shared_subscription_slug", auto_sub_idx)
+                auto_mem_idx = {
+                    idx["name"]
+                    for idx in inspector_auto.get_indexes("shared_subscription_member")
+                }
+                self.assertIn("uq_shared_subscription_member_sub_person", auto_mem_idx)
+            finally:
+                engine.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,459 @@
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Check, ChevronDown, X } from 'lucide-react';
+import { usePortalDropdown } from '../../hooks/usePortalDropdown';
+
+export type PortalSelectBadgeTone = 'slate' | 'emerald' | 'indigo' | 'sky' | 'amber';
+
+export interface PortalSelectOption {
+  value: string;
+  label: string;
+  description?: string;
+  badge?: string;
+  badgeTone?: PortalSelectBadgeTone;
+  keywords?: string;
+  disabled?: boolean;
+}
+
+export interface PortalSelectProps {
+  id?: string;
+  ariaLabel?: string;
+  listboxLabel: string;
+  value: string;
+  options: PortalSelectOption[];
+  onChange: (value: string) => void;
+  placeholder?: string;
+  searchable?: boolean;
+  clearable?: boolean;
+  clearLabel?: string;
+  clearAriaLabel?: string;
+  disabled?: boolean;
+  emptyMessage?: string;
+  icon?: React.ReactNode;
+  className?: string;
+  buttonClassName?: string;
+}
+
+type RenderableOption =
+  | { type: 'clear'; key: string; label: string }
+  | { type: 'item'; key: string; option: PortalSelectOption };
+
+const BADGE_CLASSES: Record<PortalSelectBadgeTone, string> = {
+  slate: 'bg-slate-100 text-slate-700',
+  emerald: 'bg-emerald-50 text-emerald-700',
+  indigo: 'bg-indigo-50 text-indigo-700',
+  sky: 'bg-sky-50 text-sky-700',
+  amber: 'bg-amber-50 text-amber-800',
+};
+
+export const PortalSelect: React.FC<PortalSelectProps> = ({
+  id: customId,
+  ariaLabel,
+  listboxLabel,
+  value,
+  options,
+  onChange,
+  placeholder = 'Select an option...',
+  searchable = false,
+  clearable = false,
+  clearLabel = 'None (Clear)',
+  clearAriaLabel = 'Clear selection',
+  disabled = false,
+  emptyMessage = 'No matching options found.',
+  icon,
+  className = '',
+  buttonClassName = '',
+}) => {
+  const generatedId = useId();
+  const controlId = customId || `portal-select-${generatedId}`;
+  const listboxId = `${controlId}-listbox`;
+
+  const inputRef = useRef<HTMLInputElement>(null);
+  const selectedOption = useMemo(
+    () => options.find((opt) => opt.value === value) ?? null,
+    [options, value]
+  );
+
+  const [inputValue, setInputValue] = useState(selectedOption?.label ?? '');
+  const [isOpen, setIsOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+
+  useEffect(() => {
+    setInputValue(selectedOption?.label ?? '');
+  }, [selectedOption]);
+
+  const { containerRef, dropdownRef, dropdownRect } = usePortalDropdown({
+    isOpen,
+    onClose: () => {
+      setIsOpen(false);
+      setInputValue(selectedOption?.label ?? '');
+      setActiveIndex(-1);
+    },
+    minWidth: 220,
+    preferredMaxHeight: 256,
+    deps: [options.length, inputValue],
+  });
+
+  const isTypingQuery =
+    searchable &&
+    isOpen &&
+    inputValue.trim().toLowerCase() !== (selectedOption?.label ?? '').trim().toLowerCase();
+
+  const matchingOptions = useMemo(() => {
+    const query = isTypingQuery ? inputValue.trim().toLowerCase() : '';
+    if (!query) return options;
+    return options.filter((opt) => {
+      const haystack = [opt.label, opt.description ?? '', opt.badge ?? '', opt.keywords ?? '']
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(query);
+    });
+  }, [options, inputValue, isTypingQuery]);
+
+  const renderOptions: RenderableOption[] = useMemo(
+    () => [
+      ...(clearable && value !== ''
+        ? [{ type: 'clear' as const, key: '__clear__', label: clearLabel }]
+        : []),
+      ...matchingOptions.map((option) => ({
+        type: 'item' as const,
+        key: option.value || '__empty__',
+        option,
+      })),
+    ],
+    [clearable, value, clearLabel, matchingOptions]
+  );
+
+  const isOptionDisabled = (entry: RenderableOption): boolean =>
+    entry.type === 'item' && Boolean(entry.option.disabled);
+
+  const moveActiveIndex = (step: 1 | -1) => {
+    if (renderOptions.length === 0) return;
+    const len = renderOptions.length;
+    const start =
+      activeIndex >= 0 && activeIndex < len ? activeIndex : step === 1 ? -1 : 0;
+    for (let offset = 1; offset <= len; offset += 1) {
+      const candidate = (((start + offset * step) % len) + len) % len;
+      if (!isOptionDisabled(renderOptions[candidate])) {
+        setActiveIndex(candidate);
+        return;
+      }
+    }
+  };
+
+  const commitEntry = (entry: RenderableOption) => {
+    if (isOptionDisabled(entry)) return;
+    if (entry.type === 'clear') {
+      setInputValue('');
+      setIsOpen(false);
+      setActiveIndex(-1);
+      onChange('');
+      return;
+    }
+    setInputValue(entry.option.label);
+    setIsOpen(false);
+    setActiveIndex(-1);
+    onChange(entry.option.value);
+  };
+
+  const handleKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement | HTMLButtonElement>
+  ) => {
+    if (disabled) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!isOpen) {
+        setIsOpen(true);
+        const firstEnabled = renderOptions.findIndex((opt) => !isOptionDisabled(opt));
+        setActiveIndex(firstEnabled);
+      } else {
+        moveActiveIndex(1);
+      }
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!isOpen) {
+        setIsOpen(true);
+        const revIndex = [...renderOptions]
+          .reverse()
+          .findIndex((opt) => !isOptionDisabled(opt));
+        setActiveIndex(revIndex >= 0 ? renderOptions.length - 1 - revIndex : -1);
+      } else {
+        moveActiveIndex(-1);
+      }
+      return;
+    }
+    if (e.key === 'Escape' && isOpen) {
+      e.preventDefault();
+      e.nativeEvent.preventDefault?.();
+      setIsOpen(false);
+      setInputValue(selectedOption?.label ?? '');
+      setActiveIndex(-1);
+      return;
+    }
+    if (e.key === 'Tab') {
+      setIsOpen(false);
+      setInputValue(selectedOption?.label ?? '');
+      setActiveIndex(-1);
+      return;
+    }
+    if (!searchable && e.key === ' ' && !isOpen) {
+      e.preventDefault();
+      setIsOpen(true);
+      const selectedIdx = renderOptions.findIndex(
+        (entry) => entry.type === 'item' && entry.option.value === value && !entry.option.disabled
+      );
+      setActiveIndex(selectedIdx >= 0 ? selectedIdx : 0);
+      return;
+    }
+    if (e.key === 'Enter') {
+      if (isOpen) {
+        e.preventDefault();
+        if (activeIndex >= 0 && activeIndex < renderOptions.length) {
+          commitEntry(renderOptions[activeIndex]);
+        }
+      } else if (!searchable) {
+        e.preventDefault();
+        setIsOpen(true);
+      }
+    }
+  };
+
+  const portalDropdown =
+    isOpen && dropdownRect && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            ref={dropdownRef}
+            style={{
+              position: 'fixed',
+              top: dropdownRect.top,
+              left: dropdownRect.left,
+              width: dropdownRect.width,
+              maxHeight: dropdownRect.maxHeight,
+              zIndex: 60,
+            }}
+            className="bg-white border border-slate-200 rounded-lg shadow-lg overflow-y-auto"
+          >
+            <ul
+              id={listboxId}
+              role="listbox"
+              aria-label={listboxLabel}
+              className="divide-y divide-slate-100 text-xs py-1"
+            >
+              {renderOptions.length === 0 ? (
+                <li className="px-3 py-2.5 text-slate-400 text-center italic">
+                  {searchable && inputValue.trim()
+                    ? `No matches for "${inputValue.trim()}".`
+                    : emptyMessage}
+                </li>
+              ) : (
+                renderOptions.map((entry, idx) => {
+                  const isActive = activeIndex === idx;
+                  if (entry.type === 'clear') {
+                    return (
+                      <li
+                        key={entry.key}
+                        role="option"
+                        aria-selected={false}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          commitEntry(entry);
+                        }}
+                        className={`px-3 py-2 cursor-pointer text-slate-500 italic transition-colors ${
+                          isActive ? 'bg-slate-100' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        {entry.label}
+                      </li>
+                    );
+                  }
+
+                  const opt = entry.option;
+                  const isCurrent = opt.value === value;
+                  const optDisabled = Boolean(opt.disabled);
+                  const badgeClass = BADGE_CLASSES[opt.badgeTone ?? 'slate'];
+
+                  return (
+                    <li
+                      key={entry.key}
+                      role="option"
+                      aria-selected={isCurrent}
+                      aria-disabled={optDisabled || undefined}
+                      onMouseEnter={() => {
+                        if (!optDisabled) setActiveIndex(idx);
+                      }}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        commitEntry(entry);
+                      }}
+                      className={`px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
+                        optDisabled
+                          ? 'opacity-50 cursor-not-allowed text-slate-400'
+                          : isActive
+                            ? 'bg-indigo-50 text-indigo-900 cursor-pointer'
+                            : isCurrent
+                              ? 'bg-slate-50 text-slate-900 font-medium cursor-pointer'
+                              : 'text-slate-700 hover:bg-slate-50 cursor-pointer'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium truncate">{opt.label}</div>
+                        {opt.description && (
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {opt.description}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {opt.badge && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums ${badgeClass}`}
+                          >
+                            {opt.badge}
+                          </span>
+                        )}
+                        {isCurrent && <Check className="w-3.5 h-3.5 text-indigo-600 shrink-0" />}
+                      </div>
+                    </li>
+                  );
+                })
+              )}
+            </ul>
+          </div>,
+          document.body
+        )
+      : null;
+
+  return (
+    <div ref={containerRef} className={className}>
+      {searchable ? (
+        <div className="relative">
+          {icon && (
+            <span className="absolute left-2.5 top-2.5 pointer-events-none flex items-center">
+              {icon}
+            </span>
+          )}
+          <input
+            ref={inputRef}
+            id={controlId}
+            type="text"
+            role="combobox"
+            aria-label={ariaLabel}
+            disabled={disabled}
+            aria-expanded={isOpen}
+            aria-controls={listboxId}
+            aria-autocomplete="list"
+            value={inputValue}
+            onFocus={() => {
+              if (!disabled) setIsOpen(true);
+            }}
+            onChange={(e) => {
+              setInputValue(e.target.value);
+              setIsOpen(true);
+              setActiveIndex(-1);
+            }}
+            onKeyDown={handleKeyDown}
+            placeholder={placeholder}
+            className={`w-full ${
+              icon ? 'pl-8' : 'pl-3'
+            } pr-8 py-2 border border-slate-300 bg-white rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none disabled:bg-slate-100 disabled:text-slate-500`}
+          />
+          {clearable && value !== '' && !disabled ? (
+            <button
+              type="button"
+              aria-label={clearAriaLabel}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setInputValue('');
+                setIsOpen(false);
+                setActiveIndex(-1);
+                onChange('');
+              }}
+              className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 hover:text-slate-600"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              tabIndex={-1}
+              disabled={disabled}
+              aria-label={`Toggle ${listboxLabel}`}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                if (!disabled) {
+                  setIsOpen((prev) => !prev);
+                  inputRef.current?.focus();
+                }
+              }}
+              className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 hover:text-slate-600 disabled:opacity-50"
+            >
+              <ChevronDown
+                className={`w-4 h-4 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+          )}
+        </div>
+      ) : (
+        <button
+          id={controlId}
+          type="button"
+          role="combobox"
+          aria-label={ariaLabel}
+          aria-haspopup="listbox"
+          aria-expanded={isOpen}
+          aria-controls={listboxId}
+          disabled={disabled}
+          onClick={() => {
+            if (!disabled) {
+              setIsOpen((prev) => {
+                const next = !prev;
+                if (next) {
+                  const selectedIdx = renderOptions.findIndex(
+                    (entry) => entry.type === 'item' && entry.option.value === value
+                  );
+                  setActiveIndex(selectedIdx >= 0 ? selectedIdx : 0);
+                } else {
+                  setActiveIndex(-1);
+                }
+                return next;
+              });
+            }
+          }}
+          onKeyDown={handleKeyDown}
+          className={`w-full px-3 py-2 border border-slate-300 bg-white rounded-lg text-sm text-left flex items-center justify-between gap-2 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none disabled:bg-slate-100 disabled:text-slate-500 ${buttonClassName}`}
+        >
+          <span className="flex items-center space-x-2 min-w-0 flex-1">
+            {icon && <span className="shrink-0 flex items-center">{icon}</span>}
+            <span
+              className={`truncate ${
+                selectedOption ? 'text-slate-900' : 'text-slate-400'
+              }`}
+            >
+              {selectedOption?.label ?? placeholder}
+            </span>
+          </span>
+          <span className="flex items-center space-x-1.5 shrink-0">
+            {selectedOption?.badge && (
+              <span
+                className={`px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums ${
+                  BADGE_CLASSES[selectedOption.badgeTone ?? 'slate']
+                }`}
+              >
+                {selectedOption.badge}
+              </span>
+            )}
+            <ChevronDown
+              className={`w-4 h-4 text-slate-400 transition-transform ${
+                isOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </span>
+        </button>
+      )}
+      {portalDropdown}
+    </div>
+  );
+};

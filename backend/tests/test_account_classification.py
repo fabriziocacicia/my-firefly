@@ -760,6 +760,94 @@ class AccountClassificationApiTests(unittest.TestCase):
         res = local_client.get("/api/v1/firefly/revenue-accounts")
         self.assertEqual(res.status_code, 500)
 
+    @patch("app.api.v1.firefly.firefly_client.get_all_bills")
+    def test_list_firefly_bills_filters_active_sorts_and_handles_502(self, mock_bills):
+        mock_bills.return_value = [
+            {
+                "id": "11",
+                "attributes": {
+                    "name": "Spotify Family",
+                    "active": True,
+                    "amount_min": "20.99",
+                    "amount_max": "20.99",
+                    "currency_code": "EUR",
+                    "repeat_freq": "monthly",
+                },
+            },
+            {
+                "id": "12",
+                "attributes": {"name": "Archived Plan", "active": False},
+            },
+            {
+                "id": "10",
+                "attributes": {
+                    "name": "Apple iCloud+ 2TB",
+                    "active": True,
+                    "currency_code": "EUR",
+                },
+            },
+            {
+                "id": "13",
+                "attributes": None,
+            },
+        ]
+
+        res_default = self.client.get("/api/v1/firefly/bills")
+        self.assertEqual(res_default.status_code, 200)
+        self.assertEqual([b["id"] for b in res_default.json()], [10, 13, 11])
+        self.assertEqual(res_default.json()[2]["repeat_freq"], "monthly")
+
+        res_all = self.client.get("/api/v1/firefly/bills?include_inactive=true")
+        self.assertEqual(res_all.status_code, 200)
+        self.assertEqual([b["id"] for b in res_all.json()], [10, 12, 13, 11])
+
+        mock_bills.side_effect = RuntimeError("Firefly offline")
+        self.assertEqual(self.client.get("/api/v1/firefly/bills").status_code, 502)
+
+    @patch("app.api.v1.firefly.firefly_client.get_all_categories")
+    def test_list_firefly_categories_sorts_handles_null_attributes_and_502(self, mock_cats):
+        mock_cats.return_value = [
+            {"id": "2", "attributes": {"name": "Subscriptions"}},
+            {"id": "3", "attributes": None},
+            {"id": "1", "attributes": {"name": "Purchase for others"}},
+        ]
+
+        res = self.client.get("/api/v1/firefly/categories")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(
+            res.json(),
+            [
+                {"id": 1, "name": "Purchase for others"},
+                {"id": 2, "name": "Subscriptions"},
+            ],
+        )
+
+        mock_cats.side_effect = RuntimeError("Firefly offline")
+        self.assertEqual(self.client.get("/api/v1/firefly/categories").status_code, 502)
+
+    @patch("app.api.v1.firefly.firefly_client.get_all_tags")
+    def test_list_firefly_tags_sorts_handles_null_attributes_and_502(self, mock_tags):
+        mock_tags.return_value = [
+            {"id": "2", "attributes": {"tag": "Subscription"}},
+            {"id": "3", "attributes": None},
+            {"id": "4", "attributes": {"tag": "   "}},
+            {"id": "5", "attributes": {"tag": "subscription"}},
+            {"id": "1", "attributes": {"tag": "Splitwise"}},
+        ]
+
+        res = self.client.get("/api/v1/firefly/tags")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(
+            res.json(),
+            [
+                {"id": 1, "name": "Splitwise"},
+                {"id": 2, "name": "Subscription"},
+            ],
+        )
+
+        mock_tags.side_effect = RuntimeError("Firefly offline")
+        self.assertEqual(self.client.get("/api/v1/firefly/tags").status_code, 502)
+
 
 if __name__ == "__main__":
     unittest.main()

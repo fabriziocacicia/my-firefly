@@ -14,6 +14,7 @@ from sqlmodel import Session, select
 from app.models.account_metadata import AccountMetadata, AccountRole, RefundAccountMapping
 from app.models.company import CompanyAccountLink
 from app.models.person import Person, PersonAccountLink, PersonAccountType
+from app.models.shared_subscription import SharedSubscription, SharedSubscriptionMember
 from app.services.firefly import firefly_client
 
 logger = logging.getLogger(__name__)
@@ -552,6 +553,26 @@ def delete_person(session: Session, person_id: int) -> None:
     if person is None:
         raise HTTPException(status_code=404, detail=f"Person #{person_id} not found")
 
+    blocking_subscriptions = session.exec(
+        select(SharedSubscription.display_name)
+        .join(
+            SharedSubscriptionMember,
+            SharedSubscriptionMember.subscription_id == SharedSubscription.id,
+        )
+        .where(SharedSubscriptionMember.person_id == person_id)
+        .distinct()
+        .order_by(SharedSubscription.display_name)
+    ).all()
+    if blocking_subscriptions:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Cannot delete '{person.display_name}' because they are a member of: "
+                f"{', '.join(blocking_subscriptions)}. Remove them from those "
+                "subscriptions first."
+            ),
+        )
+
     now = datetime.now(timezone.utc)
     for link in person.account_links:
         if link.account_type == PersonAccountType.EXPENSE:
@@ -576,6 +597,27 @@ def get_person_account_for_currency(
             PersonAccountLink.currency_code == normalized_currency,
         )
     ).first()
+
+
+def get_people_accounts_for_currency(
+    session: Session,
+    person_ids: Sequence[int],
+    account_type: PersonAccountType,
+    currency_code: str = "EUR",
+) -> dict[int, PersonAccountLink]:
+    """Batch-resolve linked Firefly accounts by person_id for a given type and currency."""
+    unique_ids = sorted({pid for pid in person_ids if pid})
+    if not unique_ids:
+        return {}
+    normalized_currency = normalize_currency_code(currency_code)
+    rows = session.exec(
+        select(PersonAccountLink).where(
+            PersonAccountLink.person_id.in_(unique_ids),
+            PersonAccountLink.account_type == account_type,
+            PersonAccountLink.currency_code == normalized_currency,
+        )
+    ).all()
+    return {link.person_id: link for link in rows}
 
 
 def list_people_with_account_type(

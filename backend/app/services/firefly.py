@@ -527,6 +527,38 @@ class FireflyClient:
             max_pages=100,
         )
 
+    async def get_bills(self, page: int = 1, limit: int = 100) -> dict[str, Any]:
+        """Fetches one page of Firefly III bills."""
+        client = self._get_client()
+        resp = await client.get(
+            f"{self.base_url}/api/v1/bills",
+            headers=self.headers,
+            params={"page": page, "limit": limit},
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    async def get_all_bills(self) -> list[dict[str, Any]]:
+        """Fetches all Firefly III bills across paginated responses."""
+        return await self._paginate_collection(
+            lambda page: self.get_bills(page=page, limit=100),
+            max_pages=100,
+        )
+
+    async def get_bill_by_id(self, bill_id: int) -> Optional[dict[str, Any]]:
+        """Fetches a single Firefly III bill by ID, returning None on HTTP 404."""
+        client = self._get_client()
+        resp = await client.get(
+            f"{self.base_url}/api/v1/bills/{bill_id}",
+            headers=self.headers,
+        )
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        payload = resp.json()
+        data = payload.get("data") if isinstance(payload, dict) else None
+        return data if isinstance(data, dict) else None
+
     async def create_tag(self, tag_name: str) -> dict[str, Any]:
         """Creates a tag in Firefly III via POST /api/v1/tags."""
         client = self._get_client()

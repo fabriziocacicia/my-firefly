@@ -16,6 +16,7 @@ from app.models.person import (
     PersonAccountType,
     PersonAccountTypeDecorator,
 )
+from app.models.shared_subscription import SharedSubscription, SharedSubscriptionMember
 from app.services.people import (
     extract_person_candidate_name,
     firefly_client as people_firefly_client,
@@ -1034,6 +1035,49 @@ class PeopleApiAndServiceTests(unittest.TestCase):
         with Session(self.engine) as session:
             self.assertIsNone(session.get(PersonAccountLink, 101))
             self.assertEqual(session.get(AccountMetadata, 101).role, AccountRole.CHAIN)
+
+    def test_delete_person_blocked_by_shared_subscription_membership_409(self):
+        with self._mock_firefly():
+            martina = self.client.post(
+                "/api/v1/people", json={"display_name": "Martina Puccio"}
+            ).json()
+
+        with Session(self.engine) as session:
+            sub = SharedSubscription(
+                slug="icloud",
+                display_name="iCloud+",
+                title_template="Abbonamento iCloud+ {month} {year}",
+            )
+            session.add(sub)
+            session.flush()
+            session.add(
+                SharedSubscriptionMember(
+                    subscription_id=sub.id,
+                    person_id=martina["id"],
+                    weight=1,
+                    sort_order=0,
+                )
+            )
+            session.commit()
+            sub_id = sub.id
+
+        blocked = self.client.delete(f"/api/v1/people/{martina['id']}")
+        self.assertEqual(blocked.status_code, 409)
+        self.assertIn("iCloud+", blocked.json()["detail"])
+
+        # Removing membership unblocks deletion -> 204
+        with Session(self.engine) as session:
+            member = session.exec(
+                select(SharedSubscriptionMember).where(
+                    SharedSubscriptionMember.subscription_id == sub_id,
+                    SharedSubscriptionMember.person_id == martina["id"],
+                )
+            ).first()
+            session.delete(member)
+            session.commit()
+
+        ok = self.client.delete(f"/api/v1/people/{martina['id']}")
+        self.assertEqual(ok.status_code, 204)
 
 
 if __name__ == "__main__":
