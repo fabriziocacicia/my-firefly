@@ -1,3 +1,12 @@
+export type AppEnv = 'prod' | 'dev';
+
+export interface EnvironmentStatus {
+  app_env: AppEnv;
+  firefly_writes_enabled: boolean;
+  firefly_writes_expires_at: string | null;
+  auto_relock_minutes: number;
+}
+
 export type AppTab =
   | 'stores'
   | 'accounts-and-chains'
