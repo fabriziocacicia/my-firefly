@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
+import { PortalSelect, PortalSelectOption } from '../common/PortalSelect';
 import { ITALIAN_MONTHS } from './subscriptionUtils';
 
 export interface BillingPeriodControlProps {
@@ -24,7 +25,17 @@ export const BillingPeriodControl: React.FC<BillingPeriodControlProps> = ({
   onMonthChange,
   onYearChange,
   onReset,
-}) => (
+}) => {
+  const monthOptions: PortalSelectOption[] = useMemo(
+    () =>
+      ITALIAN_MONTHS.map((name, idx) => ({
+        value: String(idx + 1),
+        label: name,
+      })),
+    []
+  );
+
+  return (
   <div>
     <div className="flex items-center justify-between mb-1">
       <span className="text-xs font-semibold text-slate-700">
@@ -56,18 +67,15 @@ export const BillingPeriodControl: React.FC<BillingPeriodControlProps> = ({
         <ChevronLeft className="w-4 h-4" />
       </button>
 
-      <select
-        aria-label={`${displayName} billing month`}
-        value={billingMonth}
-        onChange={(e) => onMonthChange(Number(e.target.value))}
-        className="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold bg-white"
-      >
-        {ITALIAN_MONTHS.map((name, idx) => (
-          <option key={name} value={idx + 1}>
-            {name}
-          </option>
-        ))}
-      </select>
+      <PortalSelect
+        ariaLabel={`${displayName} billing month`}
+        listboxLabel={`${displayName} billing months`}
+        value={String(billingMonth)}
+        options={monthOptions}
+        onChange={(val) => onMonthChange(Number(val))}
+        className="flex-1 min-w-0"
+        buttonClassName="font-semibold"
+      />
 
       <input
         type="number"
@@ -89,4 +97,5 @@ export const BillingPeriodControl: React.FC<BillingPeriodControlProps> = ({
       </button>
     </div>
   </div>
-);
+  );
+};

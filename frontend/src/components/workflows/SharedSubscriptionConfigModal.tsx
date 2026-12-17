@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { AlertCircle, Cloud, Music2, Save, X } from 'lucide-react';
+import { AlertCircle, Cloud, Coins, Music2, Save, Wallet, X } from 'lucide-react';
 import { api } from '../../api/client';
 import {
   FireflyAssetAccount,
@@ -8,11 +8,13 @@ import {
   SharedSubscription,
 } from '../../types';
 import { CategoryCombobox } from '../common/CategoryCombobox';
+import { PortalSelect, PortalSelectOption } from '../common/PortalSelect';
 import { StoreCombobox } from '../common/StoreCombobox';
 import { FireflyBillCombobox } from './FireflyBillCombobox';
 import { FireflyTagCombobox } from './FireflyTagCombobox';
 import { SharedMembersPicker } from './SharedMembersPicker';
 import {
+  formatAssetAccountOptions,
   formatCents,
   formatCentsInput,
   getErrorMessage,
@@ -280,6 +282,24 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
     ? 'bg-emerald-50 text-emerald-700'
     : 'bg-sky-50 text-sky-700';
 
+  const creditAssetOptions: PortalSelectOption[] = formatAssetAccountOptions(
+    eligibleAssetAccounts,
+    { prioritizeDigitalCredit: true }
+  );
+
+  const roundingOptions: PortalSelectOption[] = [
+    {
+      value: '',
+      label: 'You (Personal — default)',
+      description: 'Subtracted from your personal split',
+    },
+    ...selectedPeople.map((person) => ({
+      value: String(person.id),
+      label: person.display_name,
+      description: 'Subtracted from member IOU split',
+    })),
+  ];
+
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4"
@@ -446,28 +466,22 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
                   >
                     Apple / Digital Credit Asset Account (Optional)
                   </label>
-                  <select
+                  <PortalSelect
                     id="sub-config-credit-account"
-                    value={creditAssetAccountId ?? ''}
-                    onChange={(e) =>
-                      setCreditAssetAccountId(e.target.value ? Number(e.target.value) : null)
+                    searchable
+                    clearable
+                    clearLabel="No credit account (Clear)"
+                    clearAriaLabel="Clear credit asset account"
+                    listboxLabel="Apple / Digital Credit asset accounts"
+                    placeholder="Search credit asset account (optional)..."
+                    emptyMessage="No asset accounts found in Firefly III."
+                    icon={<Wallet className="w-4 h-4 text-slate-400" />}
+                    value={creditAssetAccountId !== null ? String(creditAssetAccountId) : ''}
+                    options={creditAssetOptions}
+                    onChange={(val) =>
+                      setCreditAssetAccountId(val ? Number(val) : null)
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
-                  >
-                    <option value="">No credit account</option>
-                    {eligibleAssetAccounts.map((acc) => {
-                      const parsedBal = Number(acc.current_balance);
-                      const balanceSuffix = Number.isFinite(parsedBal)
-                        ? ` (${formatCents(Math.round(parsedBal * 100))})`
-                        : '';
-                      return (
-                        <option key={acc.id} value={acc.id}>
-                          {acc.name}
-                          {balanceSuffix}
-                        </option>
-                      );
-                    })}
-                  </select>
+                  />
                 </div>
               )}
             </div>
@@ -506,23 +520,21 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
               >
                 Default -0.01 € Rounding Recipient
               </label>
-              <select
+              <PortalSelect
                 id="sub-config-rounding-target"
-                value={defaultRoundingTargetPersonId ?? ''}
-                onChange={(e) =>
-                  setDefaultRoundingTargetPersonId(
-                    e.target.value ? Number(e.target.value) : null
-                  )
+                searchable={false}
+                listboxLabel="Default rounding recipient options"
+                icon={<Coins className="w-4 h-4 text-slate-400" />}
+                value={
+                  defaultRoundingTargetPersonId !== null
+                    ? String(defaultRoundingTargetPersonId)
+                    : ''
                 }
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
-              >
-                <option value="">You (Personal — default)</option>
-                {selectedPeople.map((person) => (
-                  <option key={person.id} value={person.id}>
-                    {person.display_name}
-                  </option>
-                ))}
-              </select>
+                options={roundingOptions}
+                onChange={(val) =>
+                  setDefaultRoundingTargetPersonId(val ? Number(val) : null)
+                }
+              />
               <p className="text-[11px] text-slate-500 mt-1">
                 Receives the 1 cent discount when shares do not divide evenly (can still be shifted per month in the live preview).
               </p>

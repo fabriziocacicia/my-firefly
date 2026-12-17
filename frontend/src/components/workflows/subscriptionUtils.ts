@@ -1,10 +1,53 @@
 import {
+  AssetAccountType,
+  FireflyAssetAccount,
   MonthlyMemberOverride,
   Person,
   PersonAccountLink,
   SharedSubscription,
   SubscriptionPreviewRequest,
 } from '../../types';
+import type { PortalSelectOption } from '../common/PortalSelect';
+
+const ASSET_TYPE_LABELS: Record<AssetAccountType, string> = {
+  digital_credit: 'Digital Credit',
+  bank_account: 'Bank Account',
+  cash: 'Cash',
+  meal_voucher: 'Meal Voucher',
+  investment_account: 'Investment',
+  standard: 'Standard',
+};
+
+export function formatAssetAccountOptions(
+  accounts: FireflyAssetAccount[],
+  options?: { prioritizeDigitalCredit?: boolean }
+): PortalSelectOption[] {
+  const ordered = options?.prioritizeDigitalCredit
+    ? [
+        ...accounts.filter((acc) => acc.asset_type === 'digital_credit'),
+        ...accounts.filter((acc) => acc.asset_type !== 'digital_credit'),
+      ]
+    : accounts;
+
+  return ordered.map((acc) => {
+    const typeLabel = ASSET_TYPE_LABELS[acc.asset_type] ?? 'Asset Account';
+    const statusSuffix = acc.active === false ? ' • Inactive' : '';
+    const parsedBalance = Number(acc.current_balance);
+    const hasBalance =
+      acc.current_balance !== undefined &&
+      acc.current_balance !== null &&
+      acc.current_balance !== '' &&
+      Number.isFinite(parsedBalance);
+    return {
+      value: String(acc.id),
+      label: acc.name,
+      description: `${typeLabel}${statusSuffix}`,
+      badge: hasBalance ? formatCents(Math.round(parsedBalance * 100)) : undefined,
+      badgeTone: hasBalance && parsedBalance > 0 ? 'emerald' : 'slate',
+      keywords: `${typeLabel} ${acc.currency_code ?? ''} ${acc.id}`,
+    };
+  });
+}
 
 export const ITALIAN_MONTHS = [
   'Gennaio',

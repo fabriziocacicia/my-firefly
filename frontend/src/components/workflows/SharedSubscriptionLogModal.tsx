@@ -2,6 +2,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Cloud,
+  CreditCard,
   Music2,
   Send,
   Settings,
@@ -14,12 +15,14 @@ import {
   SubscriptionExecuteResponse,
   SubscriptionPreviewResponse,
 } from '../../types';
+import { PortalSelect, PortalSelectOption } from '../common/PortalSelect';
 import { BillingPeriodControl } from './BillingPeriodControl';
 import { LiveSplitPreview } from './LiveSplitPreview';
 import { MixedCreditControl } from './MixedCreditControl';
 import { MonthlyOverridesPanel } from './MonthlyOverridesPanel';
 import {
   buildPreviewRequest,
+  formatAssetAccountOptions,
   formatCents,
   formatCentsInput,
   getCurrentTimeString,
@@ -398,6 +401,9 @@ export const SharedSubscriptionLogModal: React.FC<SharedSubscriptionLogModalProp
   const totalSharesCount =
     subscription.self_weight +
     subscription.members.reduce((sum, member) => sum + member.weight, 0);
+  const fallbackAccountOptions: PortalSelectOption[] = formatAssetAccountOptions(
+    eligibleFallbackAccounts
+  );
 
   return (
     <div
@@ -552,28 +558,21 @@ export const SharedSubscriptionLogModal: React.FC<SharedSubscriptionLogModalProp
                     ? 'Fallback Card / Asset Account'
                     : 'Payment Card / Asset Account'}
                 </label>
-                <select
+                <PortalSelect
                   id={`${subscription.slug}-fallback-account`}
+                  searchable
+                  listboxLabel={`${subscription.display_name} payment accounts`}
                   disabled={!cardNeeded || eligibleFallbackAccounts.length === 0}
-                  value={fallbackAssetAccountId ?? ''}
-                  onChange={(e) => {
-                    setFallbackAssetAccountId(
-                      e.target.value ? Number(e.target.value) : null
-                    );
+                  placeholder="Search payment card or asset account..."
+                  emptyMessage="No eligible asset accounts"
+                  icon={<CreditCard className="w-4 h-4 text-slate-400" />}
+                  value={fallbackAssetAccountId !== null ? String(fallbackAssetAccountId) : ''}
+                  options={fallbackAccountOptions}
+                  onChange={(val) => {
+                    setFallbackAssetAccountId(val ? Number(val) : null);
                     setFallbackUserEdited(true);
                   }}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white disabled:bg-slate-100 disabled:text-slate-500"
-                >
-                  {eligibleFallbackAccounts.length === 0 ? (
-                    <option value="">No eligible asset accounts</option>
-                  ) : (
-                    eligibleFallbackAccounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name}
-                      </option>
-                    ))
-                  )}
-                </select>
+                />
                 {!cardNeeded && (
                   <p className="text-[11px] text-emerald-700 mt-1 font-medium">
                     100% covered by credit — no card charge needed.

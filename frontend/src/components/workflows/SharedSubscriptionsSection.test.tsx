@@ -620,9 +620,18 @@ describe('SharedSubscriptionsSection', () => {
     fireEvent.mouseDown(icloudBillOption);
     expect(modal.getByText('€9.99 • monthly')).toBeTruthy();
 
-    fireEvent.change(modal.getByLabelText(/Apple \/ Digital Credit Asset Account/i), {
-      target: { value: '201' },
+    const creditAccountInput = modal.getByRole('combobox', {
+      name: /Apple \/ Digital Credit Asset Account/i,
     });
+    fireEvent.focus(creditAccountInput);
+    const creditListbox = await screen.findByRole('listbox', {
+      name: 'Apple / Digital Credit asset accounts',
+    });
+    fireEvent.mouseDown(
+      within(creditListbox).getByRole('option', {
+        name: /Apple App Store Balance/i,
+      })
+    );
 
     const personalCatInput = modal.getByRole('combobox', {
       name: /Personal Split Category/i,
@@ -683,15 +692,31 @@ describe('SharedSubscriptionsSection', () => {
     expect(within(riccardoRow).getByText('€5.00')).toBeTruthy();
 
     // Switching the rounding recipient moves the -€0.01 badge and exact discount away from You
-    const roundingSelect = modal.getByLabelText('Default -0.01 € Rounding Recipient');
-    fireEvent.change(roundingSelect, { target: { value: '1' } });
+    const roundingButton = modal.getByRole('combobox', {
+      name: 'Default -0.01 € Rounding Recipient',
+    });
+    fireEvent.click(roundingButton);
+    let roundingListbox = await screen.findByRole('listbox', {
+      name: 'Default rounding recipient options',
+    });
+    fireEvent.mouseDown(
+      within(roundingListbox).getByRole('option', { name: /Martina Puccio/i })
+    );
     expect(within(selfShareRow).getByText('€2.50')).toBeTruthy();
     expect(within(selfShareRow).queryByText('-€0.01')).toBeNull();
     expect(within(martinaRow).getByText('€2.49')).toBeTruthy();
     expect(within(martinaRow).getByText('-€0.01')).toBeTruthy();
 
     // Restore You as default rounding recipient before saving
-    fireEvent.change(roundingSelect, { target: { value: '' } });
+    fireEvent.click(roundingButton);
+    roundingListbox = await screen.findByRole('listbox', {
+      name: 'Default rounding recipient options',
+    });
+    fireEvent.mouseDown(
+      within(roundingListbox).getByRole('option', {
+        name: /You \(Personal — default\)/i,
+      })
+    );
     expect(within(selfShareRow).getByText('€2.49')).toBeTruthy();
     expect(within(selfShareRow).getByText('-€0.01')).toBeTruthy();
 
@@ -795,13 +820,13 @@ describe('SharedSubscriptionsSection', () => {
     }) as HTMLInputElement;
     fireEvent.change(spotifyDateInput, { target: { value: '2026-12-28' } });
 
-    const spotifyMonth = spotifyModal.getByLabelText(
-      'Spotify billing month'
-    ) as HTMLSelectElement;
+    const spotifyMonth = spotifyModal.getByRole('combobox', {
+      name: 'Spotify billing month',
+    });
     const spotifyYear = spotifyModal.getByLabelText(
       'Spotify billing year'
     ) as HTMLInputElement;
-    expect(spotifyMonth.value).toBe('12');
+    expect(spotifyMonth.textContent).toContain('Dicembre');
     expect(spotifyYear.value).toBe('2026');
 
     fireEvent.click(spotifyModal.getByRole('button', { name: 'Close' }));
@@ -816,26 +841,26 @@ describe('SharedSubscriptionsSection', () => {
     }) as HTMLInputElement;
     fireEvent.change(iCloudDateInput, { target: { value: '2026-12-28' } });
 
-    const icloudMonth = icloudModal.getByLabelText(
-      'iCloud+ billing month'
-    ) as HTMLSelectElement;
+    const icloudMonth = icloudModal.getByRole('combobox', {
+      name: 'iCloud+ billing month',
+    });
     const icloudYear = icloudModal.getByLabelText(
       'iCloud+ billing year'
     ) as HTMLInputElement;
 
-    expect(icloudMonth.value).toBe('1');
+    expect(icloudMonth.textContent).toContain('Gennaio');
     expect(icloudYear.value).toBe('2027');
 
     // Stepper shifts iCloud+ manually to Febbraio 2027
     fireEvent.click(
       icloudModal.getByRole('button', { name: 'iCloud+ next billing month' })
     );
-    expect(icloudMonth.value).toBe('2');
+    expect(icloudMonth.textContent).toContain('Febbraio');
     expect(icloudYear.value).toBe('2027');
 
     // Changing charge_date after manual override keeps Febbraio 2027 until reset
     fireEvent.change(iCloudDateInput, { target: { value: '2026-11-10' } });
-    expect(icloudMonth.value).toBe('2');
+    expect(icloudMonth.textContent).toContain('Febbraio');
     expect(icloudYear.value).toBe('2027');
 
     await waitFor(() => {
@@ -850,7 +875,7 @@ describe('SharedSubscriptionsSection', () => {
 
     // Reset snaps back to Nov + 1 = Dicembre 2026
     fireEvent.click(icloudModal.getByRole('button', { name: 'Reset suggestion' }));
-    expect(icloudMonth.value).toBe('12');
+    expect(icloudMonth.textContent).toContain('Dicembre');
     expect(icloudYear.value).toBe('2026');
   });
 
