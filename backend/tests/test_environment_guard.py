@@ -338,3 +338,95 @@ def test_firefly_sync_job_handles_write_blocked_error_cleanly(monkeypatch):
             firefly_client._client = original_client
 
     asyncio.run(_run())
+
+
+def test_environment_api_in_prod_is_instant_and_rejects_toggle(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.core.config import settings
+    from app.core.environment import firefly_write_guard
+    from app.main import app
+    from app.services.firefly import firefly_client
+
+    async def fail_if_called():
+        raise AssertionError("GET /api/v1/environment must not call Firefly III")
+
+    monkeypatch.setattr(settings, "APP_ENV", "prod")
+    monkeypatch.setattr(settings, "DEV_FIREFLY_WRITE_TTL_MINUTES", 15)
+    monkeypatch.setattr(firefly_client, "get_about", fail_if_called)
+    firefly_write_guard.reset()
+
+    try:
+        client = TestClient(app)
+        resp = client.get("/api/v1/environment")
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "app_env": "prod",
+            "firefly_writes_enabled": True,
+            "firefly_writes_expires_at": None,
+            "auto_relock_minutes": 15,
+        }
+
+        for enabled in (True, False):
+            toggle_resp = client.put(
+                "/api/v1/environment/firefly-writes",
+                json={"enabled": enabled},
+            )
+            assert toggle_resp.status_code == 403
+            assert "APP_ENV=dev" in toggle_resp.json()["detail"]
+    finally:
+        firefly_write_guard.reset()
+
+
+def test_environment_api_in_dev_toggles_writes_and_reflects_status(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.core.config import settings
+    from app.core.environment import firefly_write_guard
+    from app.main import app
+
+    monkeypatch.setattr(settings, "APP_ENV", "dev")
+    monkeypatch.setattr(settings, "DEV_FIREFLY_WRITE_TTL_MINUTES", 15)
+    firefly_write_guard.reset()
+
+    try:
+        client = TestClient(app)
+        initial_resp = client.get("/api/v1/environment")
+        assert initial_resp.status_code == 200
+        assert initial_resp.json() == {
+            "app_env": "dev",
+            "firefly_writes_enabled": False,
+            "firefly_writes_expires_at": None,
+            "auto_relock_minutes": 15,
+        }
+
+        unlock_resp = client.put(
+            "/api/v1/environment/firefly-writes",
+            json={"enabled": True},
+        )
+        assert unlock_resp.status_code == 200
+        unlock_data = unlock_resp.json()
+        assert unlock_data["app_env"] == "dev"
+        assert unlock_data["firefly_writes_enabled"] is True
+        assert unlock_data["auto_relock_minutes"] == 15
+        assert unlock_data["firefly_writes_expires_at"] is not None
+        expires_at = datetime.fromisoformat(unlock_data["firefly_writes_expires_at"])
+        assert expires_at > datetime.now(timezone.utc)
+
+        status_resp = client.get("/api/v1/environment")
+        assert status_resp.status_code == 200
+        assert status_resp.json() == unlock_data
+
+        lock_resp = client.put(
+            "/api/v1/environment/firefly-writes",
+            json={"enabled": False},
+        )
+        assert lock_resp.status_code == 200
+        assert lock_resp.json() == {
+            "app_env": "dev",
+            "firefly_writes_enabled": False,
+            "firefly_writes_expires_at": None,
+            "auto_relock_minutes": 15,
+        }
+    finally:
+        firefly_write_guard.reset()
