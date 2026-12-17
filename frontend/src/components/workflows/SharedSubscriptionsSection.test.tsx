@@ -1162,20 +1162,27 @@ describe('SharedSubscriptionsSection', () => {
 
     expect(modal.getByText('6 / 6 people')).toBeTruthy();
     expect(modal.getByText('You + 5 shared')).toBeTruthy();
-    expect(modal.getByText('Max 6 reached')).toBeTruthy();
+    expect(modal.getByText('Full')).toBeTruthy();
+    expect(modal.queryByText('Max 6 reached')).toBeNull();
     expect(
-      modal.getByText(/Maximum of 6 participants reached \(You \+ 5 shared\)/i)
+      modal.getByText(
+        /All 6 spots are filled \(You \+ 5\)\. Remove someone above to add another person\./i
+      )
     ).toBeTruthy();
+    expect(
+      modal.queryByLabelText('Filter shared members by name or IOU account')
+    ).toBeNull();
+    expect(
+      modal.queryByRole('checkbox', { name: 'Include Person 6' })
+    ).toBeNull();
 
-    const sixthCheckbox = modal.getByRole('checkbox', {
-      name: 'Include Person 6',
-    }) as HTMLInputElement;
-    expect(sixthCheckbox.disabled).toBe(true);
-
-    // Selected checkboxes stay enabled so the user can uncheck a member to swap
+    // Unchecking a selected member restores the search box and unselected directory
     fireEvent.click(modal.getByRole('checkbox', { name: 'Include Person 1' }));
     expect(modal.getByText('5 / 6 people')).toBeTruthy();
     expect(modal.getByText('1 spot left')).toBeTruthy();
+    expect(
+      modal.getByLabelText('Filter shared members by name or IOU account')
+    ).toBeTruthy();
     expect(
       (modal.getByRole('checkbox', { name: 'Include Person 6' }) as HTMLInputElement)
         .disabled
@@ -1183,5 +1190,6 @@ describe('SharedSubscriptionsSection', () => {
 
     fireEvent.click(modal.getByRole('checkbox', { name: 'Include Person 6' }));
     expect(modal.getByText('6 / 6 people')).toBeTruthy();
+    expect(modal.queryByRole('checkbox', { name: 'Include Person 1' })).toBeNull();
   });
 });

@@ -118,11 +118,7 @@ export const SharedMembersPicker: React.FC<SharedMembersPickerProps> = ({
         className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5"
       >
         <div className="flex flex-wrap items-center gap-2">
-          <span
-            className={`inline-flex items-center space-x-1.5 rounded-full px-2.5 py-1 text-xs font-bold text-white tabular-nums ${
-              isAtParticipantLimit ? 'bg-amber-600' : 'bg-indigo-600'
-            }`}
-          >
+          <span className="inline-flex items-center space-x-1.5 rounded-full bg-indigo-600 px-2.5 py-1 text-xs font-bold text-white tabular-nums">
             <Users className="w-3.5 h-3.5" />
             <span>
               {maxParticipants !== null && maxParticipants !== undefined
@@ -137,12 +133,12 @@ export const SharedMembersPicker: React.FC<SharedMembersPickerProps> = ({
             <span
               className={`text-[11px] font-semibold px-2 py-0.5 rounded-md tabular-nums ${
                 isAtParticipantLimit
-                  ? 'bg-amber-100 text-amber-800'
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
                   : 'text-slate-500 bg-slate-100'
               }`}
             >
               {isAtParticipantLimit
-                ? `Max ${maxParticipants} reached`
+                ? 'Full'
                 : `${spotsRemaining} ${spotsRemaining === 1 ? 'spot' : 'spots'} left`}
             </span>
           )}
@@ -165,7 +161,7 @@ export const SharedMembersPicker: React.FC<SharedMembersPickerProps> = ({
           )}
         </div>
 
-        <div className="divide-y divide-indigo-100 bg-white/80 max-h-56 overflow-y-auto">
+        <div className="divide-y divide-indigo-100 bg-white/80 max-h-96 overflow-y-auto">
           {/* Pinned Personal Row ("You") */}
           <div
             data-testid="self-share-preview"
@@ -306,6 +302,17 @@ export const SharedMembersPicker: React.FC<SharedMembersPickerProps> = ({
           No people found yet. Create people and link their {currencyCode} IOU liability
           accounts in <strong>Accounts &amp; Chains → People</strong>.
         </div>
+      ) : isAtParticipantLimit ? (
+        <div
+          role="status"
+          className="px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-center space-x-2"
+        >
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>
+            All {maxParticipants} spots are filled (You + {maxSharedMembers}). Remove someone above
+            to add another person.
+          </span>
+        </div>
       ) : (
         <div className="space-y-3">
           {/* Filter & Unselected People Directory */}
@@ -366,53 +373,44 @@ export const SharedMembersPicker: React.FC<SharedMembersPickerProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="space-y-2">
-                {isAtParticipantLimit && availableMatches.length > 0 && (
-                  <div
-                    role="status"
-                    className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start space-x-2"
-                  >
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                    <span>
-                      Maximum of {maxParticipants} participants reached (You + {maxSharedMembers}{' '}
-                      shared). Uncheck a selected member above to add someone else.
-                    </span>
-                  </div>
-                )}
-
-                <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 max-h-48 overflow-y-auto bg-white">
-                  {availableMatches.map((person) => {
-                    const liability = getPersonLiabilityForCurrency(person, currencyCode);
-                    return (
-                      <label
-                        key={person.id}
-                        className={`px-3 py-2 flex items-start space-x-2.5 transition ${
-                          isAtParticipantLimit
-                            ? 'opacity-60 cursor-not-allowed bg-slate-50/40'
-                            : 'cursor-pointer hover:bg-slate-50/80'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={false}
-                          disabled={isAtParticipantLimit}
-                          onChange={(e) => onToggleMember(person, e.target.checked)}
-                          aria-label={`Include ${person.display_name}`}
-                          className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
-                        />
-                        <span className="min-w-0 block">
-                          <span className="block text-xs font-semibold text-slate-800 truncate">
-                            {person.display_name}
-                          </span>
-                          <span className="block text-[11px] text-emerald-700 truncate">
-                            IOU:{' '}
-                            {liability?.account_name ||
-                              (liability ? `#${liability.firefly_account_id}` : '')}
-                          </span>
+              <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 max-h-48 overflow-y-auto bg-white">
+                {availableMatches.map((person) => {
+                  const liability = getPersonLiabilityForCurrency(person, currencyCode);
+                  return (
+                    <label
+                      key={person.id}
+                      className="px-3 py-2 flex items-start space-x-2.5 cursor-pointer hover:bg-slate-50/80 transition"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={false}
+                        onChange={(e) => {
+                          if (
+                            e.target.checked &&
+                            maxParticipants !== null &&
+                            maxParticipants !== undefined &&
+                            totalPeople + 1 >= maxParticipants
+                          ) {
+                            setSearchQuery('');
+                          }
+                          onToggleMember(person, e.target.checked);
+                        }}
+                        aria-label={`Include ${person.display_name}`}
+                        className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span className="min-w-0 block">
+                        <span className="block text-xs font-semibold text-slate-800 truncate">
+                          {person.display_name}
                         </span>
-                      </label>
-                    );
-                  })}
+                        <span className="block text-[11px] text-emerald-700 truncate">
+                          IOU:{' '}
+                          {liability?.account_name ||
+                            (liability ? `#${liability.firefly_account_id}` : '')}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })}
 
                 {unavailableMatches.length > 0 && (
                   <div className="px-3 py-1.5 bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
@@ -451,7 +449,6 @@ export const SharedMembersPicker: React.FC<SharedMembersPickerProps> = ({
                     </label>
                   );
                 })}
-                </div>
               </div>
             )}
           </div>
