@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -125,3 +126,215 @@ def test_firefly_write_guard_in_dev_unlocks_expires_and_relocks():
     guard.reset()
     assert guard.is_write_allowed() is False
     assert guard.get_status().firefly_writes_expires_at is None
+
+
+def test_firefly_client_write_gate_blocks_mutations_and_logs_without_token(caplog):
+    import logging
+
+    from app.services.firefly import FireflyClient
+
+    seen_requests: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_requests.append((request.method, request.url.path))
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={"data": {"attributes": {"version": "6.1.0"}}},
+            )
+        return httpx.Response(200, json={"data": {"id": "99"}})
+
+    guard = FireflyWriteGuard(
+        app_env_getter=lambda: "dev",
+        ttl_minutes_getter=lambda: 15,
+    )
+    mock_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    client = FireflyClient(
+        base_url="http://mock-firefly",
+        token="super-secret-firefly-token",
+        client=mock_http,
+        write_guard=guard,
+    )
+
+    async def _run() -> None:
+        try:
+            # Read-only GET succeeds
+            about = await client.get_about()
+            assert about["data"]["attributes"]["version"] == "6.1.0"
+            assert seen_requests == [("GET", "/api/v1/about")]
+
+            with caplog.at_level(logging.INFO, logger="app.services.firefly"):
+                # POST create_transaction blocked
+                with pytest.raises(FireflyWriteBlockedError) as post_exc:
+                    await client.create_transaction({"transactions": [{"description": "Test Milk"}]})
+                assert post_exc.value.method == "POST"
+                assert post_exc.value.path == "/api/v1/transactions"
+
+                # POST create_tag blocked
+                with pytest.raises(FireflyWriteBlockedError) as tag_exc:
+                    await client.create_tag("Organic")
+                assert tag_exc.value.method == "POST"
+                assert tag_exc.value.path == "/api/v1/tags"
+
+                # PUT update_transaction blocked
+                with pytest.raises(FireflyWriteBlockedError) as put_exc:
+                    await client.update_transaction(42, {"transactions": [{"description": "Edited"}]})
+                assert put_exc.value.method == "PUT"
+                assert put_exc.value.path == "/api/v1/transactions/42"
+
+                # DELETE delete_transaction blocked
+                with pytest.raises(FireflyWriteBlockedError) as del_exc:
+                    await client.delete_transaction(42)
+                assert del_exc.value.method == "DELETE"
+                assert del_exc.value.path == "/api/v1/transactions/42"
+
+                # PATCH blocked
+                with pytest.raises(FireflyWriteBlockedError) as patch_exc:
+                    await client._get_client().patch(
+                        f"{client.base_url}/api/v1/transactions/42?secret=abc",
+                        headers=client.headers,
+                        json={"group_title": "Patched"},
+                    )
+                assert patch_exc.value.method == "PATCH"
+
+            # None of the mutating calls reached transport
+            assert seen_requests == [("GET", "/api/v1/about")]
+
+            # Dry-run logs method, path, and payload, never token/Authorization/query params
+            assert "POST http://mock-firefly/api/v1/transactions" in caplog.text
+            assert "Test Milk" in caplog.text
+            assert "Edited" in caplog.text
+            assert "super-secret-firefly-token" not in caplog.text
+            assert "Authorization" not in caplog.text
+            assert "secret=abc" not in caplog.text
+
+            # Unlock writes -> mutations proceed
+            guard.set_writes_enabled(True)
+            await client.create_transaction({"transactions": [{"description": "Unlocked Milk"}]})
+            await client.update_transaction(42, {"transactions": [{"description": "Unlocked Edit"}]})
+            await client.delete_transaction(42)
+            assert seen_requests == [
+                ("GET", "/api/v1/about"),
+                ("POST", "/api/v1/transactions"),
+                ("PUT", "/api/v1/transactions/42"),
+                ("DELETE", "/api/v1/transactions/42"),
+            ]
+        finally:
+            await client.aclose()
+
+    asyncio.run(_run())
+
+
+def test_fastapi_returns_403_json_when_firefly_write_is_blocked(monkeypatch):
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import StaticPool
+    from sqlmodel import SQLModel, Session
+
+    from app.core.config import settings
+    from app.core.database import get_session
+    from app.core.environment import firefly_write_guard
+    from app.main import app
+    from app.services.firefly import firefly_client
+
+    test_engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    SQLModel.metadata.create_all(test_engine)
+
+    def override_get_session():
+        with Session(test_engine) as session:
+            yield session
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path == "/api/v1/tags":
+            return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
+        raise AssertionError(f"Unexpected mutating request {request.method} {request.url}")
+
+    monkeypatch.setattr(settings, "APP_ENV", "dev")
+    firefly_write_guard.reset()
+    original_client = firefly_client._client
+    temp_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    firefly_client._client = temp_client
+    firefly_client._attach_write_guard(temp_client)
+    app.dependency_overrides[get_session] = override_get_session
+
+    try:
+        client = TestClient(app)
+        response = client.post("/api/v1/tags/", json={"name": "BlockedTag"})
+        assert response.status_code == 403
+        body = response.json()
+        assert body["code"] == "FIREFLY_READ_ONLY"
+        assert body["method"] == "POST"
+        assert body["path"] == "/api/v1/tags"
+        assert "DEV read-only mode" in body["detail"]
+    finally:
+        app.dependency_overrides.clear()
+        firefly_write_guard.reset()
+        asyncio.run(temp_client.aclose())
+        firefly_client._client = original_client
+        test_engine.dispose()
+
+
+def test_firefly_sync_job_handles_write_blocked_error_cleanly(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.core.config import settings
+    from app.core.environment import firefly_write_guard
+    from app.services import firefly_sync_jobs
+    from app.services.firefly import firefly_client
+
+    monkeypatch.setattr(settings, "APP_ENV", "dev")
+    firefly_write_guard.reset()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"Mutating Firefly request should have been blocked: {request.method}")
+
+    original_client = firefly_client._client
+    temp_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    firefly_client._client = temp_client
+    firefly_client._attach_write_guard(temp_client)
+
+    monkeypatch.setattr(
+        firefly_client,
+        "get_transaction_by_id",
+        AsyncMock(
+            return_value={
+                "id": "42",
+                "attributes": {
+                    "group_title": "Groceries",
+                    "transactions": [
+                        {
+                            "transaction_journal_id": "1001",
+                            "description": "Old Item",
+                            "category_name": "Food",
+                            "tags": [],
+                        }
+                    ],
+                },
+            }
+        ),
+    )
+
+    async def _run() -> None:
+        try:
+            matched, skipped, failure = await firefly_sync_jobs._rewrite_single_firefly_transaction(
+                ff_tx_id=42,
+                target_jids={1001},
+                ff_description="New Item",
+                category_name="Food",
+                expanded_tag_names=["Bio"],
+            )
+            assert matched == []
+            assert skipped == []
+            assert failure is not None
+            assert failure.firefly_transaction_id == 42
+            assert "DEV read-only mode" in failure.error
+        finally:
+            firefly_write_guard.reset()
+            await temp_client.aclose()
+            firefly_client._client = original_client
+
+    asyncio.run(_run())

@@ -4,14 +4,16 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import inspect
 
 from app.api.router import api_router
 from app.core.config import settings
 from app.core.database import create_db_and_tables, engine, auto_migrate_sqlite_columns
+from app.core.environment import FireflyWriteBlockedError
 from app.core.logging_config import configure_logging
 from app.core.version import APP_VERSION
 from app.services.firefly import firefly_client
@@ -89,6 +91,21 @@ app.add_middleware(
 
 # API routes
 app.include_router(api_router, prefix=settings.API_V1_STR)
+
+
+@app.exception_handler(FireflyWriteBlockedError)
+async def handle_firefly_write_blocked(
+    _request: Request, exc: FireflyWriteBlockedError
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=403,
+        content={
+            "detail": exc.message,
+            "code": "FIREFLY_READ_ONLY",
+            "method": exc.method,
+            "path": exc.path,
+        },
+    )
 
 
 @app.get("/health")
