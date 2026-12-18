@@ -87,9 +87,10 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
   const initialTagNamesKey = initialTagNames.join('\0');
 
   useEffect(() => {
-    if (!isOpen) return;
+    // Reset on close too, so a reopen renders the form (and its focus target) immediately.
     setPendingPropagationProduct(null);
     setPropagationNotice(null);
+    if (!isOpen) return;
     setError(null);
     setNewBrandName('');
     setShowNewBrand(false);

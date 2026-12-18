@@ -114,6 +114,32 @@ describe('ItemEditorModal', () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
+  it('focuses the name input when reopened after closing the propagation prompt', async () => {
+    const product = { id: 5, name: 'Fusilli', tags: [] } as unknown as Product;
+    vi.spyOn(api.products, 'update').mockResolvedValue({
+      ...product,
+      affected_firefly_count: 2,
+    } as Product);
+    const props = { editingProduct: product, onClose: vi.fn(), onSaved: vi.fn() };
+    const { rerender } = render(<ItemEditorModal isOpen {...props} />);
+    await act(async () => {});
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    });
+    expect(screen.getByText('Propagate changes to Firefly III?')).toBeTruthy();
+
+    await act(async () => {
+      rerender(<ItemEditorModal isOpen={false} {...props} />);
+    });
+    await act(async () => {
+      rerender(<ItemEditorModal isOpen {...props} />);
+    });
+    expect((document.activeElement as HTMLInputElement | null)?.placeholder).toMatch(
+      /Fusilli Integrali Bio/
+    );
+  });
+
   it('picks brand, category and measure from portal dropdowns', async () => {
     vi.spyOn(api.products, 'listBrands').mockResolvedValue([
       { id: 7, name: 'Barilla', is_private_label: false },
