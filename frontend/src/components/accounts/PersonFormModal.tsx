@@ -1,6 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { AlertCircle, Plus, Trash2, Users, X } from 'lucide-react';
 import { api } from '../../api/client';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
+import { PortalSelect } from '../common/PortalSelect';
 import {
   FireflyExpenseAccount,
   FireflyLiabilityAccount,
@@ -73,14 +76,9 @@ export const PersonFormModal: React.FC<PersonFormModalProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const isAnyBusy = busyAction !== null;
-
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isAnyBusy) onClose();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [isAnyBusy, onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropHandlers = useModalBackdropClose({ onClose, disabled: isAnyBusy });
+  useModalKeyboard({ dialogRef, onClose, disabled: isAnyBusy });
 
   const displayedLinks = currentPerson ? currentPerson.accounts : pendingLinks;
 
@@ -256,8 +254,12 @@ export const PersonFormModal: React.FC<PersonFormModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="person-form-title"
+      {...backdropHandlers}
     >
-      <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-xl border border-slate-200">
+      <div
+        ref={dialogRef}
+        className="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-xl border border-slate-200"
+      >
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-lg bg-indigo-50 text-indigo-600">
@@ -391,35 +393,32 @@ export const PersonFormModal: React.FC<PersonFormModalProps> = ({
                   )}
 
                   <div className="flex gap-2">
-                    <select
-                      aria-label={`Choose ${section.sectionLabel}`}
+                    <PortalSelect
+                      className="flex-1 min-w-0"
+                      searchable
+                      ariaLabel={`Choose ${section.sectionLabel}`}
+                      listboxLabel={`${section.sectionLabel} candidates`}
+                      placeholder={section.placeholder}
                       value={selectedByType[type]}
-                      onChange={(e) =>
+                      onChange={(val) =>
                         setSelectedByType((prev) => ({
                           ...prev,
-                          [type]: e.target.value,
+                          [type]: val,
                         }))
                       }
                       disabled={isAnyBusy}
-                      className="flex-1 px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    >
-                      <option value="">{section.placeholder}</option>
-                      {candidates.map((cand) => {
-                        const slotOccupied = occupiedSlots.has(
-                          `${type}:${cand.currency}`
-                        );
-                        return (
-                          <option
-                            key={cand.id}
-                            value={cand.id}
-                            disabled={slotOccupied}
-                          >
-                            {cand.name} ({cand.currency})
-                            {slotOccupied ? ` — ${cand.currency} slot assigned` : ''}
-                          </option>
-                        );
+                      options={candidates.map((cand) => {
+                        const slotOccupied = occupiedSlots.has(`${type}:${cand.currency}`);
+                        return {
+                          value: String(cand.id),
+                          label: `${cand.name} (${cand.currency})`,
+                          description: slotOccupied
+                            ? `${cand.currency} slot assigned`
+                            : undefined,
+                          disabled: slotOccupied,
+                        };
                       })}
-                    </select>
+                    />
                     <button
                       type="button"
                       disabled={isAnyBusy || !selectedByType[type]}

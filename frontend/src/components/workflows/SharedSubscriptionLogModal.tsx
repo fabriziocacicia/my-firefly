@@ -16,6 +16,7 @@ import {
   SubscriptionPreviewResponse,
 } from '../../types';
 import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import { PortalSelect, PortalSelectOption } from '../common/PortalSelect';
 import { BillingPeriodControl } from './BillingPeriodControl';
 import { LiveSplitPreview } from './LiveSplitPreview';
@@ -42,9 +43,6 @@ export interface SharedSubscriptionLogModalProps {
   onConfigure: () => void;
   onExecuted: (result: SubscriptionExecuteResponse) => void;
 }
-
-const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === 'AbortError';
@@ -139,40 +137,12 @@ export const SharedSubscriptionLogModal: React.FC<SharedSubscriptionLogModalProp
 
   const previewAbortRef = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    const previousFocus =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    chargeDateInputRef.current?.focus();
-    return () => {
-      previousFocus?.focus?.();
-    };
-  }, []);
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !executing) {
-        onClose();
-        return;
-      }
-      if (e.key === 'Tab' && !e.defaultPrevented && dialogRef.current) {
-        const focusables = Array.from(
-          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
-        ).filter((el) => el.offsetParent !== null || el === document.activeElement);
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose, executing]);
+  useModalKeyboard({
+    dialogRef,
+    onClose,
+    disabled: executing,
+    initialFocusRef: chargeDateInputRef,
+  });
 
   useEffect(() => {
     if (!creditUserEdited) {

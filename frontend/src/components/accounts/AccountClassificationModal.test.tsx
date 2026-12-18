@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { FireflyExpenseAccount, Person } from '../../types';
 import { AccountClassificationModal } from './AccountClassificationModal';
 import { ExpenseAccountsTab } from './ExpenseAccountsTab';
@@ -32,6 +32,14 @@ const traxsourceClassified: FireflyExpenseAccount = {
   active: true,
   role: 'music_store',
   music_store_provider: 'traxsource',
+};
+
+const getProviderSelect = () =>
+  screen.getByRole('combobox', { name: /music store provider/i });
+
+const openProviderOptions = () => {
+  fireEvent.click(getProviderSelect());
+  return screen.getByRole('listbox', { name: 'Music store providers' });
 };
 
 afterEach(() => {
@@ -87,8 +95,7 @@ describe('AccountClassificationModal for Music Store', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /music store/i }));
-    const providerSelect = screen.getByLabelText(/music store provider/i) as HTMLSelectElement;
-    expect(providerSelect.value).toBe('');
+    expect(getProviderSelect().textContent).toContain('Select store provider...');
 
     // Submitting without provider shows validation error and makes zero network requests
     fireEvent.click(screen.getByRole('button', { name: /save classification/i }));
@@ -96,7 +103,8 @@ describe('AccountClassificationModal for Music Store', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
 
     // Selecting Beatport and saving calls PUT /accounts/9001/metadata
-    fireEvent.change(providerSelect, { target: { value: 'beatport' } });
+    fireEvent.mouseDown(within(openProviderOptions()).getByRole('option', { name: 'Beatport' }));
+    expect(getProviderSelect().textContent).toContain('Beatport');
     fireEvent.click(screen.getByRole('button', { name: /save classification/i }));
 
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
@@ -130,12 +138,13 @@ describe('AccountClassificationModal for Music Store', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /music store/i }));
-    const providerSelect = screen.getByLabelText(/music store provider/i) as HTMLSelectElement;
-    expect(providerSelect.value).toBe('beatport');
-    const traxOption = screen.getByRole('option', {
-      name: /traxsource \(already assigned to traxsource\)/i,
-    }) as HTMLOptionElement;
-    expect(traxOption.disabled).toBe(true);
+    expect(getProviderSelect().textContent).toContain('Beatport');
+    const traxOption = within(openProviderOptions()).getByRole('option', {
+      name: /traxsource.*already assigned to traxsource/i,
+    });
+    expect(traxOption.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.mouseDown(traxOption);
+    expect(getProviderSelect().textContent).toContain('Beatport');
     unmount();
 
     // 2. Account named Beatport when beatport is already assigned elsewhere -> NOT auto-selected & disabled
@@ -154,12 +163,11 @@ describe('AccountClassificationModal for Music Store', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /music store/i }));
-    const selectTaken = screen.getByLabelText(/music store provider/i) as HTMLSelectElement;
-    expect(selectTaken.value).toBe('');
-    const bpOption = screen.getByRole('option', {
-      name: /beatport \(already assigned to beatport old\)/i,
-    }) as HTMLOptionElement;
-    expect(bpOption.disabled).toBe(true);
+    expect(getProviderSelect().textContent).toContain('Select store provider...');
+    const bpOption = within(openProviderOptions()).getByRole('option', {
+      name: /beatport.*already assigned to beatport old/i,
+    });
+    expect(bpOption.getAttribute('aria-disabled')).toBe('true');
     unmount2();
 
     // 3. All 4 providers assigned elsewhere -> warning shown and Save disabled
@@ -188,6 +196,31 @@ describe('AccountClassificationModal for Music Store', () => {
     expect(saveBtn.disabled).toBe(true);
   });
 
+  it('closes an open provider dropdown on Escape before closing the modal', () => {
+    let closeCount = 0;
+    render(
+      <AccountClassificationModal
+        account={genericUnclassified}
+        companies={[]}
+        categories={[]}
+        allAvailableBusinessTypes={[]}
+        onClose={() => {
+          closeCount += 1;
+        }}
+        onSaved={async () => {}}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /music store/i }));
+    openProviderOptions();
+    fireEvent.keyDown(getProviderSelect(), { key: 'Escape' });
+    expect(screen.queryByRole('listbox', { name: 'Music store providers' })).toBeNull();
+    expect(closeCount).toBe(0);
+
+    fireEvent.keyDown(getProviderSelect(), { key: 'Escape' });
+    expect(closeCount).toBe(1);
+  });
+
   it('pre-selects saved provider and clears music_store_provider when switching away', async () => {
     const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(
       Response.json({ firefly_account_id: 6291812, role: 'unclassified', music_store_provider: null })
@@ -204,8 +237,7 @@ describe('AccountClassificationModal for Music Store', () => {
       />
     );
 
-    const providerSelect = screen.getByLabelText(/music store provider/i) as HTMLSelectElement;
-    expect(providerSelect.value).toBe('traxsource');
+    expect(getProviderSelect().textContent).toContain('Traxsource');
 
     fireEvent.click(screen.getByRole('button', { name: /unclassified/i }));
     fireEvent.click(screen.getByRole('button', { name: /save classification/i }));

@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { isSyncJobActive, isSyncJobError } from '../../hooks/syncJobVisibility';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import { FireflySyncJob } from '../../types';
 import { SyncHistoryItemRow } from './SyncHistoryItemRow';
 
@@ -38,7 +40,7 @@ export const SyncHistoryDrawer: React.FC<SyncHistoryDrawerProps> = ({
   const [filter, setFilter] = useState<HistoryFilter>('all');
 
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
-  const wasOpenRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const loadSeqRef = useRef(0);
 
   const loadHistory = useCallback(async (silent: boolean = false) => {
@@ -69,23 +71,17 @@ export const SyncHistoryDrawer: React.FC<SyncHistoryDrawerProps> = ({
   useEffect(() => {
     if (isOpen) {
       loadHistory();
-      closeButtonRef.current?.focus();
-    } else if (wasOpenRef.current) {
-      triggerRef?.current?.focus();
     }
-    wasOpenRef.current = isOpen;
-  }, [isOpen, loadHistory, triggerRef]);
+  }, [isOpen, loadHistory]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
+  const backdropHandlers = useModalBackdropClose({ onClose });
+  useModalKeyboard({
+    dialogRef,
+    onClose,
+    isOpen,
+    initialFocusRef: closeButtonRef,
+    returnFocusRef: triggerRef,
+  });
 
   const liveSignature = useMemo(
     () =>
@@ -144,12 +140,13 @@ export const SyncHistoryDrawer: React.FC<SyncHistoryDrawerProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="sync-history-drawer-title"
-      onClick={e => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      {...backdropHandlers}
       className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex justify-end"
     >
-      <div className="w-full max-w-lg bg-slate-50 h-full shadow-2xl border-l border-slate-200 flex flex-col">
+      <div
+        ref={dialogRef}
+        className="w-full max-w-lg bg-slate-50 h-full shadow-2xl border-l border-slate-200 flex flex-col"
+      >
         <div className="bg-white border-b border-slate-200 px-4 sm:px-5 py-4 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h2

@@ -1,11 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, AlertTriangle, HelpCircle, Music, User, X } from 'lucide-react';
 import { api } from '../../api/client';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import { Company, FireflyExpenseAccount, MusicStoreProvider, Person } from '../../types';
 import { BusinessTypesTagInput } from '../common/BusinessTypesTagInput';
 import { CategoryCombobox } from '../common/CategoryCombobox';
 import { CompanyCombobox, CompanySelection } from '../common/CompanyCombobox';
 import { PersonCombobox, PersonSelection } from '../common/PersonCombobox';
+import { PortalSelect, PortalSelectOption } from '../common/PortalSelect';
 import {
   EffectiveAccountRole,
   inferMusicStoreProviderFromName,
@@ -93,15 +96,9 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
   }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropHandlers = useModalBackdropClose({ onClose, disabled: saving });
+  useModalKeyboard({ dialogRef, onClose, disabled: saving });
 
   const otherAssignedProviders = useMemo(() => {
     const taken: AssignedMusicProvidersMap = {};
@@ -115,6 +112,20 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
 
   const availableMusicProviders = useMemo(
     () => MUSIC_STORE_PROVIDER_OPTIONS.filter((opt) => !otherAssignedProviders[opt.value]),
+    [otherAssignedProviders]
+  );
+
+  const musicProviderOptions = useMemo<PortalSelectOption[]>(
+    () =>
+      MUSIC_STORE_PROVIDER_OPTIONS.map((opt) => {
+        const takenBy = otherAssignedProviders[opt.value];
+        return {
+          value: opt.value,
+          label: opt.label,
+          description: takenBy ? `Already assigned to ${takenBy.accountName}` : undefined,
+          disabled: Boolean(takenBy),
+        };
+      }),
     [otherAssignedProviders]
   );
 
@@ -245,8 +256,12 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
       role="dialog"
       aria-modal="true"
       aria-labelledby="classify-account-title"
+      {...backdropHandlers}
     >
-      <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200">
+      <div
+        ref={dialogRef}
+        className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200"
+      >
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-lg bg-indigo-50 text-indigo-600">
@@ -459,25 +474,16 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
                 >
                   Music Store Provider *
                 </label>
-                <select
+                <PortalSelect
                   id="music-store-provider"
+                  listboxLabel="Music store providers"
+                  placeholder="Select store provider..."
+                  icon={<Music className="w-4 h-4 text-slate-400" />}
                   value={modalMusicProvider}
                   disabled={availableMusicProviders.length === 0}
-                  onChange={(e) => setModalMusicProvider(e.target.value as MusicStoreProvider | '')}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500"
-                >
-                  <option value="">Select store provider...</option>
-                  {MUSIC_STORE_PROVIDER_OPTIONS.map((opt) => {
-                    const takenBy = otherAssignedProviders[opt.value];
-                    return (
-                      <option key={opt.value} value={opt.value} disabled={Boolean(takenBy)}>
-                        {takenBy
-                          ? `${opt.label} (already assigned to ${takenBy.accountName})`
-                          : opt.label}
-                      </option>
-                    );
-                  })}
-                </select>
+                  options={musicProviderOptions}
+                  onChange={(val) => setModalMusicProvider(val as MusicStoreProvider | '')}
+                />
               </div>
               {availableMusicProviders.length === 0 ? (
                 <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-start gap-2">

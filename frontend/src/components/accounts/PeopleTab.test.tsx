@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   FireflyExpenseAccount,
   FireflyLiabilityAccount,
@@ -8,6 +8,11 @@ import type {
   PersonSuggestion,
 } from '../../types';
 import { PeopleTab } from './PeopleTab';
+
+const openLiabilityOptions = (dialog: HTMLElement) => {
+  fireEvent.focus(within(dialog).getByRole('combobox', { name: 'Choose IOU Liability Accounts' }));
+  return screen.getByRole('listbox', { name: 'IOU Liability Accounts candidates' });
+};
 
 afterEach(() => {
   cleanup();
@@ -165,29 +170,32 @@ describe('PeopleTab, PersonFormModal & SmartSuggestPeopleModal', () => {
     fireEvent.click(screen.getByRole('button', { name: /New Person/i }));
     const dialog = screen.getByRole('dialog', { name: /New Person/i });
 
-    const liabilitySelect = within(dialog).getByLabelText('Choose IOU Liability Accounts');
+    let liabilityOptions = openLiabilityOptions(dialog);
     // Refund-mapped and loan liabilities must not be offered
-    expect(within(liabilitySelect).queryByText(/Refunds Amazon/)).toBeNull();
-    expect(within(liabilitySelect).queryByText(/Revolut Loan/)).toBeNull();
+    expect(within(liabilityOptions).queryByText(/Refunds Amazon/)).toBeNull();
+    expect(within(liabilityOptions).queryByText(/Revolut Loan/)).toBeNull();
     // Already owned by Martina -> not offered
-    expect(within(liabilitySelect).queryByText(/IOU Martina Puccio/)).toBeNull();
+    expect(within(liabilityOptions).queryByText(/IOU Martina Puccio/)).toBeNull();
 
     // Link EUR liability (IOU Enrico Casella #6291662)
-    fireEvent.change(liabilitySelect, { target: { value: '6291662' } });
+    fireEvent.mouseDown(
+      within(liabilityOptions).getByRole('option', { name: 'IOU Enrico Casella (EUR)' })
+    );
     fireEvent.click(within(dialog).getByRole('button', { name: 'Link IOU Liability Accounts' }));
 
     // Another EUR liability (IOU Davide Lauricella) must now be disabled while USD stays enabled
-    const davideOpt = within(liabilitySelect).getByRole('option', {
-      name: /IOU Davide Lauricella \(EUR\) — EUR slot assigned/,
-    }) as HTMLOptionElement;
-    expect(davideOpt.disabled).toBe(true);
+    liabilityOptions = openLiabilityOptions(dialog);
+    const davideOpt = within(liabilityOptions).getByRole('option', {
+      name: /IOU Davide Lauricella \(EUR\)\s*EUR slot assigned/,
+    });
+    expect(davideOpt.getAttribute('aria-disabled')).toBe('true');
 
-    const usdOpt = within(liabilitySelect).getByRole('option', {
+    const usdOpt = within(liabilityOptions).getByRole('option', {
       name: 'IOU Enrico Casella USD (USD)',
-    }) as HTMLOptionElement;
-    expect(usdOpt.disabled).toBe(false);
+    });
+    expect(usdOpt.getAttribute('aria-disabled')).toBeNull();
 
-    fireEvent.change(liabilitySelect, { target: { value: '6291663' } });
+    fireEvent.mouseDown(usdOpt);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Link IOU Liability Accounts' }));
 
     fireEvent.change(within(dialog).getByLabelText('Display Name *'), {
@@ -274,9 +282,11 @@ describe('PeopleTab, PersonFormModal & SmartSuggestPeopleModal', () => {
     await waitFor(() => expect(changedCount).toBe(1));
 
     // Link USD liability #6291663
-    fireEvent.change(within(editDialog).getByLabelText('Choose IOU Liability Accounts'), {
-      target: { value: '6291663' },
-    });
+    fireEvent.mouseDown(
+      within(openLiabilityOptions(editDialog)).getByRole('option', {
+        name: 'IOU Enrico Casella USD (USD)',
+      })
+    );
     fireEvent.click(within(editDialog).getByRole('button', { name: 'Link IOU Liability Accounts' }));
     await waitFor(() => expect(changedCount).toBe(2));
 
@@ -304,6 +314,58 @@ describe('PeopleTab, PersonFormModal & SmartSuggestPeopleModal', () => {
       ['PATCH', '/api/v1/people/1'],
       ['DELETE', '/api/v1/people/1'],
     ]);
+  });
+
+  it('dismisses the delete dialog via backdrop or Escape, but not while deleting', async () => {
+    let resolveDelete: (() => void) | undefined;
+    spyOn(globalThis, 'fetch').mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveDelete = () => resolve(new Response(null, { status: 204 }));
+        })
+    );
+    render(
+      <PeopleTab
+        people={samplePeople}
+        loading={false}
+        expenseAccounts={expenseAccounts}
+        liabilityAccounts={liabilityAccounts}
+        revenueAccounts={revenueAccounts}
+        refundMappedLiabilityIds={new Set([6291688])}
+        onChanged={async () => {}}
+      />
+    );
+    const deleteTrigger = screen.getByRole('button', { name: 'Delete Martina Puccio' });
+    const deleteDialogName = /Delete "Martina Puccio"\?/i;
+
+    deleteTrigger.focus();
+    fireEvent.click(deleteTrigger);
+    let backdrop = screen.getByRole('dialog', { name: deleteDialogName });
+    expect(document.activeElement).toBe(within(backdrop).getByRole('button', { name: 'Cancel' }));
+    fireEvent.pointerDown(backdrop);
+    fireEvent.pointerUp(backdrop);
+    fireEvent.click(backdrop);
+    expect(screen.queryByRole('dialog', { name: deleteDialogName })).toBeNull();
+    expect(document.activeElement).toBe(deleteTrigger);
+
+    fireEvent.click(deleteTrigger);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: deleteDialogName })).toBeNull();
+
+    fireEvent.click(deleteTrigger);
+    backdrop = screen.getByRole('dialog', { name: deleteDialogName });
+    fireEvent.click(within(backdrop).getByRole('button', { name: 'Confirm Delete' }));
+    await waitFor(() => expect(resolveDelete).toBeDefined());
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.pointerDown(backdrop);
+    fireEvent.pointerUp(backdrop);
+    fireEvent.click(backdrop);
+    expect(screen.getByRole('dialog', { name: deleteDialogName })).toBeTruthy();
+
+    await act(async () => {
+      resolveDelete?.();
+    });
+    expect(screen.queryByRole('dialog', { name: deleteDialogName })).toBeNull();
   });
 
   it('surfaces errors in PersonFormModal and SmartSuggest retry flow', async () => {

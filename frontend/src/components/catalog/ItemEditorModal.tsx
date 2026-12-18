@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Package, RefreshCw } from 'lucide-react';
 import { api } from '../../api/client';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import {
   Brand,
   FireflyCategoryBrief,
@@ -11,12 +13,28 @@ import {
   Tag,
   TagImplication,
 } from '../../types';
+import { PortalSelect, PortalSelectOption } from '../common/PortalSelect';
 import { TagMultiCombobox } from '../common/TagMultiCombobox';
 import {
   formatFireflyDescriptionPreview,
   pruneRedundantAncestorTagIds,
   toMeasureUnit,
 } from '../workbench/productUtils';
+
+const PACKAGED_UNIT_OPTIONS: PortalSelectOption[] = [
+  { value: 'g', label: 'g (→ €/kg)' },
+  { value: 'kg', label: 'kg' },
+  { value: 'ml', label: 'ml (→ €/L)' },
+  { value: 'l', label: 'L' },
+  { value: 'pcs', label: 'pcs' },
+];
+
+const LOOSE_WEIGHT_UNIT_OPTIONS: PortalSelectOption[] = [
+  { value: 'kg', label: 'kg' },
+  { value: 'g', label: 'g (→ €/kg)' },
+  { value: 'l', label: 'L' },
+  { value: 'ml', label: 'ml (→ €/L)' },
+];
 
 interface ItemEditorModalProps {
   isOpen: boolean;
@@ -63,14 +81,16 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
   const [pendingPropagationProduct, setPendingPropagationProduct] = useState<Product | null>(null);
   const [propagating, setPropagating] = useState(false);
   const [propagationNotice, setPropagationNotice] = useState<string | null>(null);
-  const backdropPressed = useRef(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
 
   const initialTagNamesKey = initialTagNames.join('\0');
 
   useEffect(() => {
-    if (!isOpen) return;
+    // Reset on close too, so a reopen renders the form (and its focus target) immediately.
     setPendingPropagationProduct(null);
     setPropagationNotice(null);
+    if (!isOpen) return;
     setError(null);
     setNewBrandName('');
     setShowNewBrand(false);
@@ -172,14 +192,30 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
     [name, activeBrandName, saleMode, packCount, unitSize, defaultUnit]
   );
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
+  const brandOptions = useMemo<PortalSelectOption[]>(
+    () => brands.map(b => ({ value: String(b.id), label: b.name })),
+    [brands]
+  );
+
+  const categoryOptions = useMemo<PortalSelectOption[]>(() => {
+    const options = categories.map(cat => ({ value: cat.name, label: cat.name }));
+    const isCustomCategory =
+      selectedCategoryName &&
+      !categories.some(c => c.name.toLowerCase() === selectedCategoryName.toLowerCase());
+    return isCustomCategory
+      ? [{ value: selectedCategoryName, label: selectedCategoryName }, ...options]
+      : options;
+  }, [categories, selectedCategoryName]);
+
+  const busy = submitting || propagating;
+  const backdropHandlers = useModalBackdropClose({ onClose, disabled: busy });
+  useModalKeyboard({
+    dialogRef,
+    onClose,
+    isOpen,
+    disabled: busy,
+    initialFocusRef: nameInputRef,
+  });
 
   if (!isOpen) return null;
 
@@ -288,25 +324,13 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      onPointerDown={e => {
-        backdropPressed.current = e.target === e.currentTarget;
-      }}
-      onPointerUp={e => {
-        const releaseTarget = e.pointerType === 'touch' || e.pointerType === 'pen'
-          ? document.elementFromPoint(e.clientX, e.clientY)
-          : e.target;
-        backdropPressed.current &&= releaseTarget === e.currentTarget;
-      }}
-      onPointerCancel={() => {
-        backdropPressed.current = false;
-      }}
-      onClick={e => {
-        if (backdropPressed.current && e.target === e.currentTarget) onClose();
-        backdropPressed.current = false;
-      }}
+      {...backdropHandlers}
       className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
     >
-      <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200 max-h-[90vh] overflow-y-auto">
+      <div
+        ref={dialogRef}
+        className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200 max-h-[90vh] overflow-y-auto"
+      >
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center space-x-2">
             <Package className="w-5 h-5 text-blue-600" />
@@ -385,7 +409,7 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
               <input
                 type="text"
                 required
-                autoFocus
+                ref={nameInputRef}
                 value={name}
                 onChange={e => setName(e.target.value)}
                 placeholder="e.g. Fusilli Integrali Bio, Uova Bio, Mele Rosse"
@@ -402,7 +426,12 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-semibold text-slate-700">Brand</label>
+                  <label
+                    htmlFor="item-brand"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Brand
+                  </label>
                   <button
                     type="button"
                     onClick={() => setShowNewBrand(v => !v)}
@@ -429,41 +458,40 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <select
+                  <PortalSelect
+                    id="item-brand"
+                    searchable
+                    clearable
+                    clearLabel="No Brand / Generic"
+                    clearAriaLabel="Clear brand"
+                    listboxLabel="Brands"
+                    placeholder="No Brand / Generic"
                     value={selectedBrandId}
-                    onChange={e => setSelectedBrandId(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-                  >
-                    <option value="">No Brand / Generic</option>
-                    {brands.map(b => (
-                      <option key={b.id} value={b.id}>
-                        {b.name}
-                      </option>
-                    ))}
-                  </select>
+                    options={brandOptions}
+                    onChange={setSelectedBrandId}
+                  />
                 )}
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label
+                  htmlFor="item-category"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
                   Firefly Category
                 </label>
-                <select
+                <PortalSelect
+                  id="item-category"
+                  searchable
+                  clearable
+                  clearLabel="No Category"
+                  clearAriaLabel="Clear category"
+                  listboxLabel="Firefly categories"
+                  placeholder="No Category"
                   value={selectedCategoryName}
-                  onChange={e => setSelectedCategoryName(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-                >
-                  <option value="">No Category</option>
-                  {selectedCategoryName &&
-                    !categories.some(
-                      c => c.name.toLowerCase() === selectedCategoryName.toLowerCase()
-                    ) && <option value={selectedCategoryName}>{selectedCategoryName}</option>}
-                  {categories.map(cat => (
-                    <option key={cat.id} value={cat.name}>
-                      {cat.name}
-                    </option>
-                  ))}
-                </select>
+                  options={categoryOptions}
+                  onChange={setSelectedCategoryName}
+                />
               </div>
             </div>
 
@@ -532,37 +560,36 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    <label
+                      htmlFor="item-measure-unit"
+                      className="block text-[11px] font-semibold text-slate-600 mb-1"
+                    >
                       Measure
                     </label>
-                    <select
+                    <PortalSelect
+                      id="item-measure-unit"
+                      listboxLabel="Measure units"
                       value={defaultUnit}
-                      onChange={e => setDefaultUnit(e.target.value as MeasureUnit)}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
-                    >
-                      <option value="g">g (→ €/kg)</option>
-                      <option value="kg">kg</option>
-                      <option value="ml">ml (→ €/L)</option>
-                      <option value="l">L</option>
-                      <option value="pcs">pcs</option>
-                    </select>
+                      options={PACKAGED_UNIT_OPTIONS}
+                      onChange={value => setDefaultUnit(value as MeasureUnit)}
+                    />
                   </div>
                 </div>
               ) : (
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  <label
+                    htmlFor="item-weighed-unit"
+                    className="block text-[11px] font-semibold text-slate-600 mb-1"
+                  >
                     Weighed Unit
                   </label>
-                  <select
+                  <PortalSelect
+                    id="item-weighed-unit"
+                    listboxLabel="Weighed units"
                     value={defaultUnit}
-                    onChange={e => setDefaultUnit(e.target.value as MeasureUnit)}
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
-                  >
-                    <option value="kg">kg</option>
-                    <option value="g">g (→ €/kg)</option>
-                    <option value="l">L</option>
-                    <option value="ml">ml (→ €/L)</option>
-                  </select>
+                    options={LOOSE_WEIGHT_UNIT_OPTIONS}
+                    onChange={value => setDefaultUnit(value as MeasureUnit)}
+                  />
                 </div>
               )}
             </div>
