@@ -19,7 +19,7 @@
   - `### Changed`
   - `### Fixed`
   - `### Removed`
-- Write concise, user-facing bullets describing what changed and why it matters to the user. **Do not** paste raw commit logs or internal implementation details (e.g. Alembic revision IDs, internal helper names, test refactors).
+- Write one short, user-facing sentence per bullet: the headline change and why it matters to the user. Leave the detailed list of behaviors to the PR description. **Do not** paste raw commit logs or internal implementation details (e.g. Alembic revision IDs, internal helper names, test refactors).
 - Purely internal PRs (`chore`, `ci`, `test`, `docs`, internal `refactor`) do not require a `CHANGELOG.md` entry.
 - **Do not** manually create or edit dated `## [vX.Y.Z]` sections; the Release workflow automatically promotes `## [Unreleased]` via `scripts/release_changelog.py`.
 
