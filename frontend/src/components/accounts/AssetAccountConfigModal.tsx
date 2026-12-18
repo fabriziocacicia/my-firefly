@@ -1,6 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { api } from '../../api/client';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import {
   AssetAccountType,
   FireflyAssetAccount,
@@ -35,15 +37,9 @@ export const AssetAccountConfigModal: React.FC<AssetAccountConfigModalProps> = (
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    closeButtonRef.current?.focus();
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropHandlers = useModalBackdropClose({ onClose, disabled: saving });
+  useModalKeyboard({ dialogRef, onClose, disabled: saving, initialFocusRef: closeButtonRef });
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -91,8 +87,12 @@ export const AssetAccountConfigModal: React.FC<AssetAccountConfigModalProps> = (
       role="dialog"
       aria-modal="true"
       aria-labelledby="asset-config-title"
+      {...backdropHandlers}
     >
-      <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200">
+      <div
+        ref={dialogRef}
+        className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200"
+      >
         <div className="flex items-start justify-between">
           <div>
             <h2 id="asset-config-title" className="text-base font-bold text-slate-900">

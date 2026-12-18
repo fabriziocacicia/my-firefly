@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Edit2,
@@ -10,6 +10,8 @@ import {
   Users,
 } from 'lucide-react';
 import { api } from '../../api/client';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import {
   FireflyExpenseAccount,
   FireflyLiabilityAccount,
@@ -76,14 +78,18 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
     setModalOpen(true);
   };
 
-  useEffect(() => {
-    if (!deletingPerson) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !deleteBusy) setDeletingPerson(null);
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [deletingPerson, deleteBusy]);
+  const closeDeleteDialog = useCallback(() => setDeletingPerson(null), []);
+  const deleteDialogRef = useRef<HTMLDivElement>(null);
+  const deleteBackdropHandlers = useModalBackdropClose({
+    onClose: closeDeleteDialog,
+    disabled: deleteBusy,
+  });
+  useModalKeyboard({
+    dialogRef: deleteDialogRef,
+    onClose: closeDeleteDialog,
+    isOpen: deletingPerson !== null,
+    disabled: deleteBusy,
+  });
 
   const handleConfirmDelete = async () => {
     if (!deletingPerson) return;
@@ -295,8 +301,12 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
           role="dialog"
           aria-modal="true"
           aria-labelledby="delete-person-title"
+          {...deleteBackdropHandlers}
         >
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4">
+          <div
+            ref={deleteDialogRef}
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200 space-y-4"
+          >
             <div className="flex items-center gap-2.5">
               <div className="p-2 rounded-lg bg-red-50 text-red-600">
                 <Users className="w-5 h-5" />
@@ -318,7 +328,7 @@ export const PeopleTab: React.FC<PeopleTabProps> = ({
               <button
                 type="button"
                 disabled={deleteBusy}
-                onClick={() => setDeletingPerson(null)}
+                onClick={closeDeleteDialog}
                 className="px-4 py-2 border border-slate-300 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
                 Cancel

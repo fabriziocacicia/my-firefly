@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { api } from '../../api/client';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import { Company } from '../../types';
 import { BusinessTypesTagInput } from '../common/BusinessTypesTagInput';
 
@@ -24,14 +26,9 @@ export const ChainFormModal: React.FC<ChainFormModalProps> = ({
   const [notes, setNotes] = useState(company?.notes ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropHandlers = useModalBackdropClose({ onClose, disabled: saving });
+  useModalKeyboard({ dialogRef, onClose, disabled: saving });
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -67,8 +64,12 @@ export const ChainFormModal: React.FC<ChainFormModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="chain-form-title"
+      {...backdropHandlers}
     >
-      <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200">
+      <div
+        ref={dialogRef}
+        className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200"
+      >
         <div className="flex items-start justify-between">
           <h2 id="chain-form-title" className="text-lg font-bold text-slate-900">
             {company ? 'Edit Chain' : 'New Parent Chain'}

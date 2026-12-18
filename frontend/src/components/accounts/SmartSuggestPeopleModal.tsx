@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -10,6 +10,8 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../../api/client';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import {
   PersonAccountLinkCreate,
   PersonSuggestedAccount,
@@ -102,13 +104,9 @@ export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = (
     return () => controller.abort();
   }, []);
 
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !applyingAll) onClose();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [applyingAll, onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropHandlers = useModalBackdropClose({ onClose, disabled: applyingAll });
+  useModalKeyboard({ dialogRef, onClose, disabled: applyingAll });
 
   const attachDrafts = useMemo(
     () => drafts.filter((d) => d.suggestion.mode === 'attach_existing'),
@@ -380,8 +378,12 @@ export const SmartSuggestPeopleModal: React.FC<SmartSuggestPeopleModalProps> = (
       role="dialog"
       aria-modal="true"
       aria-labelledby="smart-suggest-title"
+      {...backdropHandlers}
     >
-      <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-xl border border-slate-200">
+      <div
+        ref={dialogRef}
+        className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-xl border border-slate-200"
+      >
         <div className="flex items-start justify-between p-6 border-b border-slate-100">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-lg bg-indigo-50 text-indigo-600">

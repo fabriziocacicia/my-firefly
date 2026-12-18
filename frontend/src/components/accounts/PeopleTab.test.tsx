@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   FireflyExpenseAccount,
   FireflyLiabilityAccount,
@@ -304,6 +304,58 @@ describe('PeopleTab, PersonFormModal & SmartSuggestPeopleModal', () => {
       ['PATCH', '/api/v1/people/1'],
       ['DELETE', '/api/v1/people/1'],
     ]);
+  });
+
+  it('dismisses the delete dialog via backdrop or Escape, but not while deleting', async () => {
+    let resolveDelete: (() => void) | undefined;
+    spyOn(globalThis, 'fetch').mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveDelete = () => resolve(new Response(null, { status: 204 }));
+        })
+    );
+    render(
+      <PeopleTab
+        people={samplePeople}
+        loading={false}
+        expenseAccounts={expenseAccounts}
+        liabilityAccounts={liabilityAccounts}
+        revenueAccounts={revenueAccounts}
+        refundMappedLiabilityIds={new Set([6291688])}
+        onChanged={async () => {}}
+      />
+    );
+    const deleteTrigger = screen.getByRole('button', { name: 'Delete Martina Puccio' });
+    const deleteDialogName = /Delete "Martina Puccio"\?/i;
+
+    deleteTrigger.focus();
+    fireEvent.click(deleteTrigger);
+    let backdrop = screen.getByRole('dialog', { name: deleteDialogName });
+    expect(document.activeElement).toBe(within(backdrop).getByRole('button', { name: 'Cancel' }));
+    fireEvent.pointerDown(backdrop);
+    fireEvent.pointerUp(backdrop);
+    fireEvent.click(backdrop);
+    expect(screen.queryByRole('dialog', { name: deleteDialogName })).toBeNull();
+    expect(document.activeElement).toBe(deleteTrigger);
+
+    fireEvent.click(deleteTrigger);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: deleteDialogName })).toBeNull();
+
+    fireEvent.click(deleteTrigger);
+    backdrop = screen.getByRole('dialog', { name: deleteDialogName });
+    fireEvent.click(within(backdrop).getByRole('button', { name: 'Confirm Delete' }));
+    await waitFor(() => expect(resolveDelete).toBeDefined());
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.pointerDown(backdrop);
+    fireEvent.pointerUp(backdrop);
+    fireEvent.click(backdrop);
+    expect(screen.getByRole('dialog', { name: deleteDialogName })).toBeTruthy();
+
+    await act(async () => {
+      resolveDelete?.();
+    });
+    expect(screen.queryByRole('dialog', { name: deleteDialogName })).toBeNull();
   });
 
   it('surfaces errors in PersonFormModal and SmartSuggest retry flow', async () => {

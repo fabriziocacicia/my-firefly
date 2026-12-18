@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { AlertCircle, Ticket, X } from 'lucide-react';
 import { api } from '../../api/client';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import { FireflyAssetAccount, FireflyRevenueAccount } from '../../types';
 
 interface VoucherRechargeModalProps {
@@ -44,14 +46,9 @@ export const VoucherRechargeModal: React.FC<VoucherRechargeModalProps> = ({
   const [descriptionEdited, setDescriptionEdited] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropHandlers = useModalBackdropClose({ onClose, disabled: submitting });
+  useModalKeyboard({ dialogRef, onClose, disabled: submitting });
 
   const unitValue = account.voucher_unit_value ?? 0;
   const unitCents = Math.round(unitValue * 100);
@@ -107,8 +104,12 @@ export const VoucherRechargeModal: React.FC<VoucherRechargeModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="voucher-recharge-title"
+      {...backdropHandlers}
     >
-      <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200">
+      <div
+        ref={dialogRef}
+        className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200"
+      >
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-lg bg-amber-50 text-amber-600">

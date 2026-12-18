@@ -1,6 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { AlertCircle, Plus, Trash2, Users, X } from 'lucide-react';
 import { api } from '../../api/client';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import {
   FireflyExpenseAccount,
   FireflyLiabilityAccount,
@@ -73,14 +75,9 @@ export const PersonFormModal: React.FC<PersonFormModalProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const isAnyBusy = busyAction !== null;
-
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isAnyBusy) onClose();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [isAnyBusy, onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropHandlers = useModalBackdropClose({ onClose, disabled: isAnyBusy });
+  useModalKeyboard({ dialogRef, onClose, disabled: isAnyBusy });
 
   const displayedLinks = currentPerson ? currentPerson.accounts : pendingLinks;
 
@@ -256,8 +253,12 @@ export const PersonFormModal: React.FC<PersonFormModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="person-form-title"
+      {...backdropHandlers}
     >
-      <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-xl border border-slate-200">
+      <div
+        ref={dialogRef}
+        className="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-xl border border-slate-200"
+      >
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-lg bg-indigo-50 text-indigo-600">

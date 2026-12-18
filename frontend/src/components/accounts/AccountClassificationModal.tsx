@@ -1,6 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, AlertTriangle, HelpCircle, Music, User, X } from 'lucide-react';
 import { api } from '../../api/client';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import { Company, FireflyExpenseAccount, MusicStoreProvider, Person } from '../../types';
 import { BusinessTypesTagInput } from '../common/BusinessTypesTagInput';
 import { CategoryCombobox } from '../common/CategoryCombobox';
@@ -93,15 +95,9 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
   }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropHandlers = useModalBackdropClose({ onClose, disabled: saving });
+  useModalKeyboard({ dialogRef, onClose, disabled: saving });
 
   const otherAssignedProviders = useMemo(() => {
     const taken: AssignedMusicProvidersMap = {};
@@ -245,8 +241,12 @@ export const AccountClassificationModal: React.FC<AccountClassificationModalProp
       role="dialog"
       aria-modal="true"
       aria-labelledby="classify-account-title"
+      {...backdropHandlers}
     >
-      <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200">
+      <div
+        ref={dialogRef}
+        className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200"
+      >
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-lg bg-indigo-50 text-indigo-600">
