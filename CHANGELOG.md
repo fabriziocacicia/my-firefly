@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.1] - 2026-12-18
+
 ### Changed
 - **Dialogs**: `Tab` keeps focus inside the dialog, and dragging selected text outside no longer closes it.
 
