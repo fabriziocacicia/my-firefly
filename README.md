@@ -105,6 +105,7 @@ All significant architecture decisions, domain models, and RFCs are maintained i
 - [Historical Meal-Voucher Split Merging & Price History Grouping](docs/designs/voucher_split_price_merge.md)
 - [First-Class Person Entity & Multi-Currency Firefly Account Linking](docs/designs/people_entity_and_account_linking.md)
 - [Shared Subscriptions in Quick Workflows (Spotify & iCloud+)](docs/designs/shared_subscriptions_quick_workflows.md)
+- [Isolated `prod` (GHCR) & `dev` Environments with Firefly Read-Only Guard](docs/designs/isolated_dev_prod_environments.md)
 - [ADR-001: Multi-Type Business Modeling and Dynamic Category Tagging](docs/decisions/ADR-001-multi-type-business-modeling-and-dynamic-categories.md)
 - [ADR-002: Unified Application Versioning and On-Demand Semantic Releases](docs/decisions/ADR-002-unified-versioning.md)
 
@@ -122,10 +123,11 @@ The application uses unified (lockstep) SemVer across backend and frontend, star
 1. Go to GitHub **Actions → Release → Run workflow** on `main` (enable `dry_run: true` to validate GitHub App token generation, manifest sync, and render an explicit **Release Preview** of the computed version and curated release notes in the Job Summary without committing or tagging; or set `force` to override).
 2. [`python-semantic-release`](releaserc.toml) authenticates using a short-lived installation token generated from the repository's GitHub App (`RELEASE_APP_CLIENT_ID` variable and `RELEASE_APP_PRIVATE_KEY` secret, added to the `main` Ruleset bypass list with **Always**), computes the SemVer bump strictly from Conventional Commit PR titles (`parse_squash_commits = false`: `fix:` → patch, `feat:` → minor), promotes `CHANGELOG.md` `## [Unreleased]` via `scripts/release_changelog.py`, bumps `backend/pyproject.toml`, `backend/uv.lock`, and `frontend/package.json`, pushes the release commit and `vX.Y.Z` tag, and publishes a GitHub Release with the curated notes.
 3. For real releases (`dry_run: false` when a new version is published), the `publish-images` job runs on `ubuntu-24.04-arm` from the new `vX.Y.Z` tag, building and pushing `linux/arm64` Docker images to GHCR (`ghcr.io/fabriziocacicia/my-firefly-backend` and `ghcr.io/fabriziocacicia/my-firefly-frontend`, tagged `:vX.Y.Z` and `:latest`; never published on `:main`).
-4. Update your home server manually:
+4. Update your home server (`prod` stack via GHCR, no git clone needed):
    ```bash
-   git pull && docker compose up -d --build
+   docker compose -f docker-compose.prod.yml pull && docker compose -f docker-compose.prod.yml up -d
    ```
+   When pending Alembic migrations exist and `APP_ENV=prod`, the backend automatically creates a WAL-safe SQLite backup under `./data/backups/` (keeping the newest 10) before upgrading the schema.
 
 ---
 
@@ -133,19 +135,42 @@ The application uses unified (lockstep) SemVer across backend and frontend, star
 
 ### Option 1: Running with Docker Compose (OrbStack on M1 Mac)
 
-1. Create a `.env` file from `.env.example`:
+The repository supports running **`prod`** and **`dev`** side by side on the same host with completely isolated ports, container names, and SQLite/receipt directories.
+
+#### Production (`docker-compose.prod.yml` — GHCR `linux/arm64` images, no git clone required)
+
+1. In a dedicated directory (e.g. `~/my-firefly-prod/`), place `docker-compose.prod.yml`, a `.env` file (with `FIREFLY_URL` and `FIREFLY_TOKEN`), and your `./data` directory.
+2. Pull and start the release containers:
+   ```bash
+   docker compose -f docker-compose.prod.yml pull && docker compose -f docker-compose.prod.yml up -d
+   ```
+   *(One-time transition from the legacy single-stack `docker-compose.yml`: run `docker compose down` once in the old directory first to free ports `5173`/`8000` while preserving `./data`.)*
+3. Open your browser:
+   - **Frontend UI**: [http://localhost:5173](http://localhost:5173)
+   - **Interactive API Docs (Swagger)**: [http://localhost:8000/docs](http://localhost:8000/docs)
+4. Read the backend logs with `docker logs firefly_companion_prod_backend`. Set `IMAGE_TAG=vX.Y.Z` in `.env` if you ever need to pin or roll back a specific release.
+
+#### Development (`docker-compose.yml` — local PR builds with Firefly Read-Only Guard)
+
+1. In a separate git clone directory, create `.env` from `.env.example`:
    ```bash
    cp .env.example .env
    ```
-2. Set your `FIREFLY_URL` and `FIREFLY_TOKEN` in `.env`.
-3. Start the containers:
+2. Set `FIREFLY_URL`, `FIREFLY_TOKEN`, and `PROD_DATA_DIR` (pointing to your `prod` `./data` folder) in `.env`.
+3. Optionally refresh `dev`'s `./data` with a hot WAL-safe snapshot of `prod` (uses APFS copy-on-write `cp -cR` on macOS for receipts, or pass `--no-receipts`):
    ```bash
-   docker compose up -d
+   python3 scripts/refresh_dev_from_prod.py
    ```
-4. Open your browser:
-   - **Frontend UI**: [http://localhost:5173](http://localhost:5173)
-   - **Interactive API Docs (Swagger)**: [http://localhost:8000/docs](http://localhost:8000/docs)
-5. Read the backend logs with `docker logs firefly_companion_backend`. The companion's own lines carry a timestamp, level and logger name. Their minimum level comes from `LOG_LEVEL` in `.env` (default `INFO`; also `DEBUG`, `WARNING`, `ERROR`, `CRITICAL`) and takes effect after `docker compose up -d`.
+4. Build and start the isolated `dev` containers:
+   ```bash
+   docker compose up -d --build
+   ```
+5. Open your browser:
+   - **Frontend UI (`[DEV]` banner)**: [http://localhost:5174](http://localhost:5174)
+   - **Interactive API Docs (Swagger)**: [http://localhost:8001/docs](http://localhost:8001/docs)
+6. In `APP_ENV=dev`, mutating Firefly III calls (`POST`/`PUT`/`PATCH`/`DELETE`) are blocked by default with HTTP `403`, lean dry-run payloads are logged to `docker logs firefly_companion_dev_backend`, and the top `DEV` banner lets you temporarily unlock Firefly writes for 15 minutes (in memory, resets on restart).
+
+> **Logging (`LOG_LEVEL`):** The companion's own log lines carry a timestamp, level, and logger name. Their minimum level comes from `LOG_LEVEL` in `.env` (default `INFO`; also `DEBUG`, `WARNING`, `ERROR`, `CRITICAL`) and takes effect after restarting the stack.
 
 ---
 

@@ -3,8 +3,9 @@
 ## Repository Overview
 - `backend/`: Python 3.13 + FastAPI + SQLModel + Alembic, managed with `uv`.
 - `frontend/`: React + TypeScript + Vite + Tailwind CSS, managed with `bun`.
-- `docker-compose.yml`: Builds and runs `backend` and `frontend` with isolated Docker contexts (`./backend` and `./frontend`).
-- `scripts/`: Maintenance and release helpers (`check_version_sync.py`, `release_changelog.py`).
+- `docker-compose.prod.yml`: Runs `prod` using immutable `linux/arm64` GHCR release images (`APP_ENV=prod`, ports `5173`/`8000`).
+- `docker-compose.yml`: Builds and runs the isolated `dev` environment (`APP_ENV=dev`, ports `5174`/`8001`, clean local builds).
+- `scripts/`: Maintenance and release helpers (`check_version_sync.py`, `release_changelog.py`, `refresh_dev_from_prod.py`).
 - `docs/designs/` & `docs/decisions/`: Design specifications and Architecture Decision Records (ADRs).
 
 ## Versioning & PR Titles
