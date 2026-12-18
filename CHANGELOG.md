@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- **Consistent Modal Behavior**: every dialog in Catalog, Accounts & Chains and Quick Workflows now closes with `Escape` or a click on the backdrop, keeps `Tab` focus inside the dialog, and returns focus to where you were when it closes. Dragging a text selection onto the backdrop no longer closes a dialog by accident, and neither `Escape` nor the backdrop closes a dialog while it is saving. Dropdowns in the account and item editor dialogs now use the app's own dropdown picker (searchable for longer lists such as brands, categories and revenue accounts), and `Escape` on an open dropdown closes only the dropdown.
+- **Dialogs**: `Tab` keeps focus inside the dialog, and dragging selected text outside no longer closes it.
 
 ## [v0.3.0] - 2026-12-17
 
