@@ -113,4 +113,56 @@ describe('ItemEditorModal', () => {
     });
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it('picks brand, category and measure from portal dropdowns', async () => {
+    vi.spyOn(api.products, 'listBrands').mockResolvedValue([
+      { id: 7, name: 'Barilla', is_private_label: false },
+    ]);
+    vi.spyOn(api.firefly, 'getCategories').mockResolvedValue([{ id: 3, name: 'Groceries' }]);
+    const create = vi
+      .spyOn(api.products, 'create')
+      .mockResolvedValue({ id: 1, name: 'Fusilli' } as Product);
+    const onClose = vi.fn();
+    await act(async () => {
+      render(
+        <ItemEditorModal
+          isOpen
+          initialName="Fusilli"
+          initialCategoryName="Imported"
+          onClose={onClose}
+          onSaved={vi.fn()}
+        />
+      );
+    });
+
+    const category = screen.getByRole('combobox', { name: 'Firefly Category' }) as HTMLInputElement;
+    expect(category.value).toBe('Imported');
+
+    fireEvent.focus(screen.getByRole('combobox', { name: 'Brand' }));
+    fireEvent.mouseDown(screen.getByRole('option', { name: 'Barilla' }));
+
+    fireEvent.focus(category);
+    expect(screen.getByRole('listbox', { name: 'Firefly categories' })).toBeTruthy();
+    fireEvent.keyDown(category, { key: 'Escape' });
+    expect(screen.queryByRole('listbox', { name: 'Firefly categories' })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.focus(category);
+    fireEvent.mouseDown(screen.getByRole('option', { name: 'Groceries' }));
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Measure' }));
+    fireEvent.mouseDown(screen.getByRole('option', { name: 'kg' }));
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create Item' }));
+    });
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        brand_id: 7,
+        firefly_category_id: 3,
+        firefly_category_name: 'Groceries',
+        default_unit: 'kg',
+      })
+    );
+  });
 });
