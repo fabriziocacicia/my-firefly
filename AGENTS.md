@@ -39,3 +39,8 @@ If modifying `CHANGELOG.md`, also verify that `python3 scripts/release_changelog
 - **Modal backdrop dismiss:** Never close a modal using a bare `onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}` handler (which accidentally closes the dialog when a user drags/selects text from inside the modal onto the backdrop). Always use [`useModalBackdropClose`](frontend/src/hooks/useModalBackdropClose.ts) so a modal only dismisses when both pointer-down and pointer-up happen on the backdrop itself.
 - **Dropdown controls in modals:** Prefer [`PortalSelect`](frontend/src/components/common/PortalSelect.tsx) or domain comboboxes over raw native `<select>` elements inside modals.
 - **Modal keyboard UX:** Never hand-roll `keydown` Escape listeners for a modal. Always use [`useModalKeyboard`](frontend/src/hooks/useModalKeyboard.ts) to get Escape-to-close, the Tab focus trap, initial focus and focus restore on close. Put `ref={dialogRef}` on the inner panel, pass the same `disabled` busy flag to both modal hooks while saving, and use `initialFocusRef` instead of `autoFocus`. Inner controls that handle Escape themselves (open dropdowns) must call `preventDefault()` so the modal stays open.
+
+## Runtime & Live Verification
+- **Remote Docker:** `dev` and `prod` Docker stacks run on a separate host; Never run `docker`/`docker compose` commands here.
+- **Local scope:** You can run offline checks locally; ad-hoc local dev servers (`uvicorn`, `bun --bun run dev`) are fine when useful.
+- **Live handoff:** For container rebuilds, logs, or live E2E/UI verification, give the user the exact host commands and ask them to report back.
