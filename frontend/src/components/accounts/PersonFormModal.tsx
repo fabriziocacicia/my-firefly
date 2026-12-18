@@ -3,6 +3,7 @@ import { AlertCircle, Plus, Trash2, Users, X } from 'lucide-react';
 import { api } from '../../api/client';
 import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
 import { useModalKeyboard } from '../../hooks/useModalKeyboard';
+import { PortalSelect } from '../common/PortalSelect';
 import {
   FireflyExpenseAccount,
   FireflyLiabilityAccount,
@@ -392,35 +393,32 @@ export const PersonFormModal: React.FC<PersonFormModalProps> = ({
                   )}
 
                   <div className="flex gap-2">
-                    <select
-                      aria-label={`Choose ${section.sectionLabel}`}
+                    <PortalSelect
+                      className="flex-1 min-w-0"
+                      searchable
+                      ariaLabel={`Choose ${section.sectionLabel}`}
+                      listboxLabel={`${section.sectionLabel} candidates`}
+                      placeholder={section.placeholder}
                       value={selectedByType[type]}
-                      onChange={(e) =>
+                      onChange={(val) =>
                         setSelectedByType((prev) => ({
                           ...prev,
-                          [type]: e.target.value,
+                          [type]: val,
                         }))
                       }
                       disabled={isAnyBusy}
-                      className="flex-1 px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    >
-                      <option value="">{section.placeholder}</option>
-                      {candidates.map((cand) => {
-                        const slotOccupied = occupiedSlots.has(
-                          `${type}:${cand.currency}`
-                        );
-                        return (
-                          <option
-                            key={cand.id}
-                            value={cand.id}
-                            disabled={slotOccupied}
-                          >
-                            {cand.name} ({cand.currency})
-                            {slotOccupied ? ` — ${cand.currency} slot assigned` : ''}
-                          </option>
-                        );
+                      options={candidates.map((cand) => {
+                        const slotOccupied = occupiedSlots.has(`${type}:${cand.currency}`);
+                        return {
+                          value: String(cand.id),
+                          label: `${cand.name} (${cand.currency})`,
+                          description: slotOccupied
+                            ? `${cand.currency} slot assigned`
+                            : undefined,
+                          disabled: slotOccupied,
+                        };
                       })}
-                    </select>
+                    />
                     <button
                       type="button"
                       disabled={isAnyBusy || !selectedByType[type]}

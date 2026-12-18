@@ -9,6 +9,11 @@ import type {
 } from '../../types';
 import { PeopleTab } from './PeopleTab';
 
+const openLiabilityOptions = (dialog: HTMLElement) => {
+  fireEvent.focus(within(dialog).getByRole('combobox', { name: 'Choose IOU Liability Accounts' }));
+  return screen.getByRole('listbox', { name: 'IOU Liability Accounts candidates' });
+};
+
 afterEach(() => {
   cleanup();
   if ((globalThis.fetch as unknown as { mockRestore?: () => void }).mockRestore) {
@@ -165,29 +170,32 @@ describe('PeopleTab, PersonFormModal & SmartSuggestPeopleModal', () => {
     fireEvent.click(screen.getByRole('button', { name: /New Person/i }));
     const dialog = screen.getByRole('dialog', { name: /New Person/i });
 
-    const liabilitySelect = within(dialog).getByLabelText('Choose IOU Liability Accounts');
+    let liabilityOptions = openLiabilityOptions(dialog);
     // Refund-mapped and loan liabilities must not be offered
-    expect(within(liabilitySelect).queryByText(/Refunds Amazon/)).toBeNull();
-    expect(within(liabilitySelect).queryByText(/Revolut Loan/)).toBeNull();
+    expect(within(liabilityOptions).queryByText(/Refunds Amazon/)).toBeNull();
+    expect(within(liabilityOptions).queryByText(/Revolut Loan/)).toBeNull();
     // Already owned by Martina -> not offered
-    expect(within(liabilitySelect).queryByText(/IOU Martina Puccio/)).toBeNull();
+    expect(within(liabilityOptions).queryByText(/IOU Martina Puccio/)).toBeNull();
 
     // Link EUR liability (IOU Enrico Casella #6291662)
-    fireEvent.change(liabilitySelect, { target: { value: '6291662' } });
+    fireEvent.mouseDown(
+      within(liabilityOptions).getByRole('option', { name: 'IOU Enrico Casella (EUR)' })
+    );
     fireEvent.click(within(dialog).getByRole('button', { name: 'Link IOU Liability Accounts' }));
 
     // Another EUR liability (IOU Davide Lauricella) must now be disabled while USD stays enabled
-    const davideOpt = within(liabilitySelect).getByRole('option', {
-      name: /IOU Davide Lauricella \(EUR\) — EUR slot assigned/,
-    }) as HTMLOptionElement;
-    expect(davideOpt.disabled).toBe(true);
+    liabilityOptions = openLiabilityOptions(dialog);
+    const davideOpt = within(liabilityOptions).getByRole('option', {
+      name: /IOU Davide Lauricella \(EUR\)\s*EUR slot assigned/,
+    });
+    expect(davideOpt.getAttribute('aria-disabled')).toBe('true');
 
-    const usdOpt = within(liabilitySelect).getByRole('option', {
+    const usdOpt = within(liabilityOptions).getByRole('option', {
       name: 'IOU Enrico Casella USD (USD)',
-    }) as HTMLOptionElement;
-    expect(usdOpt.disabled).toBe(false);
+    });
+    expect(usdOpt.getAttribute('aria-disabled')).toBeNull();
 
-    fireEvent.change(liabilitySelect, { target: { value: '6291663' } });
+    fireEvent.mouseDown(usdOpt);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Link IOU Liability Accounts' }));
 
     fireEvent.change(within(dialog).getByLabelText('Display Name *'), {
@@ -274,9 +282,11 @@ describe('PeopleTab, PersonFormModal & SmartSuggestPeopleModal', () => {
     await waitFor(() => expect(changedCount).toBe(1));
 
     // Link USD liability #6291663
-    fireEvent.change(within(editDialog).getByLabelText('Choose IOU Liability Accounts'), {
-      target: { value: '6291663' },
-    });
+    fireEvent.mouseDown(
+      within(openLiabilityOptions(editDialog)).getByRole('option', {
+        name: 'IOU Enrico Casella USD (USD)',
+      })
+    );
     fireEvent.click(within(editDialog).getByRole('button', { name: 'Link IOU Liability Accounts' }));
     await waitFor(() => expect(changedCount).toBe(2));
 

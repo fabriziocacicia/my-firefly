@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { api } from '../../api/client';
 import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
@@ -8,6 +8,7 @@ import {
   FireflyAssetAccount,
   FireflyRevenueAccount,
 } from '../../types';
+import { PortalSelect, PortalSelectOption } from '../common/PortalSelect';
 import { ASSET_TYPE_META, ASSET_TYPE_ORDER, formatAssetMoney } from './assetTypeUtils';
 
 interface AssetAccountConfigModalProps {
@@ -40,6 +41,11 @@ export const AssetAccountConfigModal: React.FC<AssetAccountConfigModalProps> = (
   const dialogRef = useRef<HTMLDivElement>(null);
   const backdropHandlers = useModalBackdropClose({ onClose, disabled: saving });
   useModalKeyboard({ dialogRef, onClose, disabled: saving, initialFocusRef: closeButtonRef });
+
+  const revenueOptions = useMemo<PortalSelectOption[]>(
+    () => revenueAccounts.map((rev) => ({ value: String(rev.id), label: rev.name })),
+    [revenueAccounts]
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -180,19 +186,19 @@ export const AssetAccountConfigModal: React.FC<AssetAccountConfigModalProps> = (
                 <label htmlFor="default-revenue-account" className="block text-xs font-semibold text-slate-700 mb-1">
                   Default Employer (Revenue Account)
                 </label>
-                <select
+                <PortalSelect
                   id="default-revenue-account"
+                  searchable
+                  clearable
+                  clearLabel="None (choose on each recharge)"
+                  clearAriaLabel="Clear default employer"
+                  listboxLabel="Revenue accounts"
+                  placeholder="None (choose on each recharge)"
+                  emptyMessage="No revenue accounts found in Firefly III."
                   value={revenueAccountId}
-                  onChange={(e) => setRevenueAccountId(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-amber-500"
-                >
-                  <option value="">None (choose on each recharge)</option>
-                  {revenueAccounts.map((rev) => (
-                    <option key={rev.id} value={rev.id}>
-                      {rev.name}
-                    </option>
-                  ))}
-                </select>
+                  options={revenueOptions}
+                  onChange={setRevenueAccountId}
+                />
                 <p className="mt-1 text-[11px] text-slate-400">
                   Set and forget for monthly recharges; can be changed anytime.
                 </p>
