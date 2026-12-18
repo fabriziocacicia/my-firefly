@@ -438,6 +438,7 @@ def _prepare_downgraded_file_db(db_path):
 
     from alembic import command
     from alembic.config import Config
+    from alembic.script import ScriptDirectory
     from sqlalchemy import create_engine
 
     from app.core.database import configure_sqlite_pragmas
@@ -463,9 +464,14 @@ def _prepare_downgraded_file_db(db_path):
     alembic_cfg = Config(str(backend_dir / "alembic.ini"))
     alembic_cfg.set_main_option("script_location", str(backend_dir / "migrations"))
     alembic_cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
-    command.downgrade(alembic_cfg, "0022_people_and_account_links")
 
-    return eng
+    script_dir = ScriptDirectory.from_config(alembic_cfg)
+    expected_head = script_dir.get_current_head()
+    down_rev = script_dir.get_revision(expected_head).down_revision
+    prev_rev = down_rev[0] if isinstance(down_rev, tuple) else down_rev
+
+    command.downgrade(alembic_cfg, prev_rev)
+    return expected_head, prev_rev
 
 
 def test_run_db_migrations_creates_wal_backup_before_pending_prod_upgrade_and_skips_at_head(
@@ -480,7 +486,7 @@ def test_run_db_migrations_creates_wal_backup_before_pending_prod_upgrade_and_sk
     from app.main import run_db_migrations
 
     db_path = tmp_path / "companion.db"
-    _prepare_downgraded_file_db(db_path)
+    expected_head, prev_rev = _prepare_downgraded_file_db(db_path)
 
     monkeypatch.setattr(settings, "APP_ENV", "prod")
     eng = create_engine(
@@ -494,20 +500,20 @@ def test_run_db_migrations_creates_wal_backup_before_pending_prod_upgrade_and_sk
 
         backups_dir = tmp_path / "backups"
         assert backups_dir.is_dir()
-        backups = list(backups_dir.glob("companion-*-pre-0022_people_and_account_links.db"))
+        backups = list(backups_dir.glob(f"companion-*-pre-{prev_rev}.db"))
         assert len(backups) == 1
 
         # Verify backup contains pre-migration row and pre-migration Alembic revision
         with sqlite3.connect(str(backups[0])) as bconn:
             rev = bconn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-            assert rev == "0022_people_and_account_links"
+            assert rev == prev_rev
             row = bconn.execute("SELECT name FROM company WHERE name = ?", ("Test Supermarket",)).fetchone()
             assert row == ("Test Supermarket",)
 
         # Verify live DB upgraded to head
         with sqlite3.connect(str(db_path)) as lconn:
             live_rev = lconn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-            assert live_rev == "0023_shared_subscriptions"
+            assert live_rev == expected_head
 
         # Second run at head creates no extra backup
         run_db_migrations(eng)
@@ -526,7 +532,7 @@ def test_run_db_migrations_skips_backup_in_dev_mode(tmp_path, monkeypatch):
     from app.main import run_db_migrations
 
     db_path = tmp_path / "companion.db"
-    _prepare_downgraded_file_db(db_path)
+    expected_head, _ = _prepare_downgraded_file_db(db_path)
 
     monkeypatch.setattr(settings, "APP_ENV", "dev")
     eng = create_engine(
@@ -540,7 +546,7 @@ def test_run_db_migrations_skips_backup_in_dev_mode(tmp_path, monkeypatch):
         assert not (tmp_path / "backups").exists()
         with sqlite3.connect(str(db_path)) as lconn:
             live_rev = lconn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-            assert live_rev == "0023_shared_subscriptions"
+            assert live_rev == expected_head
     finally:
         eng.dispose()
 
@@ -556,7 +562,7 @@ def test_run_db_migrations_prunes_backups_to_max_ten(tmp_path, monkeypatch):
     from app.main import run_db_migrations
 
     db_path = tmp_path / "companion.db"
-    _prepare_downgraded_file_db(db_path)
+    _, prev_rev = _prepare_downgraded_file_db(db_path)
 
     backups_dir = tmp_path / "backups"
     backups_dir.mkdir(parents=True, exist_ok=True)
@@ -586,7 +592,7 @@ def test_run_db_migrations_prunes_backups_to_max_ten(tmp_path, monkeypatch):
         # The 9 newer seeded files + the newly created backup must remain
         for kept_name in old_names[3:]:
             assert kept_name in remaining
-        assert any("pre-0022_people_and_account_links.db" in name for name in remaining)
+        assert any(f"pre-{prev_rev}.db" in name for name in remaining)
     finally:
         eng.dispose()
 
@@ -601,7 +607,7 @@ def test_run_db_migrations_aborts_upgrade_when_backup_fails(tmp_path, monkeypatc
     from app.core.database import configure_sqlite_pragmas
 
     db_path = tmp_path / "companion.db"
-    _prepare_downgraded_file_db(db_path)
+    _, prev_rev = _prepare_downgraded_file_db(db_path)
 
     def fail_backup(*args, **kwargs):
         raise OSError("disk full")
@@ -620,6 +626,52 @@ def test_run_db_migrations_aborts_upgrade_when_backup_fails(tmp_path, monkeypatc
 
         with sqlite3.connect(str(db_path)) as lconn:
             live_rev = lconn.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-            assert live_rev == "0022_people_and_account_links"
+            assert live_rev == prev_rev
     finally:
         eng.dispose()
+
+
+def test_workflows_meal_voucher_split_returns_403_when_firefly_write_is_blocked(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.core.config import settings
+    from app.core.environment import firefly_write_guard
+    from app.main import app
+    from app.services.firefly import firefly_client
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"Unexpected mutating request {request.method} {request.url}")
+
+    monkeypatch.setattr(settings, "APP_ENV", "dev")
+    firefly_write_guard.reset()
+    original_client = firefly_client._client
+    temp_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    firefly_client._client = temp_client
+    firefly_client._attach_write_guard(temp_client)
+
+    try:
+        client = TestClient(app)
+        response = client.post(
+            "/api/v1/workflows/meal-voucher-split",
+            json={
+                "purchase_date": "2026-12-18",
+                "destination_account_id": 10,
+                "destination_account_name": "Supermarket",
+                "ticket_account_id": 20,
+                "ticket_count": 2,
+                "ticket_unit_value": 5.16,
+                "card_account_id": 30,
+                "total_amount": 25.00,
+                "description": "Weekly Groceries",
+            },
+        )
+        assert response.status_code == 403
+        body = response.json()
+        assert body["code"] == "FIREFLY_READ_ONLY"
+        assert body["method"] == "POST"
+        assert body["path"] == "/api/v1/transactions"
+        assert "DEV read-only mode" in body["detail"]
+    finally:
+        firefly_write_guard.reset()
+        asyncio.run(temp_client.aclose())
+        firefly_client._client = original_client

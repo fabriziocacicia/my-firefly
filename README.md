@@ -51,8 +51,8 @@ A companion web application for **Firefly III** to track SKU-level product price
 my-firefly/
 ├── backend/                  # Python 3.13 + FastAPI + SQLModel
 │   ├── app/
-│   │   ├── api/v1/           # REST endpoints (companies, products, prices, firefly, firefly_sync, analytics, workflows, shared_subscriptions, receipts, accounts, asset_accounts, categories, music_orders, people)
-│   │   ├── core/             # Configuration, version loading & SQLite connection
+│   │   ├── api/v1/           # REST endpoints (companies, products, prices, firefly, firefly_sync, analytics, workflows, shared_subscriptions, receipts, accounts, asset_accounts, categories, music_orders, people, environment)
+│   │   ├── core/             # Configuration, runtime environment write guard, version loading & SQLite connection
 │   │   ├── models/           # SQLModel domain models (Company, AccountMetadata, AssetAccountMetadata, Product, Price, SplitMergeGroup, Tag, TagImplication, ItemFireflyAlias, FireflySyncedSplit, FireflySyncJob, Receipt, MusicOrder, Person, PersonAccountLink, SharedSubscription, SharedSubscriptionMember)
 │   │   ├── services/         # Firefly III client, backlog & async Firefly sync job workers, taxonomy DAG, voucher math, price normalization & music parsers
 │   │   └── main.py           # FastAPI entrypoint
@@ -75,14 +75,16 @@ my-firefly/
 │   ├── decisions/            # Architecture Decision Records (ADRs)
 │   └── designs/              # Architectural design specifications & sitemap
 ├── scripts/
-│   ├── check_version_sync.py # CI guard ensuring unified manifest versions
-│   └── release_changelog.py  # Extracts & promotes curated CHANGELOG.md notes
+│   ├── check_version_sync.py    # CI guard ensuring unified manifest versions
+│   ├── refresh_dev_from_prod.py # Hot WAL-safe SQLite + APFS prod-to-dev snapshot helper
+│   └── release_changelog.py     # Extracts & promotes curated CHANGELOG.md notes
 ├── AGENTS.md                 # Repository rules for coding agents (PR titles & changelog)
 ├── CHANGELOG.md              # Curated release notes (Keep a Changelog format)
 ├── releaserc.toml            # python-semantic-release v10 configuration
 ├── data/                     # Persistent storage (SQLite & Receipts)
-├── docker-compose.yml        # Docker compose for OrbStack / server
-└── .env                      # Firefly URL & Token configuration
+├── docker-compose.prod.yml   # Production stack using immutable GHCR linux/arm64 images
+├── docker-compose.yml        # Isolated dev stack (local clean build, Firefly read-only guard)
+└── .env                      # Firefly URL, token & environment configuration
 ```
 
 ---
@@ -157,7 +159,7 @@ The repository supports running **`prod`** and **`dev`** side by side on the sam
    cp .env.example .env
    ```
 2. Set `FIREFLY_URL`, `FIREFLY_TOKEN`, and `PROD_DATA_DIR` (pointing to your `prod` `./data` folder) in `.env`.
-3. Optionally refresh `dev`'s `./data` with a hot WAL-safe snapshot of `prod` (uses APFS copy-on-write `cp -cR` on macOS for receipts, or pass `--no-receipts`):
+3. Optionally refresh `dev`'s `./data` with a hot WAL-safe snapshot of `prod` (uses APFS copy-on-write `cp -cRL` on macOS for receipts, or pass `--no-receipts`):
    ```bash
    python3 scripts/refresh_dev_from_prod.py
    ```

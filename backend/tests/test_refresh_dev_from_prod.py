@@ -171,66 +171,145 @@ def test_apfs_clone_fallback_to_standard_copy_when_cp_fails(tmp_path):
 
     assert mode == "copy"
     assert len(called_cmds) == 1
-    assert called_cmds[0][:2] == ["cp", "-cR"]
+    assert called_cmds[0][:2] == ["cp", "-cRL"]
     assert (dev_receipts / "sub" / "a.png").read_bytes() == b"png-data"
     assert not (dev_receipts / "partial.tmp").exists()
 
 
-def test_prod_data_dir_resolution_precedence_cli_env_dotenv(tmp_path):
+def test_disjoint_path_guard_rejects_nested_prod_and_dev_directories(tmp_path):
     mod = _load_module()
-    repo_root = tmp_path / "repo"
-    repo_root.mkdir()
-    (repo_root / ".env").write_text(
-        '# comment\nPROD_DATA_DIR="/srv/prod/data" # inline note\n',
-        encoding="utf-8",
-    )
+    outer = tmp_path / "outer"
+    inner = outer / "nested"
+    inner.mkdir(parents=True)
+    with sqlite3.connect(str(outer / "companion.db")) as conn:
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        conn.commit()
+    with sqlite3.connect(str(inner / "companion.db")) as conn:
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        conn.commit()
 
-    # 1. CLI wins over env & .env
-    assert (
-        mod.resolve_prod_data_dir(
-            Path("/cli/prod"), repo_root, environ={"PROD_DATA_DIR": "/env/prod"}
-        )
-        == Path("/cli/prod")
-    )
-    # 2. Env wins over .env
-    assert (
-        mod.resolve_prod_data_dir(None, repo_root, environ={"PROD_DATA_DIR": "/env/prod"})
-        == Path("/env/prod")
-    )
-    # 3. .env fallback
-    assert mod.resolve_prod_data_dir(None, repo_root, environ={}) == Path("/srv/prod/data")
+    # dev inside prod
+    with pytest.raises(ValueError, match="disjoint"):
+        mod.refresh_dev_from_prod(prod_data=outer, dev_data=inner)
 
-    # 4. Unset everywhere raises ValueError
-    empty_repo = tmp_path / "empty_repo"
-    empty_repo.mkdir()
-    with pytest.raises(ValueError, match="PROD_DATA_DIR"):
-        mod.resolve_prod_data_dir(None, empty_repo, environ={})
+    # prod inside dev
+    with pytest.raises(ValueError, match="disjoint"):
+        mod.refresh_dev_from_prod(prod_data=inner, dev_data=outer)
 
 
-def test_cli_main_exit_codes(tmp_path):
+def test_symlinked_prod_receipts_and_broken_dev_symlink_are_cloned_safely(tmp_path):
     mod = _load_module()
+    real_receipts = tmp_path / "real_receipts"
+    (real_receipts / "2026").mkdir(parents=True)
+    prod_img = real_receipts / "2026" / "r1.jpg"
+    prod_img.write_bytes(b"prod-bytes")
+
     prod_data = tmp_path / "prod_data"
     dev_data = tmp_path / "dev_data"
     prod_data.mkdir()
+    dev_data.mkdir()
+    with sqlite3.connect(str(prod_data / "companion.db")) as conn:
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        conn.commit()
+
+    # prod/receipts is a symlink to real_receipts; dev/receipts is a broken symlink
+    (prod_data / "receipts").symlink_to(real_receipts)
+    (dev_data / "receipts").symlink_to(tmp_path / "nonexistent_target")
+
+    result = mod.refresh_dev_from_prod(prod_data=prod_data, dev_data=dev_data)
+
+    dev_receipts = dev_data / "receipts"
+    assert not dev_receipts.is_symlink()
+    assert dev_receipts.is_dir()
+    assert (dev_receipts / "2026" / "r1.jpg").read_bytes() == b"prod-bytes"
+    assert result.receipts_mode in {"apfs", "copy"}
+
+    # Writing/deleting inside dev/receipts must not touch real_receipts
+    (dev_receipts / ".gitkeep").write_text("dev-only", encoding="utf-8")
+    assert not (real_receipts / ".gitkeep").exists()
+    (dev_receipts / "2026" / "r1.jpg").unlink()
+    assert prod_img.read_bytes() == b"prod-bytes"
+
+
+def test_prod_data_dir_resolution_precedence_cli_env_dotenv(tmp_path, monkeypatch):
+    mod = _load_module()
+    repo_root = tmp_path / "repo"
+    cwd_dir = tmp_path / "caller_cwd"
+    repo_root.mkdir()
+    cwd_dir.mkdir()
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    (repo_root / ".env").write_text(
+        '# comment\nPROD_DATA_DIR="/first/path"\nPROD_DATA_DIR="~/prod/data" # override wins\n',
+        encoding="utf-8",
+    )
+
+    # 1. CLI wins over env & .env (relative CLI resolves against cwd, not repo_root)
+    assert (
+        mod.resolve_prod_data_dir(
+            Path("rel-prod"),
+            repo_root,
+            environ={"PROD_DATA_DIR": "/env/prod"},
+            cwd=cwd_dir,
+        )
+        == cwd_dir / "rel-prod"
+    )
+    # 2. Env wins over .env
+    assert (
+        mod.resolve_prod_data_dir(
+            None,
+            repo_root,
+            environ={"PROD_DATA_DIR": "~/env-prod"},
+            cwd=cwd_dir,
+        )
+        == fake_home / "env-prod"
+    )
+    # 3. .env fallback expands tilde and uses last matching key
+    assert (
+        mod.resolve_prod_data_dir(None, repo_root, environ={}, cwd=cwd_dir)
+        == fake_home / "prod" / "data"
+    )
+
+    # 4. Relative .env PROD_DATA_DIR resolves against repo_root
+    (repo_root / ".env").write_text("PROD_DATA_DIR=../prod/data\n", encoding="utf-8")
+    assert (
+        mod.resolve_prod_data_dir(None, repo_root, environ={}, cwd=cwd_dir)
+        == repo_root / "../prod/data"
+    )
+
+    # 5. Unset everywhere raises ValueError
+    empty_repo = tmp_path / "empty_repo"
+    empty_repo.mkdir()
+    with pytest.raises(ValueError, match="PROD_DATA_DIR"):
+        mod.resolve_prod_data_dir(None, empty_repo, environ={}, cwd=cwd_dir)
+
+
+def test_cli_main_exit_codes_and_tilde_expansion(tmp_path, monkeypatch):
+    mod = _load_module()
+    fake_home = tmp_path / "home"
+    prod_data = fake_home / "my-firefly-prod" / "data"
+    repo_root = tmp_path / "dev_repo"
+    prod_data.mkdir(parents=True)
+    repo_root.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
 
     with sqlite3.connect(str(prod_data / "companion.db")) as conn:
         conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
         conn.commit()
 
+    (repo_root / ".env").write_text("PROD_DATA_DIR=~/my-firefly-prod/data\n", encoding="utf-8")
+
     assert (
         mod.main(
-            [
-                "--prod-data",
-                str(prod_data),
-                "--dev-data",
-                str(dev_data),
-                "--no-receipts",
-            ],
-            repo_root=tmp_path,
+            ["--no-receipts"],
+            repo_root=repo_root,
+            cwd=tmp_path,
         )
         == 0
     )
-    assert (dev_data / "companion.db").is_file()
+    assert (repo_root / "data" / "companion.db").is_file()
 
     # Overlapping paths return exit code 1
     assert (
@@ -241,7 +320,8 @@ def test_cli_main_exit_codes(tmp_path):
                 "--dev-data",
                 str(prod_data),
             ],
-            repo_root=tmp_path,
+            repo_root=repo_root,
+            cwd=tmp_path,
         )
         == 1
     )

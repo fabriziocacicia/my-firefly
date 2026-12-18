@@ -4,7 +4,7 @@
 - **PR:** [#104](https://github.com/fabriziocacicia/my-firefly/pull/104) (`chore(env): isolate prod (GHCR) and dev environments with Firefly read-only guard`)
 - **Prerequisite CI PR:** [#106](https://github.com/fabriziocacicia/my-firefly/pull/106) (merged — publishes `linux/arm64` GHCR images on release)
 - **Idea One-Pager:** [`docs/ideas/issue-94-isolated-dev-prod-environments.md`](../ideas/issue-94-isolated-dev-prod-environments.md)
-- **Status:** Proposed (awaiting approval)
+- **Status:** Implemented
 
 ---
 
@@ -113,7 +113,7 @@ Single-worker in-memory state manager (no database persistence so restarts alway
     }
     ```
 - **Async Sync Jobs (`backend/app/services/firefly_sync_jobs.py`):**
-  - `_rewrite_firefly_transaction_group` and `_run_firefly_sync_job` catch `FireflyWriteBlockedError` explicitly, surface `exc.message` as the failed transaction/job error, and never mark splits as synced in SQLite.
+  - `_rewrite_single_firefly_transaction` and `_run_firefly_sync_job` catch `FireflyWriteBlockedError` explicitly, surface `exc.message` as the failed transaction/job error, and never mark splits as synced in SQLite.
 
 ---
 
@@ -149,7 +149,7 @@ Files: `frontend/src/components/DevEnvironmentBanner.tsx`, `frontend/src/App.tsx
 - `DevEnvironmentBanner` mounted above `<Navbar />` inside `App.tsx`:
   - Fetches `api.environment.getStatus()` on mount; renders nothing until loaded and renders nothing whenever `app_env !== 'dev'`.
   - Sets `document.title = '[DEV] Firefly Companion Hub'` while `app_env === 'dev'` (restoring the previous title on unmount).
-  - Sticky top strip above `Navbar` (`z-[60]` so it stays visible above sticky `Navbar` `z-50` without obstructing modal backdrops):
+  - Wrapped together with `<Navbar />` inside a shared sticky top container (`sticky top-0 z-50` in `App.tsx`) so both bars stay stacked cleanly without overlapping each other or covering modal backdrops:
     - **Read-only (`firefly_writes_enabled === false`):** high-contrast amber surface (`bg-amber-400 text-amber-950 border-b border-amber-500`), badge `DEV`, status text `Firefly: Read-Only`, action button `Enable Writes (15m)`.
     - **Writes unlocked (`firefly_writes_enabled === true`):** high-contrast rose/red surface (`bg-rose-600 text-white border-b border-rose-700`), badge `DEV`, status text `Firefly: WRITES ENABLED`, live `MM:SS` countdown calculated every second from `firefly_writes_expires_at`, action button `Lock Now`.
   - When the countdown reaches `00:00`, automatically calls `api.environment.getStatus()` to confirm lock state and revert to the amber read-only bar.
@@ -183,14 +183,14 @@ Standalone Python 3 stdlib script executed on the Mac-server host inside the `de
   - `--no-receipts`: skip cloning `receipts/`.
 - **Safety guardrails (hard fail, exit code 1):**
   - Resolves `prod_data`, `dev_data`, `prod_db`, and `dev_db` via `Path.resolve()`.
-  - Refuses to run if `prod_data == dev_data` or `prod_db == dev_db` (catches symlinks/relative paths pointing to `prod`).
+  - Refuses to run if `prod_data == dev_data`, either directory contains the other (`is_relative_to`), or `prod_db == dev_db` (catches symlinks/nested/relative paths pointing to `prod`).
   - Refuses to run if `prod_db` does not exist or is not a file.
 - **WAL-safe hot SQLite snapshot:**
   - Connects read-only/safely to `prod_db` (`sqlite3.connect(..., timeout=5.0)`) and runs `src.backup(dst)` into a temp file in `dev_data`, atomically replacing `dev_db` via `os.replace`.
   - Removes stale `dev_db-wal` and `dev_db-shm` files from `dev_data` so SQLite opens the fresh snapshot cleanly.
 - **Receipts cloning (unless `--no-receipts`):**
-  - If `prod_data / "receipts"` exists, replaces `dev_data / "receipts"` (staging inside a temp directory under `dev_data` and preserving `.gitkeep`) using macOS `cp -cR` when `sys.platform == "darwin"` for zero-byte APFS CoW clones, with automatic fallback to `shutil.copytree` if `cp -cR` returns non-zero (e.g., cross-volume). Never writes inside `prod_data`.
-- Prints a concise summary (DB size, receipts mode: `APFS clone (cp -cR)` / `standard copy` / `skipped`) and reminds the user to restart `dev` backend if already running (`docker compose restart backend`).
+  - If `prod_data / "receipts"` exists, resolves its target and replaces `dev_data / "receipts"` (staging inside a temp directory under `dev_data` and preserving `.gitkeep`) using macOS `cp -cRL` (dereferencing symlinks) when `sys.platform == "darwin"` for zero-byte APFS CoW clones, with automatic fallback to `shutil.copytree` if `cp -cRL` returns non-zero (e.g., cross-volume). Never writes inside `prod_data`.
+- Prints a concise summary (DB size, receipts mode: `APFS clone (cp -cRL)` / `standard copy` / `skipped`) and reminds the user to restart `dev` backend if already running (`docker compose restart backend`).
 
 ---
 

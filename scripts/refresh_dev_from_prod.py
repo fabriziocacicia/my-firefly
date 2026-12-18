@@ -26,11 +26,21 @@ class RefreshResult:
     receipts_mode: str
 
 
+def _is_disjoint(path_a: Path, path_b: Path) -> bool:
+    """Return True iff neither resolved path equals or contains the other."""
+    return not (
+        path_a == path_b
+        or path_a.is_relative_to(path_b)
+        or path_b.is_relative_to(path_a)
+    )
+
+
 def parse_dotenv_value(env_file: Path, key: str) -> Optional[str]:
-    """Read an unexported KEY=value entry from a .env file without mutating os.environ."""
+    """Read the last matching KEY=value entry from a .env file without mutating os.environ."""
     if not env_file.is_file():
         return None
 
+    matched: Optional[str] = None
     for raw_line in env_file.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
@@ -49,30 +59,40 @@ def parse_dotenv_value(env_file: Path, key: str) -> Optional[str]:
             quote = value[0]
             end_idx = value.find(quote, 1)
             if end_idx != -1:
-                return value[1:end_idx]
+                matched = value[1:end_idx]
+                continue
         if " #" in value:
             value = value.split(" #", 1)[0].strip()
-        return value
+        matched = value
 
-    return None
+    return matched
+
+
+def _resolve_user_path(raw_path: Path | str, relative_base: Path) -> Path:
+    expanded = Path(raw_path).expanduser()
+    if expanded.is_absolute():
+        return expanded
+    return relative_base / expanded
 
 
 def resolve_prod_data_dir(
     cli_prod_data: Optional[Path],
     repo_root: Path,
     environ: Mapping[str, str] = os.environ,
+    cwd: Optional[Path] = None,
 ) -> Path:
     """Resolve prod data directory from CLI flag, environment variable, or .env."""
+    working_dir = cwd or Path.cwd()
     if cli_prod_data is not None:
-        return cli_prod_data
+        return _resolve_user_path(cli_prod_data, working_dir)
 
     env_val = environ.get("PROD_DATA_DIR", "").strip()
     if env_val:
-        return Path(env_val)
+        return _resolve_user_path(env_val, working_dir)
 
     dotenv_val = parse_dotenv_value(repo_root / ".env", "PROD_DATA_DIR")
     if dotenv_val:
-        return Path(dotenv_val)
+        return _resolve_user_path(dotenv_val, repo_root)
 
     raise ValueError(
         "PROD_DATA_DIR is not set. Pass --prod-data <path>, export PROD_DATA_DIR, "
@@ -85,15 +105,16 @@ def validate_disjoint_paths(
     dev_data: Path,
     db_name: str = DEFAULT_DB_NAME,
 ) -> tuple[Path, Path]:
-    """Resolve prod/dev DB paths and reject overlapping directories or missing prod DB."""
+    """Resolve prod/dev DB paths and reject overlapping/nested directories or missing prod DB."""
     resolved_prod_data = prod_data.expanduser().resolve()
     resolved_dev_data = dev_data.expanduser().resolve()
     resolved_prod_db = (resolved_prod_data / db_name).resolve()
     resolved_dev_db = (resolved_dev_data / db_name).resolve()
 
-    if resolved_prod_data == resolved_dev_data or resolved_prod_db == resolved_dev_db:
+    if not _is_disjoint(resolved_prod_data, resolved_dev_data) or resolved_prod_db == resolved_dev_db:
         raise ValueError(
-            f"Refusing to refresh: prod and dev paths are not disjoint ({resolved_prod_data})."
+            f"Refusing to refresh: prod and dev paths are not disjoint "
+            f"({resolved_prod_data} vs {resolved_dev_data})."
         )
 
     if not resolved_prod_db.is_file():
@@ -109,22 +130,24 @@ def backup_sqlite_database(prod_db: Path, dev_db: Path) -> int:
     os.close(fd)
     tmp_path = Path(tmp_name)
 
-    src_conn: Optional[sqlite3.Connection] = None
-    dst_conn: Optional[sqlite3.Connection] = None
     try:
-        src_conn = sqlite3.connect(str(prod_db), timeout=5.0)
-        dst_conn = sqlite3.connect(str(tmp_path), timeout=5.0)
-        src_conn.backup(dst_conn)
+        src_conn: Optional[sqlite3.Connection] = None
+        dst_conn: Optional[sqlite3.Connection] = None
+        try:
+            src_conn = sqlite3.connect(str(prod_db), timeout=5.0)
+            dst_conn = sqlite3.connect(str(tmp_path), timeout=5.0)
+            src_conn.backup(dst_conn)
+        finally:
+            if dst_conn is not None:
+                dst_conn.close()
+            if src_conn is not None:
+                src_conn.close()
+
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, dev_db)
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
-    finally:
-        if dst_conn is not None:
-            dst_conn.close()
-        if src_conn is not None:
-            src_conn.close()
-
-    os.replace(tmp_path, dev_db)
 
     for sidecar_suffix in ("-wal", "-shm"):
         sidecar = Path(f"{dev_db}{sidecar_suffix}")
@@ -143,6 +166,14 @@ def clone_receipts_dir(
     if not prod_receipts.is_dir():
         return "skipped"
 
+    resolved_prod_receipts = prod_receipts.resolve()
+    resolved_dev_receipts = dev_receipts.resolve()
+    if not _is_disjoint(resolved_prod_receipts, resolved_dev_receipts):
+        raise ValueError(
+            f"Refusing to clone receipts: prod and dev receipt paths are not disjoint "
+            f"({resolved_prod_receipts} vs {resolved_dev_receipts})."
+        )
+
     dev_receipts.parent.mkdir(parents=True, exist_ok=True)
     preserve_gitkeep = (dev_receipts / ".gitkeep").exists()
 
@@ -156,27 +187,36 @@ def clone_receipts_dir(
         cloned = False
         if target_platform == "darwin":
             proc = run_cmd(
-                ["cp", "-cR", str(prod_receipts), str(stage_receipts)],
+                ["cp", "-cRL", str(resolved_prod_receipts), str(stage_receipts)],
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            if proc.returncode == 0 and stage_receipts.is_dir():
+            if proc.returncode == 0 and not stage_receipts.is_symlink() and stage_receipts.is_dir():
                 cloned = True
                 mode = "apfs"
             else:
-                shutil.rmtree(stage_receipts, ignore_errors=True)
+                if stage_receipts.is_symlink():
+                    stage_receipts.unlink(missing_ok=True)
+                else:
+                    shutil.rmtree(stage_receipts, ignore_errors=True)
 
         if not cloned:
-            shutil.copytree(prod_receipts, stage_receipts, symlinks=False)
+            shutil.copytree(resolved_prod_receipts, stage_receipts, symlinks=False)
             mode = "copy"
 
         if preserve_gitkeep and not (stage_receipts / ".gitkeep").exists():
             (stage_receipts / ".gitkeep").touch()
 
-        if dev_receipts.exists():
+        had_dev_receipts = dev_receipts.exists() or dev_receipts.is_symlink()
+        if had_dev_receipts:
             os.replace(dev_receipts, old_backup)
-        os.replace(stage_receipts, dev_receipts)
+        try:
+            os.replace(stage_receipts, dev_receipts)
+        except Exception:
+            if had_dev_receipts and (old_backup.exists() or old_backup.is_symlink()):
+                os.replace(old_backup, dev_receipts)
+            raise
     finally:
         shutil.rmtree(stage_root, ignore_errors=True)
 
@@ -245,17 +285,19 @@ def build_parser() -> argparse.ArgumentParser:
 def main(
     argv: Optional[Sequence[str]] = None,
     repo_root: Optional[Path] = None,
+    cwd: Optional[Path] = None,
 ) -> int:
     resolved_root = repo_root or Path(__file__).resolve().parents[1]
+    working_dir = cwd or Path.cwd()
     args = build_parser().parse_args(argv)
 
     try:
-        prod_data = resolve_prod_data_dir(args.prod_data, resolved_root)
-        if not prod_data.is_absolute():
-            prod_data = resolved_root / prod_data
-        dev_data = args.dev_data if args.dev_data is not None else resolved_root / "data"
-        if not dev_data.is_absolute():
-            dev_data = resolved_root / dev_data
+        prod_data = resolve_prod_data_dir(args.prod_data, resolved_root, cwd=working_dir)
+        dev_data = (
+            _resolve_user_path(args.dev_data, working_dir)
+            if args.dev_data is not None
+            else resolved_root / "data"
+        )
 
         result = refresh_dev_from_prod(
             prod_data=prod_data,
@@ -268,7 +310,7 @@ def main(
         return 1
 
     receipts_label = {
-        "apfs": "APFS clone (cp -cR)",
+        "apfs": "APFS clone (cp -cRL)",
         "copy": "standard copy",
         "skipped": "skipped",
     }.get(result.receipts_mode, result.receipts_mode)

@@ -26,7 +26,7 @@ export const DevEnvironmentBanner: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [remainingSeconds, setRemainingSeconds] = useState(0);
-  const expiryRefreshTriggeredRef = useRef(false);
+  const refreshInFlightRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -68,7 +68,7 @@ export const DevEnvironmentBanner: React.FC = () => {
       !status.firefly_writes_expires_at
     ) {
       setRemainingSeconds(0);
-      expiryRefreshTriggeredRef.current = false;
+      refreshInFlightRef.current = false;
       return;
     }
 
@@ -78,8 +78,8 @@ export const DevEnvironmentBanner: React.FC = () => {
     const syncTimer = () => {
       const nextRemaining = computeRemainingSeconds(expiresAtIso);
       setRemainingSeconds(nextRemaining);
-      if (nextRemaining <= 0 && !expiryRefreshTriggeredRef.current) {
-        expiryRefreshTriggeredRef.current = true;
+      if (nextRemaining <= 0 && !refreshInFlightRef.current) {
+        refreshInFlightRef.current = true;
         api.environment
           .getStatus()
           .then((fresh) => {
@@ -88,13 +88,15 @@ export const DevEnvironmentBanner: React.FC = () => {
             }
           })
           .catch(() => {
-            // Allow retry on next interval if transient.
-            expiryRefreshTriggeredRef.current = false;
+            // Retry on next interval tick if transient.
+          })
+          .finally(() => {
+            refreshInFlightRef.current = false;
           });
       }
     };
 
-    expiryRefreshTriggeredRef.current = false;
+    refreshInFlightRef.current = false;
     syncTimer();
     const intervalId = window.setInterval(syncTimer, 1000);
 
@@ -191,8 +193,8 @@ export const DevEnvironmentBanner: React.FC = () => {
           disabled={isSubmitting}
           className={
             writesEnabled
-              ? 'px-2.5 py-1 rounded-md font-semibold bg-white text-rose-700 hover:bg-rose-50 disabled:opacity-60 transition-colors cursor-pointer'
-              : 'px-2.5 py-1 rounded-md font-semibold bg-amber-950 text-amber-50 hover:bg-amber-900 disabled:opacity-60 transition-colors cursor-pointer'
+              ? 'px-2.5 py-1 rounded-md font-semibold bg-white text-rose-700 hover:bg-rose-50 disabled:opacity-60 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-white focus-visible:ring-offset-rose-600'
+              : 'px-2.5 py-1 rounded-md font-semibold bg-amber-950 text-amber-50 hover:bg-amber-900 disabled:opacity-60 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-amber-950 focus-visible:ring-offset-amber-400'
           }
         >
           {writesEnabled ? 'Lock Now' : `Enable Writes (${status.auto_relock_minutes}m)`}

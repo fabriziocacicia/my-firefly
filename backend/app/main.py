@@ -49,23 +49,23 @@ def _create_sqlite_pre_migration_backup(
     backup_path = backups_dir / filename
     tmp_path = backups_dir / f".{filename}.tmp"
 
-    src_conn: Optional[sqlite3.Connection] = None
-    dst_conn: Optional[sqlite3.Connection] = None
     try:
-        src_conn = sqlite3.connect(str(db_path), timeout=5.0)
-        dst_conn = sqlite3.connect(str(tmp_path), timeout=5.0)
-        src_conn.backup(dst_conn)
-    except Exception:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-        raise
-    finally:
-        if dst_conn is not None:
-            dst_conn.close()
-        if src_conn is not None:
-            src_conn.close()
+        src_conn: Optional[sqlite3.Connection] = None
+        dst_conn: Optional[sqlite3.Connection] = None
+        try:
+            src_conn = sqlite3.connect(str(db_path), timeout=5.0)
+            dst_conn = sqlite3.connect(str(tmp_path), timeout=5.0)
+            src_conn.backup(dst_conn)
+        finally:
+            if dst_conn is not None:
+                dst_conn.close()
+            if src_conn is not None:
+                src_conn.close()
 
-    os.replace(tmp_path, backup_path)
+        os.replace(tmp_path, backup_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
     existing_backups = sorted(
         backups_dir.glob("companion-*.db"),

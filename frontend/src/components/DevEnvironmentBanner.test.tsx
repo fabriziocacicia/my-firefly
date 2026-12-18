@@ -160,6 +160,44 @@ describe('DevEnvironmentBanner', () => {
     expect(getCount).toBe(2);
   });
 
+  it('retries status sync when server still reports writes enabled past client 00:00', async () => {
+    const expiredUnlocked: EnvironmentStatus = {
+      app_env: 'dev',
+      firefly_writes_enabled: true,
+      firefly_writes_expires_at: new Date(Date.now() - 500).toISOString(),
+      auto_relock_minutes: 15,
+    };
+    const relocked: EnvironmentStatus = {
+      app_env: 'dev',
+      firefly_writes_enabled: false,
+      firefly_writes_expires_at: null,
+      auto_relock_minutes: 15,
+    };
+
+    let getCount = 0;
+    spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/environment') {
+        getCount += 1;
+        // 1st: initial load (expired on client clock)
+        // 2nd: first 00:00 poll still sees unlocked due to server/client skew
+        // 3rd: next 1s interval tick sees server relocked
+        return jsonResponse(getCount < 3 ? expiredUnlocked : relocked);
+      }
+      throw new Error(`Unexpected fetch ${url}`);
+    });
+
+    render(<DevEnvironmentBanner />);
+
+    await waitFor(
+      () => {
+        expect(screen.getByText('Firefly: Read-Only')).toBeTruthy();
+      },
+      { timeout: 2500 }
+    );
+    expect(getCount).toBeGreaterThanOrEqual(3);
+  });
+
   it('shows inline error and re-enables button if toggle fails', async () => {
     const devStatus: EnvironmentStatus = {
       app_env: 'dev',
