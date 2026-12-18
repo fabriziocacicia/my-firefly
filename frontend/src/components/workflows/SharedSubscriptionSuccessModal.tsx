@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef } from 'react';
+import React, { useId, useRef } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
@@ -6,6 +6,7 @@ import {
   X,
 } from 'lucide-react';
 import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import { SharedSubscription, SubscriptionExecuteResponse } from '../../types';
 import { formatCents } from './subscriptionUtils';
 
@@ -15,9 +16,6 @@ export interface SharedSubscriptionSuccessModalProps {
   subscription?: SharedSubscription | null;
   onClose: () => void;
 }
-
-const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export const SharedSubscriptionSuccessModal: React.FC<SharedSubscriptionSuccessModalProps> = ({
   displayName,
@@ -29,42 +27,7 @@ export const SharedSubscriptionSuccessModal: React.FC<SharedSubscriptionSuccessM
   const dialogRef = useRef<HTMLDivElement>(null);
   const doneButtonRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    const previousFocus =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    doneButtonRef.current?.focus();
-    return () => {
-      if (previousFocus && previousFocus.isConnected) {
-        previousFocus.focus();
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) {
-        onClose();
-        return;
-      }
-      if (e.key === 'Tab' && !e.defaultPrevented && dialogRef.current) {
-        const focusables = Array.from(
-          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
-        ).filter((el) => el.offsetParent !== null || el === document.activeElement);
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  useModalKeyboard({ dialogRef, onClose, initialFocusRef: doneButtonRef });
 
   const hasMixedCreditConfigured = Boolean(
     subscription?.supports_mixed_credit && subscription.credit_asset_account_id !== null

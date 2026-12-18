@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { AlertCircle, Cloud, Coins, Music2, Save, Wallet, X } from 'lucide-react';
 import { api } from '../../api/client';
 import {
@@ -8,6 +8,7 @@ import {
   SharedSubscription,
 } from '../../types';
 import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import { CategoryCombobox } from '../common/CategoryCombobox';
 import { PortalSelect, PortalSelectOption } from '../common/PortalSelect';
 import { StoreCombobox } from '../common/StoreCombobox';
@@ -34,9 +35,6 @@ export interface SharedSubscriptionConfigModalProps {
   onClose: () => void;
   onSaved: (updated: SharedSubscription) => void;
 }
-
-const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigModalProps> = ({
   subscription,
@@ -89,40 +87,7 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const previousFocus =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    totalInputRef.current?.focus();
-    return () => {
-      previousFocus?.focus?.();
-    };
-  }, []);
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !saving) {
-        onClose();
-        return;
-      }
-      if (e.key === 'Tab' && !e.defaultPrevented && dialogRef.current) {
-        const focusables = Array.from(
-          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
-        ).filter((el) => el.offsetParent !== null || el === document.activeElement);
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose, saving]);
+  useModalKeyboard({ dialogRef, onClose, disabled: saving, initialFocusRef: totalInputRef });
 
   const activeBills = bills.filter((b) => b.active !== false);
   const billOptions = [...activeBills];
