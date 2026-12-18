@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Package, RefreshCw } from 'lucide-react';
 import { api } from '../../api/client';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import {
   Brand,
   FireflyCategoryBrief,
@@ -63,7 +65,8 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
   const [pendingPropagationProduct, setPendingPropagationProduct] = useState<Product | null>(null);
   const [propagating, setPropagating] = useState(false);
   const [propagationNotice, setPropagationNotice] = useState<string | null>(null);
-  const backdropPressed = useRef(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
 
   const initialTagNamesKey = initialTagNames.join('\0');
 
@@ -172,14 +175,15 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
     [name, activeBrandName, saleMode, packCount, unitSize, defaultUnit]
   );
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
+  const busy = submitting || propagating;
+  const backdropHandlers = useModalBackdropClose({ onClose, disabled: busy });
+  useModalKeyboard({
+    dialogRef,
+    onClose,
+    isOpen,
+    disabled: busy,
+    initialFocusRef: nameInputRef,
+  });
 
   if (!isOpen) return null;
 
@@ -288,25 +292,13 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      onPointerDown={e => {
-        backdropPressed.current = e.target === e.currentTarget;
-      }}
-      onPointerUp={e => {
-        const releaseTarget = e.pointerType === 'touch' || e.pointerType === 'pen'
-          ? document.elementFromPoint(e.clientX, e.clientY)
-          : e.target;
-        backdropPressed.current &&= releaseTarget === e.currentTarget;
-      }}
-      onPointerCancel={() => {
-        backdropPressed.current = false;
-      }}
-      onClick={e => {
-        if (backdropPressed.current && e.target === e.currentTarget) onClose();
-        backdropPressed.current = false;
-      }}
+      {...backdropHandlers}
       className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
     >
-      <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200 max-h-[90vh] overflow-y-auto">
+      <div
+        ref={dialogRef}
+        className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200 max-h-[90vh] overflow-y-auto"
+      >
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center space-x-2">
             <Package className="w-5 h-5 text-blue-600" />
@@ -385,7 +377,7 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
               <input
                 type="text"
                 required
-                autoFocus
+                ref={nameInputRef}
                 value={name}
                 onChange={e => setName(e.target.value)}
                 placeholder="e.g. Fusilli Integrali Bio, Uova Bio, Mele Rosse"

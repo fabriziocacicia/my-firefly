@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Flame, GitMerge, ThumbsUp, Undo2, X } from 'lucide-react';
 import { api } from '../../api/client';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import { DealAnalysis, PriceRecord, Product } from '../../types';
 import { ProductPriceChart } from '../charts/ProductPriceChart';
 import {
@@ -222,6 +224,15 @@ export const PriceHistoryModal: React.FC<PriceHistoryModalProps> = ({
 
   const isMutating = mergingSplits || unmergingGroupId !== null;
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const backdropHandlers = useModalBackdropClose({ onClose, disabled: isMutating });
+  useModalKeyboard({
+    dialogRef,
+    onClose,
+    isOpen: isOpen && product !== null,
+    disabled: isMutating,
+  });
+
   if (!isOpen || !product) {
     return null;
   }
@@ -298,12 +309,13 @@ export const PriceHistoryModal: React.FC<PriceHistoryModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      onClick={e => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      {...backdropHandlers}
       className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
     >
-      <div className="relative bg-white rounded-2xl max-w-3xl w-full shadow-xl border border-slate-200 max-h-[85vh] flex flex-col overflow-hidden">
+      <div
+        ref={dialogRef}
+        className="relative bg-white rounded-2xl max-w-3xl w-full shadow-xl border border-slate-200 max-h-[85vh] flex flex-col overflow-hidden"
+      >
         <div className="flex items-start justify-between px-6 pt-5 pb-3.5 border-b border-slate-100 shrink-0">
           <div>
             <h2 className="text-lg font-bold text-slate-900">{product.name}</h2>

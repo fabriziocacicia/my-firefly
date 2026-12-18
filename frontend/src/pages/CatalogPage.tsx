@@ -15,6 +15,8 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { useModalBackdropClose } from '../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../hooks/useModalKeyboard';
 import { StoreCombobox } from '../components/common/StoreCombobox';
 import { CatalogAnalyticsTab } from '../components/catalog/CatalogAnalyticsTab';
 import { FireflyBacklogTab } from '../components/catalog/FireflyBacklogTab';
@@ -259,17 +261,18 @@ export const CatalogPage: React.FC = () => {
     }
   };
 
-  useEffect(() => {
-    if (!showPriceModal && !showHistoryModal) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setShowPriceModal(false);
-        setShowHistoryModal(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showPriceModal, showHistoryModal]);
+  const closePriceModal = useCallback(() => setShowPriceModal(false), []);
+  const priceDialogRef = useRef<HTMLDivElement>(null);
+  const priceBackdropHandlers = useModalBackdropClose({
+    onClose: closePriceModal,
+    disabled: savingPrice,
+  });
+  useModalKeyboard({
+    dialogRef: priceDialogRef,
+    onClose: closePriceModal,
+    isOpen: showPriceModal && selectedProduct !== null,
+    disabled: savingPrice,
+  });
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
@@ -685,12 +688,13 @@ export const CatalogPage: React.FC = () => {
         <div
           role="dialog"
           aria-modal="true"
-          onClick={e => {
-            if (e.target === e.currentTarget) setShowPriceModal(false);
-          }}
+          {...priceBackdropHandlers}
           className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200">
+          <div
+            ref={priceDialogRef}
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200"
+          >
             <h2 className="text-lg font-bold text-slate-900">
               Log Price for {selectedProduct.name}
             </h2>

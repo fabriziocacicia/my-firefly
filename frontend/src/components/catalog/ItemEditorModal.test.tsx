@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { api } from '../../api/client';
+import { Product } from '../../types';
 import { ItemEditorModal } from './ItemEditorModal';
 
 describe('ItemEditorModal', () => {
@@ -76,5 +77,40 @@ describe('ItemEditorModal', () => {
     } finally {
       elementFromPoint.mockRestore();
     }
+  });
+
+  it('focuses the name input on open and ignores Escape and backdrop while saving', async () => {
+    let resolveCreate: ((product: Product) => void) | undefined;
+    vi.spyOn(api.products, 'create').mockReturnValue(
+      new Promise<Product>(resolve => {
+        resolveCreate = resolve;
+      })
+    );
+    const onClose = vi.fn();
+    await act(async () => {
+      render(<ItemEditorModal isOpen onClose={onClose} onSaved={vi.fn()} />);
+    });
+
+    const backdrop = screen.getByRole('dialog');
+    const input = screen.getByPlaceholderText(/Fusilli Integrali Bio/);
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledOnce();
+
+    fireEvent.change(input, { target: { value: 'Pasta' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Item' }));
+    expect(screen.getByRole('button', { name: 'Saving...' })).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.pointerDown(backdrop);
+    fireEvent.pointerUp(backdrop);
+    fireEvent.click(backdrop);
+    expect(onClose).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      resolveCreate?.({ id: 1, name: 'Pasta' } as Product);
+    });
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 });

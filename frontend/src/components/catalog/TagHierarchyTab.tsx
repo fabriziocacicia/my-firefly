@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useCallback, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -9,6 +9,8 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../../api/client';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import {
   FireflySyncJob,
   ImplicationImpactResponse,
@@ -78,22 +80,23 @@ export const TagHierarchyTab: React.FC<TagHierarchyTabProps> = ({
 
   const tagsById = useMemo(() => new Map(tags.map(t => [t.id, t])), [tags]);
 
-  const closeImpactModal = () => {
+  const closeImpactModal = useCallback(() => {
     setPendingImpact(null);
     setRuleApplied(false);
     setModalError(null);
-  };
+  }, []);
 
-  useEffect(() => {
-    if (!pendingImpact) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !applyingImpact) {
-        closeImpactModal();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pendingImpact, applyingImpact]);
+  const impactDialogRef = useRef<HTMLDivElement>(null);
+  const impactBackdropHandlers = useModalBackdropClose({
+    onClose: closeImpactModal,
+    disabled: applyingImpact,
+  });
+  useModalKeyboard({
+    dialogRef: impactDialogRef,
+    onClose: closeImpactModal,
+    isOpen: pendingImpact !== null,
+    disabled: applyingImpact,
+  });
 
   const handleSyncTags = async () => {
     setSyncing(true);
@@ -481,14 +484,13 @@ export const TagHierarchyTab: React.FC<TagHierarchyTabProps> = ({
           role="dialog"
           aria-modal="true"
           aria-labelledby={modalTitleId}
-          onClick={e => {
-            if (e.target === e.currentTarget && !applyingImpact) {
-              closeImpactModal();
-            }
-          }}
+          {...impactBackdropHandlers}
           className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200 space-y-4">
+          <div
+            ref={impactDialogRef}
+            className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl border border-slate-200 space-y-4"
+          >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-2.5">
                 <div className="p-2 rounded-lg bg-amber-50 text-amber-700 shrink-0">

@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import { isSyncJobActive } from '../../hooks/useFireflySyncJobs';
+import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
+import { useModalKeyboard } from '../../hooks/useModalKeyboard';
 import { AliasScope, FireflySyncJob, Product } from '../../types';
 import { formatProductBadge } from '../workbench/productUtils';
 import { filterLinkModalProducts } from './backlogProductSearch';
@@ -39,6 +41,16 @@ export const BacklogLinkModal: React.FC<BacklogLinkModalProps> = ({
 
   const productsRef = useRef(products);
   productsRef.current = products;
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const backdropHandlers = useModalBackdropClose({ onClose, disabled: submittingLink });
+  useModalKeyboard({
+    dialogRef,
+    onClose,
+    isOpen: target !== null,
+    disabled: submittingLink,
+    initialFocusRef: searchInputRef,
+  });
 
   useEffect(() => {
     if (!target) {
@@ -76,15 +88,6 @@ export const BacklogLinkModal: React.FC<BacklogLinkModalProps> = ({
     return () => controller.abort();
   }, [target]);
 
-  useEffect(() => {
-    if (!target) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [target, onClose]);
-
   if (!target) return null;
 
   const filteredModalProducts = filterLinkModalProducts(modalProducts ?? products, linkSearch);
@@ -113,12 +116,13 @@ export const BacklogLinkModal: React.FC<BacklogLinkModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      onClick={e => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      {...backdropHandlers}
       className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
     >
-      <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl border border-slate-200 space-y-4">
+      <div
+        ref={dialogRef}
+        className="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl border border-slate-200 space-y-4"
+      >
         <div>
           <h3 className="text-base font-bold text-slate-900">
             Link Firefly Entry to Canonical Item
@@ -131,8 +135,8 @@ export const BacklogLinkModal: React.FC<BacklogLinkModalProps> = ({
         </div>
 
         <input
+          ref={searchInputRef}
           type="text"
-          autoFocus
           value={linkSearch}
           onChange={e => setLinkSearch(e.target.value)}
           placeholder="Search items by name or brand..."
