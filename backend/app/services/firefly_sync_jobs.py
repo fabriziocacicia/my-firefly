@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy import or_
 from sqlmodel import Session, select
 
+from app.core.environment import FireflyWriteBlockedError
 from app.models.firefly_cache import FireflySyncJob, FireflySyncedSplit
 from app.models.price import PriceRecord
 from app.models.product import Product, format_firefly_description
@@ -519,7 +520,7 @@ async def _rewrite_single_firefly_transaction(
 
         await firefly_client.update_transaction(ff_tx_id, put_body)
         return matched_jids, skipped_jids, None
-    except (httpx.HTTPError, RuntimeError) as exc:
+    except (httpx.HTTPError, RuntimeError, FireflyWriteBlockedError) as exc:
         err_msg = _format_httpx_error(exc) if isinstance(exc, httpx.HTTPError) else str(exc)
         logger.warning(
             "Failed rewriting Firefly transaction %s: %s",

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { DevEnvironmentBanner } from './components/DevEnvironmentBanner';
 import { Navbar } from './components/Navbar';
 import { ReceiptWorkbenchProvider } from './context/ReceiptWorkbenchContext';
 import { CatalogPage } from './pages/CatalogPage';
@@ -21,7 +22,10 @@ export const App: React.FC = () => {
   return (
     <ReceiptWorkbenchProvider>
       <div className="min-h-screen bg-slate-50 flex flex-col">
-        <Navbar activeTab={activeTab} onTabChange={setActiveTab} />
+        <div className="sticky top-0 z-50">
+          <DevEnvironmentBanner />
+          <Navbar activeTab={activeTab} onTabChange={setActiveTab} />
+        </div>
         <main className="flex-1">
           {(activeTab === 'accounts-and-chains' || activeTab === 'stores') && <AccountsAndChainsPage />}
           {activeTab === 'catalog' && <CatalogPage />}

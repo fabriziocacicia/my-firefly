@@ -1,0 +1,28 @@
+name: my-firefly-prod
+
+services:
+  backend:
+    image: ghcr.io/fabriziocacicia/my-firefly-backend:${IMAGE_TAG:-latest}
+    container_name: firefly_companion_prod_backend
+    restart: unless-stopped
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    environment:
+      - APP_ENV=prod
+      - FIREFLY_URL=${FIREFLY_URL:-http://192.168.1.25:8012}
+      - FIREFLY_TOKEN=${FIREFLY_TOKEN}
+      - DATABASE_URL=sqlite:////app/data/companion.db
+      - STORAGE_DIR=/app/data/receipts
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://localhost:8000}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    volumes:
+      - ${DATA_DIR:-./data}:/app/data
+
+  frontend:
+    image: ghcr.io/fabriziocacicia/my-firefly-frontend:${IMAGE_TAG:-latest}
+    container_name: firefly_companion_prod_frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-5173}:5173"
+    depends_on:
+      - backend
