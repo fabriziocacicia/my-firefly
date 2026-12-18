@@ -1,11 +1,56 @@
 import asyncio
+import json
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from datetime import date, time as dt_time
 from typing import Optional, Any
 import httpx
 from app.core.config import settings
+from app.core.environment import (
+    READ_ONLY_HTTP_METHODS,
+    FireflyWriteBlockedError,
+    FireflyWriteGuard,
+    firefly_write_guard,
+)
 from app.services.firefly_transaction_utils import index_journals
+
+logger = logging.getLogger(__name__)
+MAX_DRY_RUN_PAYLOAD_LOG_CHARS = 4000
+
+
+def _sanitize_url_for_log(url: httpx.URL) -> str:
+    """Return scheme://host[:port]/path without query parameters or credentials."""
+    host = url.host or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = f":{url.port}" if url.port is not None else ""
+    return f"{url.scheme}://{host}{port}{url.path}"
+
+
+async def _format_dry_run_payload(request: httpx.Request) -> str:
+    """Decode and truncate request body for dry-run logging without reading headers."""
+    try:
+        raw_bytes = request.content
+    except httpx.RequestNotRead:
+        raw_bytes = await request.aread()
+
+    if not raw_bytes:
+        return "<empty>"
+
+    decoded = raw_bytes.decode("utf-8", errors="replace").strip()
+    if not decoded:
+        return "<empty>"
+
+    try:
+        parsed = json.loads(decoded)
+        formatted = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+    except ValueError:
+        formatted = decoded
+
+    if len(formatted) > MAX_DRY_RUN_PAYLOAD_LOG_CHARS:
+        return f"{formatted[:MAX_DRY_RUN_PAYLOAD_LOG_CHARS]}… [truncated]"
+    return formatted
 
 
 class FireflyClient:
@@ -14,10 +59,14 @@ class FireflyClient:
         base_url: Optional[str] = None,
         token: Optional[str] = None,
         client: Optional[httpx.AsyncClient] = None,
+        write_guard: Optional[FireflyWriteGuard] = None,
     ):
         self.base_url = (base_url or settings.FIREFLY_URL).rstrip("/")
         self.token = token or settings.FIREFLY_TOKEN
         self._client: Optional[httpx.AsyncClient] = client
+        self._write_guard = write_guard or firefly_write_guard
+        if self._client is not None:
+            self._attach_write_guard(self._client)
         self._name_cache: dict[int, tuple[str, float]] = {}  # account_id -> (name, expires_at)
         self._default_currency_cache: Optional[tuple[str, float]] = None
         self._cache_lock = asyncio.Lock()
@@ -32,9 +81,35 @@ class FireflyClient:
             "User-Agent": "FireflyCompanion/1.0",
         }
 
+    def _attach_write_guard(self, client: httpx.AsyncClient) -> None:
+        event_hooks = getattr(client, "event_hooks", None)
+        if not isinstance(event_hooks, dict):
+            return
+        request_hooks = event_hooks.setdefault("request", [])
+        if self._guard_firefly_request not in request_hooks:
+            request_hooks.append(self._guard_firefly_request)
+
+    async def _guard_firefly_request(self, request: httpx.Request) -> None:
+        method = request.method.upper()
+        if method in READ_ONLY_HTTP_METHODS or self._write_guard.is_write_allowed():
+            return
+
+        sanitized_url = _sanitize_url_for_log(request.url)
+        payload = await _format_dry_run_payload(request)
+        logger.info(
+            "DEV read-only guard blocked Firefly write: %s %s payload=%s",
+            method,
+            sanitized_url,
+            payload,
+        )
+        raise FireflyWriteBlockedError(method, request.url.path)
+
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or getattr(self._client, "is_closed", False):
-            self._client = httpx.AsyncClient(timeout=15.0)
+            self._client = httpx.AsyncClient(
+                timeout=15.0,
+                event_hooks={"request": [self._guard_firefly_request]},
+            )
         return self._client
 
     async def aclose(self) -> None:

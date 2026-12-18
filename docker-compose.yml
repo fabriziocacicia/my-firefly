@@ -1,36 +1,33 @@
+name: my-firefly-dev
+
 services:
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: firefly_companion_backend
+    container_name: firefly_companion_dev_backend
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "${BACKEND_PORT:-8001}:8000"
     environment:
+      - APP_ENV=${APP_ENV:-dev}
+      - DEV_FIREFLY_WRITE_TTL_MINUTES=${DEV_FIREFLY_WRITE_TTL_MINUTES:-15}
       - FIREFLY_URL=${FIREFLY_URL:-http://192.168.1.25:8012}
       - FIREFLY_TOKEN=${FIREFLY_TOKEN}
       - DATABASE_URL=sqlite:////app/data/companion.db
       - STORAGE_DIR=/app/data/receipts
-      - CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://localhost:8000
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:5174,http://127.0.0.1:5174,http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://localhost:8001,http://localhost:8000}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
     volumes:
-      - ./data:/app/data
-      - ./backend/app:/app/app:ro
-      - ./backend/pyproject.toml:/app/pyproject.toml:ro
-      - ./backend/alembic.ini:/app/alembic.ini:ro
-      - ./backend/migrations:/app/migrations:ro
-      - ./backend/tests:/app/tests:ro
+      - ${DATA_DIR:-./data}:/app/data
 
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    container_name: firefly_companion_frontend
+    container_name: firefly_companion_dev_frontend
     restart: unless-stopped
     ports:
-      - "5173:5173"
-    environment:
-      - VITE_API_URL=http://localhost:8000
+      - "${FRONTEND_PORT:-5174}:5173"
     depends_on:
       - backend

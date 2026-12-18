@@ -2,6 +2,7 @@ from datetime import date
 from typing import Optional
 from pydantic import BaseModel
 from fastapi import APIRouter, HTTPException
+from app.core.environment import FireflyWriteBlockedError
 from app.services.firefly import firefly_client
 
 router = APIRouter(prefix="/workflows", tags=["Quick Workflows & Shortcuts"])
@@ -35,5 +36,7 @@ async def execute_meal_voucher_split(req: MealVoucherRequest):
             description=req.description or "Supermarket Shopping"
         )
         return result
+    except FireflyWriteBlockedError:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to post transactions to Firefly: {str(e)}")

@@ -14,7 +14,8 @@ import {
   Person, PersonCreatePayload, PersonUpdatePayload, PersonAccountLinkCreate, PersonSuggestion,
   FireflyBillBrief, FireflyTagBrief, SharedSubscription, SharedSubscriptionConfigUpdate,
   SubscriptionPreviewRequest, SubscriptionPreviewResponse,
-  SubscriptionExecuteRequest, SubscriptionExecuteResponse
+  SubscriptionExecuteRequest, SubscriptionExecuteResponse,
+  EnvironmentStatus
 } from '../types';
 
 const BASE_URL = '/api/v1';
@@ -76,6 +77,15 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  environment: {
+    getStatus: () => request<EnvironmentStatus>('/environment'),
+    setFireflyWrites: (enabled: boolean) =>
+      request<EnvironmentStatus>('/environment/firefly-writes', {
+        method: 'PUT',
+        body: JSON.stringify({ enabled }),
+      }),
+  },
+
   firefly: {
     getStatus: () => request<{ connected: boolean; version?: string; error?: string; url: string }>('/firefly/status'),
     getExpenseAccounts: () => request<FireflyExpenseAccount[]>('/firefly/expense-accounts'),
