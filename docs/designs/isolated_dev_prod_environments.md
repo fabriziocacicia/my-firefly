@@ -22,7 +22,7 @@ Today all PR and Alembic migration testing runs against the single Docker Compos
 2. **Automatic pre-migration backup in `prod`:** Whenever `APP_ENV=prod` starts up with pending Alembic migrations, automatically take a WAL-safe `sqlite3.backup()` snapshot into `<db_dir>/backups/` (retaining the newest 10) before running `alembic upgrade head`, requiring zero manual host scripts during `docker compose pull && docker compose up -d`.
 3. **Isolated `dev` stack (`docker-compose.yml`):** Runs from a single local git clone via clean `docker compose up -d --build` (no source bind-mounts) on separate ports (`5174`/`8001`), separate project/container/network names, and its own isolated `./data` directory.
 4. **Firefly III Read-Only Guard (`APP_ENV=dev`):** Connects to the single live Firefly III instance read-only by default; blocks all non-read HTTP calls (`POST`, `PUT`, `PATCH`, `DELETE`) at the `httpx.AsyncClient` layer, logs lean dry-run method/URL/payload (without auth headers), returns HTTP `403` with a clear message, and fails async sync jobs cleanly.
-5. **Visible `DEV` UI & On-Demand Write Toggle:** Persistent high-contrast banner above `Navbar` (amber in read-only, rose/red with live `MM:SS` countdown when writes are temporarily unlocked for 15 minutes), `[DEV]` browser tab title prefix, and instant in-memory toggle (always resets to read-only on restart).
+5. **Visible `DEV` UI & On-Demand Write Toggle:** Integrated `DEV` treatment inside `Navbar` (3px top accent bar, `FlaskConical` brand icon with mobile corner `DEV` badge, `DEV` pill replacing `Companion`, amber active nav tabs except `Music Orders`, and a unified right-side Firefly connection + read-only/write-guard popover with live `MM:SS` countdown when writes are temporarily unlocked for 15 minutes), `[DEV]` browser tab title prefix, and instant in-memory toggle (always resets to read-only on restart).
 6. **Hot WAL-Safe Snapshot Script (`scripts/refresh_dev_from_prod.py`):** Clones `prod`'s live SQLite DB and receipts into `dev` using `sqlite3.backup()` + APFS copy-on-write `cp -cR` (with standard-copy fallback and `--no-receipts`), guarded against overwriting `prod`.
 
 ---
@@ -106,7 +106,7 @@ Single-worker in-memory state manager (no database persistence so restarts alway
   - Handles `FireflyWriteBlockedError` globally with HTTP `403`:
     ```json
     {
-      "detail": "DEV read-only mode: blocked POST /api/v1/transactions — enable Firefly writes in the DEV banner to proceed.",
+      "detail": "DEV read-only mode: blocked POST /api/v1/transactions — enable Firefly writes in the DEV navbar control to proceed.",
       "code": "FIREFLY_READ_ONLY",
       "method": "POST",
       "path": "/api/v1/transactions"
@@ -122,7 +122,7 @@ Single-worker in-memory state manager (no database persistence so restarts alway
 Registered on `api_router` in `backend/app/api/router.py` under prefix `/environment`:
 
 - **`GET /api/v1/environment`**
-  - Instant response, zero network calls to Firefly III (so the `DEV` banner renders even if Firefly is offline or slow).
+  - Instant response, zero network calls to Firefly III (so the `DEV` navbar state renders even if Firefly is offline or slow).
   - Response schema `EnvironmentStatusResponse`:
     ```json
     {
@@ -139,21 +139,23 @@ Registered on `api_router` in `backend/app/api/router.py` under prefix `/environ
 
 ---
 
-### 3.5 Frontend `DEV` Banner, Toggle & Tab Title
+### 3.5 Frontend `DEV` Navbar Indicator, Write Popover & Tab Title
 
-Files: `frontend/src/components/DevEnvironmentBanner.tsx`, `frontend/src/App.tsx`, `frontend/src/api/client.ts`, `frontend/src/types/index.ts`.
+Files: `frontend/src/hooks/useDevEnvironment.ts`, `frontend/src/components/DevFireflyControl.tsx`, `frontend/src/components/Navbar.tsx`, `frontend/src/api/client.ts`, `frontend/src/types/index.ts`.
 
 - `api.environment`:
   - `getStatus()` → `GET /api/v1/environment`
   - `setFireflyWrites(enabled: boolean)` → `PUT /api/v1/environment/firefly-writes`
-- `DevEnvironmentBanner` mounted above `<Navbar />` inside `App.tsx`:
-  - Fetches `api.environment.getStatus()` on mount; renders nothing until loaded and renders nothing whenever `app_env !== 'dev'`.
+- `useDevEnvironment` hook consumed by `<Navbar />`:
+  - Fetches `api.environment.getStatus()` on mount; leaves `prod` layout completely unchanged until loaded and whenever `app_env !== 'dev'`.
   - Sets `document.title = '[DEV] Firefly Companion Hub'` while `app_env === 'dev'` (restoring the previous title on unmount).
-  - Wrapped together with `<Navbar />` inside a shared sticky top container (`sticky top-0 z-50` in `App.tsx`) so both bars stay stacked cleanly without overlapping each other or covering modal backdrops:
-    - **Read-only (`firefly_writes_enabled === false`):** high-contrast amber surface (`bg-amber-400 text-amber-950 border-b border-amber-500`), badge `DEV`, status text `Firefly: Read-Only`, action button `Enable Writes (15m)`.
-    - **Writes unlocked (`firefly_writes_enabled === true`):** high-contrast rose/red surface (`bg-rose-600 text-white border-b border-rose-700`), badge `DEV`, status text `Firefly: WRITES ENABLED`, live `MM:SS` countdown calculated every second from `firefly_writes_expires_at`, action button `Lock Now`.
-  - When the countdown reaches `00:00`, automatically calls `api.environment.getStatus()` to confirm lock state and revert to the amber read-only bar.
-  - Disables the toggle button while a `PUT` request is pending and displays a compact inline error notice if the toggle call fails.
+  - Drives the live 1-second `MM:SS` countdown from `firefly_writes_expires_at` and automatically calls `api.environment.getStatus()` at `00:00` (retrying on subsequent ticks if server/client clocks skew) to confirm lock state.
+  - Exposes `toggleWrites`, `isSubmitting`, `error`, and `clearError`.
+- Integrated `DEV` treatment inside `<Navbar />` (no extra sticky banner row, keeping header height unchanged):
+  - **Read-only (`firefly_writes_enabled === false`):** 3px `amber-400` top border, amber/orange gradient `FlaskConical` brand icon (with mobile-only `DEV` corner badge), `DEV` pill replacing `Companion`, amber active tabs (`bg-amber-50 text-amber-900`, leaving `Music Orders` rose), and compact right-side `Read-Only` trigger with Firefly connection status dot.
+  - **Writes unlocked (`firefly_writes_enabled === true`):** 3px `rose-500` top border, rose brand icon and `DEV` pill, and high-contrast `rose-600` right-side trigger with live `MM:SS` countdown badge.
+- `DevFireflyControl` anchored popover (`role="dialog"`, closes on `Escape` with focus restored to trigger and on outside `pointerdown`, clearing stale errors):
+  - Shows Firefly III connection status/version (`Firefly <version>` or `Firefly Offline`), explanation of the current write-gate mode, inline `role="alert"` error box if toggling fails, and full-width `Enable Writes (15m)` / `Lock Now` button (disabled while a `PUT` request is pending).
 
 ---
 
@@ -236,9 +238,11 @@ backend/tests/test_environment_guard.py          # New: backend unit & API integ
 backend/tests/test_refresh_dev_from_prod.py      # New: snapshot script & guardrail tests
 frontend/src/types/index.ts                      # Modified: EnvironmentStatus type
 frontend/src/api/client.ts                       # Modified: api.environment client methods
-frontend/src/components/DevEnvironmentBanner.tsx # New: sticky DEV banner, countdown & write toggle
-frontend/src/components/DevEnvironmentBanner.test.tsx # New: Bun + Testing Library component tests
-frontend/src/App.tsx                             # Modified: render DevEnvironmentBanner above Navbar
+frontend/src/hooks/useDevEnvironment.ts          # New: dev environment status, [DEV] title, countdown & toggle hook
+frontend/src/hooks/useDevEnvironment.test.tsx    # New: Bun + Testing Library hook unit tests
+frontend/src/components/DevFireflyControl.tsx    # New: unified Firefly status & write-guard trigger/popover
+frontend/src/components/Navbar.tsx               # Modified: integrated DEV styling & DevFireflyControl (prod unchanged)
+frontend/src/components/Navbar.test.tsx          # New: Bun + Testing Library Navbar & popover tests
 ```
 
 ---
@@ -259,7 +263,7 @@ class FireflyWriteBlockedError(Exception):
         self.path = path
         self.message = (
             f"DEV read-only mode: blocked {self.method} {self.path} — "
-            "enable Firefly writes in the DEV banner to proceed."
+            "enable Firefly writes in the DEV navbar control to proceed."
         )
         super().__init__(self.message)
 ```
@@ -281,7 +285,8 @@ class FireflyWriteBlockedError(Exception):
     - Hard fails when `prod` and `dev` resolve to the same file/directory (including symlinks) or when `prod` DB is missing.
     - Clones `receipts/` preserving `.gitkeep`, respects `--no-receipts`, falls back cleanly if `cp -cR` fails, and reads `PROD_DATA_DIR` from `.env` when `--prod-data` is omitted.
 - **Frontend (`cd frontend && bun test`):**
-  - `DevEnvironmentBanner.test.tsx`: hidden when `app_env === 'prod'`; renders amber read-only banner + `[DEV]` `document.title` when `app_env === 'dev'`; toggles to rose/red active state with `MM:SS` countdown; manual lock returns to read-only; countdown reaching `00:00` re-syncs to read-only; displays inline error if toggle request fails.
+  - `useDevEnvironment.test.tsx`: `computeRemainingSeconds` / `formatCountdown` helpers; disabled in `prod`; silent on initial fetch failure; `dev` read-only + `[DEV]` `document.title` restored on unmount; toggle ON/OFF with countdown; auto-relock on `00:00` with clock-skew retry; API error + `clearError`.
+  - `Navbar.test.tsx`: `prod` stays visually unchanged; `dev` amber chrome + `Music Orders` rose exception; popover shows Firefly connected/offline status and closes on `Escape` (restoring focus) and outside `pointerdown`; toggle ON switches to rose chrome with live `MM:SS` countdown pill and `Lock Now` reverts to amber; inline `role="alert"` error clears on close.
 
 ---
 
@@ -310,7 +315,7 @@ class FireflyWriteBlockedError(Exception):
 - [ ] Starting `APP_ENV=prod` with pending Alembic migrations creates a WAL-safe backup in `<db_dir>/backups/` (capped at 10) before upgrading; restarts without pending migrations create no backup.
 - [ ] `docker-compose.yml` builds and runs `dev` on ports `5174`/`8001` with `APP_ENV=dev` and completely isolated `./data`, container names, and Compose project name.
 - [ ] In `dev`, all Firefly III read requests work out of the box while any non-read request is blocked by default with a `403` error and lean payload log (no token leaked).
-- [ ] The `DEV` banner and `[DEV]` tab title appear only in `dev`, reflect read-only vs 15-minute unlocked countdown accurately, and toggle in memory.
+- [ ] The `DEV` navbar indicator/popover and `[DEV]` tab title appear only in `dev`, reflect read-only vs 15-minute unlocked countdown accurately, and toggle in memory.
 - [ ] `scripts/refresh_dev_from_prod.py` safely snapshots live WAL `prod` DB + receipts into `dev` and blocks overlapping `prod`/`dev` paths.
 - [ ] All backend (`pytest`), frontend (`bun test` + `bun --bun run build`), and `check_version_sync.py` checks pass without regressions.
 

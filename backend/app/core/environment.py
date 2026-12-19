@@ -20,7 +20,7 @@ class FireflyWriteBlockedError(Exception):
         self.path = path
         self.message = (
             f"DEV read-only mode: blocked {self.method} {self.path} — "
-            "enable Firefly writes in the DEV banner to proceed."
+            "enable Firefly writes in the DEV navbar control to proceed."
         )
         super().__init__(self.message)
 
