@@ -16,7 +16,7 @@ from time import perf_counter
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
 FRONTEND = ROOT / "frontend"
-SUITES = {"backend", "frontend"}
+SUITES = frozenset({"backend", "frontend"})
 
 
 def changed_paths() -> tuple[set[str], bool]:
@@ -48,7 +48,7 @@ def changed_paths() -> tuple[set[str], bool]:
     return paths, False
 
 
-def changed_suites(paths: set[str], has_base: bool) -> set[str]:
+def changed_suites(paths: set[str], has_base: bool) -> frozenset[str]:
     if not has_base:
         print("--changed: running both suites because the main base is unknown.")
         return SUITES
@@ -63,7 +63,7 @@ def changed_suites(paths: set[str], has_base: bool) -> set[str]:
         suites.add(directory)
     if suites == SUITES:
         print("--changed: both backend and frontend changed.")
-    return suites
+    return frozenset(suites)
 
 
 def check_bun_lock() -> None:
@@ -78,8 +78,8 @@ def check_bun_lock() -> None:
             )
 
 
-def command(cwd: Path, *args: str, env: dict[str, str] | None = None) -> Callable[[], object]:
-    return partial(subprocess.run, args, cwd=cwd, check=True, env=env)
+def command(cwd: Path, *args: str) -> Callable[[], object]:
+    return partial(subprocess.run, args, cwd=cwd, check=True)
 
 
 def run_checks(steps: list[tuple[str, Callable[[], object] | None]], keep_going: bool) -> int:
@@ -135,9 +135,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.changed:
         suites = changed_suites(paths, has_base)
     elif args.backend:
-        suites, reason = {"backend"}, "--backend"
+        suites, reason = frozenset({"backend"}), "--backend"
     elif args.frontend:
-        suites, reason = {"frontend"}, "--frontend"
+        suites, reason = frozenset({"frontend"}), "--frontend"
 
     steps: list[tuple[str, Callable[[], object] | None]] = [
         ("Version sync", command(ROOT, sys.executable, "scripts/check_version_sync.py")),
@@ -151,8 +151,8 @@ def main(argv: list[str] | None = None) -> int:
     if "backend" in suites:
         steps.append(("Backend: uv lock --check", command(BACKEND, "uv", "lock", "--check")))
         # Even with --keep-going, pytest must not repair a stale lockfile.
-        env = {**os.environ, "UV_LOCKED": "1"}
-        steps.append(("Backend: uv run pytest", command(BACKEND, "uv", "run", "pytest", env=env)))
+        pytest_cmd = command(BACKEND, "uv", "run", "--locked", "pytest")
+        steps.append(("Backend: uv run pytest", pytest_cmd))
     else:
         steps.append((f"Backend ({reason})", None))
     if "frontend" in suites:

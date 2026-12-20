@@ -31,15 +31,13 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         path = tmp_path / tool
         path.write_text(
             '#!/bin/sh\nset -eu\n'
-            f'echo "$PWD: {tool} $* [UV_LOCKED=${{UV_LOCKED:-}}]"\n'
+            f'echo "$PWD: {tool} $*"\n'
             'if [ "$*" = "install --lockfile-only" ]; then\n'
             '    test -f bun.lock && cp package.json bun.lock\n'
             'fi\n'
         )
         path.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-    # The runner sets this for pytest, so this suite may inherit it.
-    monkeypatch.delenv("UV_LOCKED", raising=False)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     git(root, "init", "-b", "main")
     git(root, "config", "user.name", "Test")
@@ -62,8 +60,8 @@ def test_default_runs_both_suites_from_outside_repo_after_release(repo: Path):
     result = verify(repo)
     assert result.returncode == 0, result.stderr
     assert "versions checked" in result.stdout
-    assert f"{repo}/backend: uv lock --check [UV_LOCKED=]" in result.stdout
-    assert f"{repo}/backend: uv run pytest [UV_LOCKED=1]" in result.stdout
+    assert f"{repo}/backend: uv lock --check" in result.stdout
+    assert f"{repo}/backend: uv run --locked pytest" in result.stdout
     assert f"{repo}/frontend: bun test" in result.stdout
     assert f"{repo}/frontend: bun --bun run build" in result.stdout
     assert re.search(r"PASS .* \(\d+\.\d+s\)", result.stdout)
@@ -104,7 +102,7 @@ def test_changed_includes_branch_commits_but_not_newer_main_changes(repo: Path):
     (repo / "backend/new file.py").touch()
     result = verify(repo, "--changed")
     assert result.returncode == 0, result.stderr
-    assert f"{repo}/backend: uv run pytest" in result.stdout
+    assert f"{repo}/backend: uv run --locked pytest" in result.stdout
     assert f"{repo}/frontend: bun test" in result.stdout
 
 
@@ -130,7 +128,7 @@ def test_invalid_changed_changelog_fails_even_with_explicit_scope(repo: Path):
     result = verify(repo, "--backend", "--keep-going")
     assert result.returncode == 1
     assert "section is empty" in result.stderr and "FAIL" in result.stdout
-    assert f"{repo}/backend: uv run pytest" in result.stdout
+    assert f"{repo}/backend: uv run --locked pytest" in result.stdout
     assert f"{repo}/frontend: bun " not in result.stdout
 
 
@@ -143,7 +141,7 @@ def test_changed_falls_back_to_both_suites_with_an_explanation(repo: Path, missi
 
     result = verify(repo, "--changed")
     assert result.returncode == 0, result.stderr
-    assert f"{repo}/backend: uv run pytest" in result.stdout
+    assert f"{repo}/backend: uv run --locked pytest" in result.stdout
     assert f"{repo}/frontend: bun test" in result.stdout
     assert ("main" if missing_base else "scripts/shared.py") in result.stdout
 
@@ -158,7 +156,7 @@ def test_changed_uses_remote_main_and_ignores_generated_files(repo: Path):
 
     result = verify(repo, "--changed")
     assert result.returncode == 0, result.stderr
-    assert f"{repo}/backend: uv run pytest" in result.stdout
+    assert f"{repo}/backend: uv run --locked pytest" in result.stdout
     assert "SKIP Frontend" in result.stdout and f"{repo}/frontend: bun " not in result.stdout
 
 
@@ -170,7 +168,7 @@ def test_changed_includes_local_main_commits_not_yet_on_origin(repo: Path):
 
     result = verify(repo, "--changed")
     assert result.returncode == 0, result.stderr
-    assert f"{repo}/backend: uv run pytest" in result.stdout
+    assert f"{repo}/backend: uv run --locked pytest" in result.stdout
     assert "SKIP Frontend" in result.stdout and f"{repo}/frontend: bun " not in result.stdout
 
 
@@ -181,9 +179,25 @@ def test_changed_selects_suite_of_a_file_moved_out_of_it(repo: Path):
     git(repo, "switch", "-c", "topic")
     (repo / "docs").mkdir()
     git(repo, "mv", "backend/moved.py", "docs/moved.py")
+
+    staged = verify(repo, "--changed")
+    assert staged.returncode == 0, staged.stderr
+    assert f"{repo}/backend: uv run --locked pytest" in staged.stdout
+    assert "SKIP Frontend" in staged.stdout
+
     git(repo, "commit", "-m", "Move module to docs")
 
     result = verify(repo, "--changed")
     assert result.returncode == 0, result.stderr
-    assert f"{repo}/backend: uv run pytest" in result.stdout
+    assert f"{repo}/backend: uv run --locked pytest" in result.stdout
     assert "SKIP Frontend" in result.stdout
+
+
+def test_cli_help_and_conflicting_scopes_exit_cleanly(repo: Path):
+    help_result = verify(repo, "--help")
+    assert help_result.returncode == 0
+    assert "--changed" in help_result.stdout
+
+    conflict = verify(repo, "--backend", "--frontend")
+    assert conflict.returncode == 1
+    assert "not allowed with argument" in conflict.stderr
