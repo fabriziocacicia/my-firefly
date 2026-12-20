@@ -168,9 +168,9 @@ The repository supports running **`prod`** and **`dev`** side by side on the sam
    docker compose up -d --build
    ```
 5. Open your browser:
-   - **Frontend UI (`[DEV]` banner)**: [http://localhost:5174](http://localhost:5174)
+   - **Frontend UI (`[DEV]` navbar)**: [http://localhost:5174](http://localhost:5174)
    - **Interactive API Docs (Swagger)**: [http://localhost:8001/docs](http://localhost:8001/docs)
-6. In `APP_ENV=dev`, mutating Firefly III calls (`POST`/`PUT`/`PATCH`/`DELETE`) are blocked by default with HTTP `403`, lean dry-run payloads are logged to `docker logs firefly_companion_dev_backend`, and the top `DEV` banner lets you temporarily unlock Firefly writes for 15 minutes (in memory, resets on restart).
+6. In `APP_ENV=dev`, mutating Firefly III calls (`POST`/`PUT`/`PATCH`/`DELETE`) are blocked by default with HTTP `403`, lean dry-run payloads are logged to `docker logs firefly_companion_dev_backend`, and the `DEV` navbar control lets you temporarily unlock Firefly writes for 15 minutes (in memory, resets on restart).
 
 > **Logging (`LOG_LEVEL`):** The companion's own log lines carry a timestamp, level, and logger name. Their minimum level comes from `LOG_LEVEL` in `.env` (default `INFO`; also `DEBUG`, `WARNING`, `ERROR`, `CRITICAL`) and takes effect after restarting the stack.
 

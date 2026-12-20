@@ -52,7 +52,7 @@ def test_firefly_write_blocked_error_hierarchy_and_fields():
     assert err.path == "/api/v1/transactions"
     assert "DEV read-only mode" in err.message
     assert "POST /api/v1/transactions" in err.message
-    assert "DEV banner" in err.message
+    assert "DEV navbar control" in err.message
 
 
 def test_firefly_write_guard_in_prod_is_always_enabled_and_immutable():
