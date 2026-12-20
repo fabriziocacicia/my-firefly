@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Navigation & Footer Accessibility**: keyboard focus stays in view, screen readers can identify the active page and Firefly connection status on mobile, and footer and status text meet WCAG AA contrast.
+
 ## [v0.3.1] - 2026-12-18
 
 ### Changed

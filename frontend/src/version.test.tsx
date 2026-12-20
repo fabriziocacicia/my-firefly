@@ -27,4 +27,11 @@ describe('frontend version', () => {
     const footer = screen.getByRole('contentinfo');
     expect(footer.textContent).toContain('Firefly III Companion Hub v2.3.4');
   });
+
+  it('uses WCAG AA contrast for footer text', () => {
+    render(<AppFooter />);
+    const footer = screen.getByRole('contentinfo');
+    expect(footer.className).toContain('text-slate-500');
+    expect(footer.className).not.toContain('text-slate-400');
+  });
 });

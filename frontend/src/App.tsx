@@ -10,7 +10,7 @@ import { AppTab } from './types';
 import { APP_VERSION } from './version';
 
 export const AppFooter: React.FC<{ version?: string }> = ({ version = APP_VERSION }) => (
-  <footer className="border-t border-slate-200 py-6 bg-white text-center text-xs text-slate-400">
+  <footer className="border-t border-slate-200 py-6 bg-white text-center text-xs text-slate-500">
     Firefly III Companion Hub v{version} • Local Database: SQLite • API: FastAPI & Python 3
   </footer>
 );
