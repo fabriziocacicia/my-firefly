@@ -77,7 +77,8 @@ my-firefly/
 ├── scripts/
 │   ├── check_version_sync.py    # CI guard ensuring unified manifest versions
 │   ├── refresh_dev_from_prod.py # Hot WAL-safe SQLite + APFS prod-to-dev snapshot helper
-│   └── release_changelog.py     # Extracts & promotes curated CHANGELOG.md notes
+│   ├── release_changelog.py     # Extracts & promotes curated CHANGELOG.md notes
+│   └── verify.py                # Runs local CI checks without Docker
 ├── AGENTS.md                 # Repository rules for coding agents (PR titles & changelog)
 ├── CHANGELOG.md              # Curated release notes (Keep a Changelog format)
 ├── releaserc.toml            # python-semantic-release v10 configuration
@@ -199,7 +200,39 @@ Open [http://localhost:5173](http://localhost:5173).
 requests targeting `main` and pushes to `main` (including native `linux/arm64`
 `docker-build` checks with `push: false` for both `backend` and `frontend` on
 `ubuntu-24.04-arm`). None of the checks need Firefly credentials or a running
-Firefly instance. Start each block at the repository root.
+Firefly instance.
+
+**Before committing or opening a PR**, run the non-Docker checks in one command:
+
+```bash
+python3 scripts/verify.py
+```
+
+The [runner](scripts/verify.py) uses the Python standard library, Git, uv and Bun.
+On a fresh checkout, run `uv sync --frozen` in `backend/` and
+`bun install --frozen-lockfile` in `frontend/` first. From another directory, pass the path
+to the script (e.g. `python3 ../scripts/verify.py` from `backend/`).
+It checks version sync, runs `python3 scripts/release_changelog.py extract` only
+when `CHANGELOG.md` changed, then checks both suites. An unchanged, empty
+`[Unreleased]` section is valid after a release.
+
+For quicker feedback during development, choose **one** scope:
+
+- `--backend` or `--frontend`: run just that suite, plus the common checks.
+- `--changed`: select suites from the branch diff since the merge base with
+  `origin/main` (local `main` only when `origin/main` is missing), plus staged,
+  unstaged and non-ignored untracked files.
+  Changes under `backend/` and `frontend/` select their respective suites.
+  `README.md`, `AGENTS.md`, `docs/` and `CHANGELOG.md` alone need only the common
+  checks. Shared or unknown paths (including `scripts/` and CI) select both.
+  Without a unique merge base, the runner warns, runs both suites in this mode and
+  can detect only local changelog edits.
+
+By default the runner stops at the first failure. Add `--keep-going` to continue.
+The summary reports timings and explains skipped checks. Exit status is `0` on
+success or `1` on failure.
+
+**Individual CI commands** (start each block at the repository root):
 
 **Version sync** (Python 3):
 
@@ -232,4 +265,6 @@ bun --bun run build
 
 Bun's frozen install can accept a changed dependency constraint if the locked
 version still satisfies it. The extra lockfile check reports those changes
-before the test suite runs.
+before the test suite runs. Unlike the manual commands above, the runner
+regenerates `bun.lock` in a temporary directory and compares the bytes without
+rewriting your working copy.

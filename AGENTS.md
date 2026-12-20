@@ -5,7 +5,7 @@
 - `frontend/`: React + TypeScript + Vite + Tailwind CSS, managed with `bun`.
 - `docker-compose.prod.yml`: Runs `prod` using immutable `linux/arm64` GHCR release images (`APP_ENV=prod`, ports `5173`/`8000`).
 - `docker-compose.yml`: Builds and runs the isolated `dev` environment (`APP_ENV=dev`, ports `5174`/`8001`, clean local builds).
-- `scripts/`: Maintenance and release helpers (`check_version_sync.py`, `release_changelog.py`, `refresh_dev_from_prod.py`).
+- `scripts/`: Local verification, maintenance and release helpers (`verify.py`, `check_version_sync.py`, `release_changelog.py`, `refresh_dev_from_prod.py`).
 - `docs/designs/` & `docs/decisions/`: Design specifications and Architecture Decision Records (ADRs).
 
 ## Versioning & PR Titles
@@ -24,13 +24,8 @@
 - **Do not** manually create or edit dated `## [vX.Y.Z]` sections; the Release workflow automatically promotes `## [Unreleased]` via `scripts/release_changelog.py`.
 
 ## Local Verification Commands
-Run all relevant checks from the repository root before committing or opening a PR:
-```bash
-python3 scripts/check_version_sync.py
-cd backend && uv lock --check && uv run pytest
-cd frontend && bun test && bun --bun run build
-```
-If modifying `CHANGELOG.md`, also verify that `python3 scripts/release_changelog.py extract` succeeds cleanly.
+Run `python3 scripts/verify.py` from the repository root before committing or opening a PR. It checks version sync, validates `CHANGELOG.md` when changed, and runs both suites without Docker.
+Use `--changed`, `--backend` or `--frontend` only during iteration; a partial run does not replace the full check. Add `--keep-going` to see all failures. See [local CI checks](README.md#running-the-ci-checks-locally).
 
 ## Documentation Hygiene
 - Keep `README.md`, `AGENTS.md`, and `docs/` in sync whenever workflows, scripts, CLI flags, or public interfaces change.
