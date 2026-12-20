@@ -56,6 +56,10 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, onTabChange }) => {
     ? 'bg-amber-50 text-amber-900 ring-1 ring-inset ring-amber-200/80 font-semibold'
     : 'bg-blue-50 text-blue-700 font-semibold';
 
+  const isAccountsActive = activeTab === 'accounts-and-chains' || activeTab === 'stores';
+  const navButtonBaseClass =
+    'flex items-center px-2.5 sm:px-3 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset';
+  const navFocusRingClass = isDev ? 'focus-visible:ring-amber-700' : 'focus-visible:ring-blue-600';
   const inactiveTabClass = 'text-slate-600 hover:text-slate-900 hover:bg-slate-50';
 
   return (
@@ -100,67 +104,73 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, onTabChange }) => {
             </div>
           </div>
 
-          <nav className="flex items-center space-x-1 sm:space-x-2 overflow-x-auto no-scrollbar py-1">
+          <nav
+            aria-label="Main navigation"
+            className="flex items-center space-x-1 sm:space-x-2 overflow-x-auto no-scrollbar py-1 px-1"
+          >
             <button
               type="button"
+              aria-current={isAccountsActive ? 'page' : undefined}
               onClick={() => onTabChange('accounts-and-chains')}
-              className={`flex items-center px-2.5 sm:px-3 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap transition-colors ${
-                activeTab === 'accounts-and-chains' || activeTab === 'stores'
-                  ? activeTabClass
-                  : inactiveTabClass
+              className={`${navButtonBaseClass} ${navFocusRingClass} ${
+                isAccountsActive ? activeTabClass : inactiveTabClass
               }`}
             >
-              <Store className="w-4 h-4 mr-1 sm:mr-1.5 shrink-0" />
+              <Store className="w-4 h-4 mr-1 sm:mr-1.5 shrink-0" aria-hidden="true" />
               <span className="sm:hidden">Accounts</span>
               <span className="hidden sm:inline">Accounts & Chains</span>
             </button>
 
             <button
               type="button"
+              aria-current={activeTab === 'catalog' ? 'page' : undefined}
               onClick={() => onTabChange('catalog')}
-              className={`flex items-center px-2.5 sm:px-3 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap transition-colors ${
+              className={`${navButtonBaseClass} ${navFocusRingClass} ${
                 activeTab === 'catalog' ? activeTabClass : inactiveTabClass
               }`}
             >
-              <Tag className="w-4 h-4 mr-1 sm:mr-1.5 shrink-0" />
+              <Tag className="w-4 h-4 mr-1 sm:mr-1.5 shrink-0" aria-hidden="true" />
               <span className="sm:hidden">Catalog</span>
               <span className="hidden sm:inline">Products & Prices</span>
             </button>
 
             <button
               type="button"
+              aria-current={activeTab === 'workbench' ? 'page' : undefined}
               onClick={() => onTabChange('workbench')}
-              className={`flex items-center px-2.5 sm:px-3 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap transition-colors ${
+              className={`${navButtonBaseClass} ${navFocusRingClass} ${
                 activeTab === 'workbench' ? activeTabClass : inactiveTabClass
               }`}
             >
-              <Receipt className="w-4 h-4 mr-1 sm:mr-1.5 shrink-0" />
+              <Receipt className="w-4 h-4 mr-1 sm:mr-1.5 shrink-0" aria-hidden="true" />
               <span className="sm:hidden">Workbench</span>
               <span className="hidden sm:inline">Receipt Workbench</span>
             </button>
 
             <button
               type="button"
+              aria-current={activeTab === 'workflows' ? 'page' : undefined}
               onClick={() => onTabChange('workflows')}
-              className={`flex items-center px-2.5 sm:px-3 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap transition-colors ${
+              className={`${navButtonBaseClass} ${navFocusRingClass} ${
                 activeTab === 'workflows' ? activeTabClass : inactiveTabClass
               }`}
             >
-              <Sparkles className="w-4 h-4 mr-1 sm:mr-1.5 shrink-0" />
+              <Sparkles className="w-4 h-4 mr-1 sm:mr-1.5 shrink-0" aria-hidden="true" />
               <span className="sm:hidden">Workflows</span>
               <span className="hidden sm:inline">Quick Workflows</span>
             </button>
 
             <button
               type="button"
+              aria-current={activeTab === 'music-orders' ? 'page' : undefined}
               onClick={() => onTabChange('music-orders')}
-              className={`flex items-center px-2.5 sm:px-3 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap transition-colors ${
+              className={`${navButtonBaseClass} focus-visible:ring-rose-600 ${
                 activeTab === 'music-orders'
                   ? 'bg-rose-50 text-rose-700 font-semibold'
                   : inactiveTabClass
               }`}
             >
-              <Music className="w-4 h-4 mr-1 sm:mr-1.5 shrink-0" />
+              <Music className="w-4 h-4 mr-1 sm:mr-1.5 shrink-0" aria-hidden="true" />
               <span className="sm:hidden">Music</span>
               <span className="hidden sm:inline">Music Orders</span>
             </button>
@@ -181,20 +191,20 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, onTabChange }) => {
             ) : status ? (
               status.connected ? (
                 <div className="flex items-center space-x-1.5 text-xs text-emerald-700 bg-emerald-50 border border-emerald-200/80 px-2 sm:px-2.5 py-1 rounded-full">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
                   <span className="font-medium hidden lg:inline">
                     Firefly {status.version || 'Connected'}
                   </span>
                   <span className="font-medium lg:hidden">{status.version || 'Live'}</span>
                 </div>
               ) : (
-                <div className="flex items-center space-x-1.5 text-xs text-rose-700 bg-rose-50 border border-rose-200/80 px-2 sm:px-2.5 py-1 rounded-full">
-                  <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                  <span className="font-medium hidden sm:inline">Firefly Offline</span>
+                <div className="flex items-center gap-1.5 text-xs text-rose-700 bg-rose-50 border border-rose-200/80 px-2 sm:px-2.5 py-1 rounded-full">
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" aria-hidden="true" />
+                  <span className="font-medium sr-only sm:not-sr-only">Firefly Offline</span>
                 </div>
               )
             ) : (
-              <span className="text-xs text-slate-400">...</span>
+              <span className="text-xs text-slate-500">...</span>
             )}
           </div>
         </div>

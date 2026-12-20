@@ -277,4 +277,147 @@ describe('Navbar', () => {
       expect(screen.queryByRole('alert')).toBeNull();
     });
   });
+
+  it('labels the navigation landmark, pads it horizontally, and configures inset focus rings', async () => {
+    mockNavbarFetch({
+      env: {
+        app_env: 'prod',
+        firefly_writes_enabled: true,
+        firefly_writes_expires_at: null,
+        auto_relock_minutes: 15,
+      },
+      firefly: { connected: true, version: '6.1.0' },
+    });
+
+    render(<Navbar activeTab="workbench" onTabChange={() => {}} />);
+    await screen.findByText('Firefly 6.1.0');
+
+    const nav = screen.getByRole('navigation', { name: 'Main navigation' });
+    expect(nav.className).toContain('px-1');
+
+    const buttons = within(nav).getAllByRole('button');
+    expect(buttons).toHaveLength(5);
+    for (const btn of buttons) {
+      expect(btn.className).toContain('focus-visible:ring-2');
+      expect(btn.className).toContain('focus-visible:ring-inset');
+    }
+
+    const icons = nav.querySelectorAll('svg');
+    expect(icons.length).toBe(5);
+    for (const icon of icons) {
+      expect(icon.getAttribute('aria-hidden')).toBe('true');
+    }
+  });
+
+  it('exposes aria-current="page" only on the active tab including legacy stores alias', async () => {
+    mockNavbarFetch({
+      env: {
+        app_env: 'prod',
+        firefly_writes_enabled: true,
+        firefly_writes_expires_at: null,
+        auto_relock_minutes: 15,
+      },
+      firefly: { connected: true, version: '6.1.0' },
+    });
+
+    const cases: Array<{ tab: Parameters<typeof Navbar>[0]['activeTab']; label: RegExp }> = [
+      { tab: 'workbench', label: /Receipt Workbench/i },
+      { tab: 'accounts-and-chains', label: /Accounts & Chains/i },
+      { tab: 'stores', label: /Accounts & Chains/i },
+      { tab: 'catalog', label: /Products & Prices/i },
+      { tab: 'workflows', label: /Quick Workflows/i },
+      { tab: 'music-orders', label: /Music Orders/i },
+    ];
+
+    const { rerender } = render(<Navbar activeTab={cases[0].tab} onTabChange={() => {}} />);
+    await screen.findByText('Firefly 6.1.0');
+
+    for (const { tab, label } of cases) {
+      rerender(<Navbar activeTab={tab} onTabChange={() => {}} />);
+      const nav = screen.getByRole('navigation', { name: 'Main navigation' });
+      const activeBtn = within(nav).getByRole('button', { name: label });
+      expect(activeBtn.getAttribute('aria-current')).toBe('page');
+
+      const otherButtons = within(nav)
+        .getAllByRole('button')
+        .filter((btn) => btn !== activeBtn);
+      for (const other of otherButtons) {
+        expect(other.getAttribute('aria-current')).toBeNull();
+      }
+    }
+  });
+
+  it('hides decorative icons in prod status pills and keeps offline label accessible on mobile', async () => {
+    mockNavbarFetch({
+      env: {
+        app_env: 'prod',
+        firefly_writes_enabled: true,
+        firefly_writes_expires_at: null,
+        auto_relock_minutes: 15,
+      },
+      firefly: { connected: true, version: '6.1.0' },
+    });
+
+    render(<Navbar activeTab="workbench" onTabChange={() => {}} />);
+    const connectedText = await screen.findByText('Firefly 6.1.0');
+    const connectedPill = connectedText.closest('div')!;
+    const connectedIcon = connectedPill.querySelector('svg');
+    expect(connectedIcon?.getAttribute('aria-hidden')).toBe('true');
+
+    cleanup();
+    const maybeSpy = globalThis.fetch as unknown as { mockRestore?: () => void };
+    maybeSpy.mockRestore?.();
+
+    mockNavbarFetch({
+      env: {
+        app_env: 'prod',
+        firefly_writes_enabled: true,
+        firefly_writes_expires_at: null,
+        auto_relock_minutes: 15,
+      },
+      firefly: { connected: false },
+    });
+
+    render(<Navbar activeTab="workbench" onTabChange={() => {}} />);
+    const offlineText = await screen.findByText('Firefly Offline');
+    expect(offlineText.className).toContain('sr-only');
+    expect(offlineText.className).toContain('sm:not-sr-only');
+    expect(offlineText.className).not.toContain('hidden');
+
+    const offlinePill = offlineText.closest('div')!;
+    const offlineIcon = offlinePill.querySelector('svg');
+    expect(offlineIcon?.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('uses WCAG AA contrast on the prod loading indicator', async () => {
+    let resolveStatus!: (res: Response) => void;
+    const pendingStatus = new Promise<Response>((resolve) => {
+      resolveStatus = resolve;
+    });
+
+    spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url === '/api/v1/environment' && method === 'GET') {
+        return jsonResponse({
+          app_env: 'prod',
+          firefly_writes_enabled: true,
+          firefly_writes_expires_at: null,
+          auto_relock_minutes: 15,
+        });
+      }
+      if (url === '/api/v1/firefly/status' && method === 'GET') {
+        return pendingStatus;
+      }
+      throw new Error(`Unexpected fetch ${method} ${url}`);
+    });
+
+    render(<Navbar activeTab="workbench" onTabChange={() => {}} />);
+    const loading = screen.getByText('...');
+    expect(loading.className).toContain('text-slate-500');
+    expect(loading.className).not.toContain('text-slate-400');
+
+    resolveStatus(jsonResponse({ connected: true, version: '6.1.0' }));
+    await screen.findByText('Firefly 6.1.0');
+  });
 });
