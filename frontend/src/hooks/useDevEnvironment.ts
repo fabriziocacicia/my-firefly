@@ -40,7 +40,7 @@ export function useDevEnvironment(): UseDevEnvironmentResult {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [remainingSeconds, setRemainingSeconds] = useState(0);
-  const refreshInFlightRef = useRef(false);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -82,18 +82,18 @@ export function useDevEnvironment(): UseDevEnvironmentResult {
   useEffect(() => {
     if (!isDev || !status?.firefly_writes_enabled || !status.firefly_writes_expires_at) {
       setRemainingSeconds(0);
-      refreshInFlightRef.current = false;
       return;
     }
 
     const expiresAtIso = status.firefly_writes_expires_at;
     let cancelled = false;
+    let refreshInFlight = false;
 
     const syncTimer = () => {
       const nextRemaining = computeRemainingSeconds(expiresAtIso);
       setRemainingSeconds(nextRemaining);
-      if (nextRemaining <= 0 && !refreshInFlightRef.current) {
-        refreshInFlightRef.current = true;
+      if (nextRemaining <= 0 && !refreshInFlight) {
+        refreshInFlight = true;
         api.environment
           .getStatus()
           .then((fresh) => {
@@ -105,12 +105,11 @@ export function useDevEnvironment(): UseDevEnvironmentResult {
             // Retry on next interval tick if transient.
           })
           .finally(() => {
-            refreshInFlightRef.current = false;
+            refreshInFlight = false;
           });
       }
     };
 
-    refreshInFlightRef.current = false;
     syncTimer();
     const intervalId = window.setInterval(syncTimer, 1000);
 
@@ -125,9 +124,10 @@ export function useDevEnvironment(): UseDevEnvironmentResult {
   }, []);
 
   const toggleWrites = useCallback(async () => {
-    if (!isDev || isSubmitting) {
+    if (!isDev || submittingRef.current) {
       return;
     }
+    submittingRef.current = true;
     setIsSubmitting(true);
     setError(null);
     try {
@@ -142,9 +142,10 @@ export function useDevEnvironment(): UseDevEnvironmentResult {
       const msg = err instanceof Error ? err.message : 'Failed to update Firefly write mode';
       setError(msg);
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
-  }, [isDev, isSubmitting, writesEnabled]);
+  }, [isDev, writesEnabled]);
 
   return {
     status,

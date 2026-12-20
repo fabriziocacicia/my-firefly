@@ -133,10 +133,14 @@ describe('Navbar', () => {
     render(<Navbar activeTab="workbench" onTabChange={() => {}} />);
 
     const trigger = await screen.findByRole('button', { name: /Read-Only/i });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.getAttribute('aria-controls')).toBeNull();
     fireEvent.click(trigger);
 
     const dialog = screen.getByRole('dialog', { name: 'Development Firefly controls' });
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(trigger.getAttribute('aria-controls')).toBe(dialog.id);
+    expect(document.activeElement).toBe(dialog);
     expect(within(dialog).getByText('Firefly 6.1.0')).toBeTruthy();
     expect(within(dialog).getByRole('button', { name: 'Enable Writes (15m)' })).toBeTruthy();
 
@@ -149,6 +153,11 @@ describe('Navbar', () => {
     expect(screen.getByRole('dialog', { name: 'Development Firefly controls' })).toBeTruthy();
 
     fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('dialog', { name: 'Development Firefly controls' })).toBeNull();
+
+    fireEvent.click(trigger);
+    const reopenedDialog = screen.getByRole('dialog', { name: 'Development Firefly controls' });
+    fireEvent.blur(reopenedDialog, { relatedTarget: document.body });
     expect(screen.queryByRole('dialog', { name: 'Development Firefly controls' })).toBeNull();
   });
 
@@ -202,6 +211,7 @@ describe('Navbar', () => {
     const header = screen.getByRole('banner');
     expect(header.className).toContain('border-t-rose-500');
     expect(screen.getByTestId('dev-writes-countdown').textContent).toMatch(/^\d{2}:\d{2}$/);
+    expect(screen.getByRole('status').textContent).toContain('Firefly writes enabled');
 
     fireEvent.click(lockBtn);
 
@@ -209,6 +219,7 @@ describe('Navbar', () => {
     expect(header.className).toContain('border-t-amber-400');
     expect(screen.queryByTestId('dev-writes-countdown')).toBeNull();
     expect(screen.getByRole('button', { name: /Read-Only/i })).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('Read-only mode active');
 
     const putCalls = calls.filter((c) => c.method === 'PUT');
     expect(putCalls).toEqual([
@@ -246,9 +257,20 @@ describe('Navbar', () => {
 
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Backend unreachable');
-    expect(enableBtn.disabled).toBe(false);
+    expect(enableBtn.getAttribute('aria-disabled')).toBe('false');
 
+    // Close via Escape and reopen -> stale error cleared
     fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(trigger);
+
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    // Trigger another error, then close via trigger click -> clears error cleanly without React warning
+    fireEvent.click(screen.getByRole('button', { name: 'Enable Writes (15m)' }));
+    await screen.findByRole('alert');
+    fireEvent.click(trigger);
     fireEvent.click(trigger);
 
     await waitFor(() => {
