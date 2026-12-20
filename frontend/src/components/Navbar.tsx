@@ -106,7 +106,12 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, onTabChange }) => {
 
           <nav
             aria-label="Main navigation"
-            className="flex items-center space-x-1 sm:space-x-2 overflow-x-auto no-scrollbar py-1 px-1"
+            className="flex items-center space-x-1 sm:space-x-2 overflow-x-auto scroll-px-1 no-scrollbar py-1 px-1"
+            onFocus={(event) => {
+              if (event.target.matches(':focus-visible')) {
+                event.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+              }
+            }}
           >
             <button
               type="button"
@@ -195,7 +200,12 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, onTabChange }) => {
                   <span className="font-medium hidden lg:inline">
                     Firefly {status.version || 'Connected'}
                   </span>
-                  <span className="font-medium lg:hidden">{status.version || 'Live'}</span>
+                  <span className="font-medium lg:hidden">
+                    <span className="sr-only">
+                      {status.version ? `Firefly connected, version ${status.version}` : 'Firefly connected'}
+                    </span>
+                    <span aria-hidden="true">{status.version || 'Live'}</span>
+                  </span>
                 </div>
               ) : (
                 <div className="flex items-center gap-1.5 text-xs text-rose-700 bg-rose-50 border border-rose-200/80 px-2 sm:px-2.5 py-1 rounded-full">
