@@ -980,5 +980,31 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
             await client.aclose()
 
 
+def test_firefly_status_reads_version_from_flat_about_payload(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from app.services.firefly import firefly_client
+
+    payloads = [
+        {"data": {"version": "6.4.0", "api_version": "6.4.0", "php_version": "8.4.1", "os": "Linux", "driver": "sqlite"}},
+        {"data": {"php_version": "8.4.1"}},
+    ]
+
+    async def fake_about():
+        return payloads.pop(0)
+
+    monkeypatch.setattr(firefly_client, "get_about", fake_about)
+    client = TestClient(app)
+
+    body = client.get("/api/v1/firefly/status").json()
+    assert body["connected"] is True
+    assert body["version"] == "6.4.0"
+
+    body = client.get("/api/v1/firefly/status").json()
+    assert body["connected"] is True
+    assert body["version"] is None
+
+
 if __name__ == "__main__":
     unittest.main()

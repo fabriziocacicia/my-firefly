@@ -140,7 +140,7 @@ def test_firefly_client_write_gate_blocks_mutations_and_logs_without_token(caplo
         if request.method == "GET":
             return httpx.Response(
                 200,
-                json={"data": {"attributes": {"version": "6.1.0"}}},
+                json={"data": {"version": "6.1.0"}},
             )
         return httpx.Response(200, json={"data": {"id": "99"}})
 
@@ -160,7 +160,7 @@ def test_firefly_client_write_gate_blocks_mutations_and_logs_without_token(caplo
         try:
             # Read-only GET succeeds
             about = await client.get_about()
-            assert about["data"]["attributes"]["version"] == "6.1.0"
+            assert about["data"]["version"] == "6.1.0"
             assert seen_requests == [("GET", "/api/v1/about")]
 
             with caplog.at_level(logging.INFO, logger="app.services.firefly"):

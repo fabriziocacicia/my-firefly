@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Firefly Version Badge**: the top navigation bar now shows the connected Firefly III version instead of "unknown".
+
 ## [v0.3.2] - 2026-12-20
 
 ### Fixed
