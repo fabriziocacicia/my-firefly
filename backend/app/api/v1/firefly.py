@@ -49,11 +49,8 @@ class FireflyExpenseAccount(BaseModel):
 async def get_firefly_status():
     try:
         about = await firefly_client.get_about()
-        version = (
-            about.get("data", {})
-            .get("attributes", {})
-            .get("version", "unknown")
-        )
+        # /api/v1/about is not a JSON:API resource: fields sit directly under "data".
+        version = about.get("data", {}).get("version") or None
         return {
             "connected": True,
             "version": version,
