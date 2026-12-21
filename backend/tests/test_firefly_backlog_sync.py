@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import httpx2
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.exc import DBAPIError
@@ -1925,7 +1926,7 @@ class FireflyBacklogSyncTests(unittest.TestCase):
     def backlog_review_count(self) -> int:
         return self.client.get("/api/v1/firefly-sync/backlog").json()["refund_review_count"]
 
-    def delete_orphan_prices(self, price_ids: list[int]) -> httpx.Response:
+    def delete_orphan_prices(self, price_ids: list[int]) -> httpx2.Response:
         return self.client.post("/api/v1/firefly-sync/backlog/orphan-prices/delete",
                                 json={"price_record_ids": price_ids})
 
