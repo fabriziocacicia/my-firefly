@@ -11,7 +11,7 @@ interface ProductComboboxProps {
   onSelect: (product: Product) => void;
   onClearSelection?: () => void;
   onRequestCreate: (initialName: string) => void;
-  inputRef?: React.RefObject<HTMLInputElement>;
+  inputRef?: React.RefObject<HTMLInputElement | null>;
   placeholder?: string;
   inputClassName?: string;
   onDropdownOpenChange?: (isOpen: boolean) => void;
