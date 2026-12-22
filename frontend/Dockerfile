@@ -6,7 +6,7 @@ COPY package.json bun.lock ./
 RUN --mount=type=cache,target=/root/.bun/install/cache \
     bun install --frozen-lockfile
 
-COPY index.html postcss.config.js tailwind.config.js tsconfig.json vite.config.ts ./
+COPY index.html tsconfig.json vite.config.ts ./
 COPY src ./src
 RUN bun --bun run build
 
