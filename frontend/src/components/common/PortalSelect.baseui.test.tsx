@@ -5,7 +5,7 @@ import { Dialog } from '@base-ui/react/dialog';
 import { Drawer } from '@base-ui/react/drawer';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { PortalSelect } from './PortalSelect';
-import { isMobileShellViewport } from '../../lib/viewport';
+import { DESKTOP_SHELL_MEDIA_QUERY, isMobileShellViewport } from '../../lib/viewport';
 import { DEFAULT_VIRTUALIZER_INITIAL_RECT, mockViewport } from '../../test/testUtils';
 
 describe('Base UI Dialog / Drawer + PortalSelect verification spike', () => {
@@ -181,22 +181,22 @@ describe('Base UI Dialog / Drawer + PortalSelect verification spike', () => {
     expect(screen.queryByRole('dialog') === null).toBe(true);
   });
 
-  it('matches mobile-shell for portrait phones and coarse-pointer landscape iPhone 16 Pro Max', () => {
-    let cleanup = mockViewport({ width: 440, height: 956, coarsePointer: true });
-    expect(isMobileShellViewport()).toBe(true);
-    cleanup();
-
-    cleanup = mockViewport({ width: 956, height: 440, coarsePointer: true });
-    expect(isMobileShellViewport()).toBe(true);
-    cleanup();
-
-    cleanup = mockViewport({ width: 768, height: 800, coarsePointer: false });
-    expect(isMobileShellViewport()).toBe(false);
-    cleanup();
-
-    cleanup = mockViewport({ width: 1440, height: 900, coarsePointer: false });
-    expect(isMobileShellViewport()).toBe(false);
-    cleanup();
+  it.each([
+    [440, 956, true, true],
+    [956, 440, true, true],
+    [956, 440, false, false],
+    [768, 500, true, true],
+    [768, 501, true, false],
+    [768, 800, false, false],
+    [1440, 900, false, false],
+  ])('selects exactly one shell at %ix%i with coarse pointer %p', (width, height, coarsePointer, mobile) => {
+    const restore = mockViewport({ width, height, coarsePointer });
+    try {
+      expect(isMobileShellViewport()).toBe(mobile);
+      expect(window.matchMedia(DESKTOP_SHELL_MEDIA_QUERY).matches).toBe(!mobile);
+    } finally {
+      restore();
+    }
   });
 
   it('virtualizes a 300-item list with initialRect in zero-geometry happy-dom', () => {

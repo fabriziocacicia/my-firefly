@@ -108,7 +108,7 @@ cd frontend && bun --bun run dev
     }
   }
   @custom-variant desktop-shell {
-    @media (min-width: 768px) and not ((pointer: coarse) and (max-height: 500px)) {
+    @media (min-width: 768px) and (not ((pointer: coarse) and (max-height: 500px))) {
       @slot;
     }
   }

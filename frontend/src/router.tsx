@@ -64,18 +64,12 @@ function validateCatalogSearch(search: Record<string, unknown>): CatalogRouteSea
   if (typeof search.q === 'string' && search.q.trim()) {
     result.q = search.q;
   }
-  if (Array.isArray(search.tagIds)) {
-    const parsed = search.tagIds
-      .map((item) => Number(item))
-      .filter((n) => Number.isFinite(n) && n > 0);
-    if (parsed.length > 0) result.tagIds = parsed;
-  } else if (typeof search.tagIds === 'string' && search.tagIds.trim()) {
-    const parsed = search.tagIds
-      .split(',')
-      .map((item) => Number(item.trim()))
-      .filter((n) => Number.isFinite(n) && n > 0);
-    if (parsed.length > 0) result.tagIds = parsed;
-  }
+  const ids = typeof search.tagIds === 'string' ? search.tagIds.split(',') : search.tagIds;
+  const tagIds = (Array.isArray(ids) ? ids : [ids])
+    .filter(id => typeof id === 'number' || typeof id === 'string')
+    .map(Number)
+    .filter(id => Number.isSafeInteger(id) && id > 0);
+  if (tagIds.length) result.tagIds = tagIds;
   if (typeof search.cat === 'string' && search.cat.trim()) result.cat = search.cat;
   if (typeof search.status === 'string' && search.status.trim()) result.status = search.status;
   if (typeof search.start === 'string' && search.start.trim()) result.start = search.start;
@@ -101,15 +95,6 @@ function validateAccountsSearch(search: Record<string, unknown>): AccountsRouteS
   return result;
 }
 
-function parseSearchParams(searchStr: string): Record<string, string> {
-  const params = new URLSearchParams(searchStr.startsWith('?') ? searchStr.slice(1) : searchStr);
-  const out: Record<string, string> = {};
-  params.forEach((value, key) => {
-    out[key] = value;
-  });
-  return out;
-}
-
 function defaultLandingPath(): '/al-volo' | '/workbench' {
   return isMobileShellViewport() ? '/al-volo' : '/workbench';
 }
@@ -130,12 +115,8 @@ function RootLayout() {
   const isSectionTransitioning = useRouterState({
     select: (s) => {
       const resolvedPath = s.resolvedLocation?.pathname;
-      return (
-        s.status === 'pending' ||
-        (Boolean(resolvedPath) &&
-          getSectionFromPathname(s.location.pathname) !==
-            getSectionFromPathname(resolvedPath!))
-      );
+      return resolvedPath !== undefined &&
+        getSectionFromPathname(s.location.pathname) !== getSectionFromPathname(resolvedPath);
     },
   });
 
@@ -143,10 +124,10 @@ function RootLayout() {
     if (currentSection) {
       sectionMemoryRef.current[currentSection] = {
         pathname: location.pathname,
-        searchStr: location.searchStr,
+        search: location.search,
       };
     }
-  }, [currentSection, location.pathname, location.searchStr]);
+  }, [currentSection, location.pathname, location.search]);
 
   const activeTab: AppTab = currentSection ?? 'workbench';
 
@@ -156,14 +137,7 @@ function RootLayout() {
       location.pathname,
       sectionMemoryRef.current
     );
-    router.navigate({
-      from: '/',
-      to: target.pathname as '/',
-      search: (target.searchStr ? parseSearchParams(target.searchStr) : {}) as Record<
-        string,
-        never
-      >,
-    });
+    router.navigate({ to: target.pathname, search: target.search });
   };
 
   return (
@@ -226,20 +200,19 @@ const ACCOUNTS_TAB_PATHS: Record<AccountsRouteTab, string> = {
 function CatalogRouteView({ tab }: { tab: CatalogTab }) {
   const location = useLocation();
   const router = useRouter();
-  const search = validateCatalogSearch(parseSearchParams(location.searchStr));
+  const search = validateCatalogSearch(location.search);
 
   return (
     <LazyCatalogPage
       routeTab={tab}
       onRouteTabChange={(nextTab) => {
-        router.navigate({ from: '/', to: CATALOG_TAB_PATHS[nextTab] as '/catalog/items' });
+        router.navigate({ to: CATALOG_TAB_PATHS[nextTab] });
       }}
       routeSearch={search}
       onRouteSearchChange={(nextSearch) => {
         router.navigate({
-          from: '/',
-          to: CATALOG_TAB_PATHS[tab] as '/catalog/items',
-          search: nextSearch as Record<string, never>,
+          to: CATALOG_TAB_PATHS[tab],
+          search: nextSearch,
           replace: true,
         });
       }}
@@ -250,20 +223,19 @@ function CatalogRouteView({ tab }: { tab: CatalogTab }) {
 function AccountsRouteView({ tab }: { tab: AccountsRouteTab }) {
   const location = useLocation();
   const router = useRouter();
-  const search = validateAccountsSearch(parseSearchParams(location.searchStr));
+  const search = validateAccountsSearch(location.search);
 
   return (
     <LazyAccountsAndChainsPage
       routeTab={tab}
-      onRouteTabChange={(nextTab) => {
-        router.navigate({ from: '/', to: ACCOUNTS_TAB_PATHS[nextTab] as '/accounts/expenses' });
+      onRouteTabChange={(nextTab, nextSearch) => {
+        router.navigate({ to: ACCOUNTS_TAB_PATHS[nextTab], search: nextSearch });
       }}
       routeSearch={search}
       onRouteSearchChange={(nextSearch) => {
         router.navigate({
-          from: '/',
-          to: ACCOUNTS_TAB_PATHS[tab] as '/accounts/expenses',
-          search: nextSearch as Record<string, never>,
+          to: ACCOUNTS_TAB_PATHS[tab],
+          search: nextSearch,
           replace: true,
         });
       }}
@@ -271,16 +243,14 @@ function AccountsRouteView({ tab }: { tab: AccountsRouteTab }) {
   );
 }
 
-function MusicRouteView({ tab }: { tab: 'new' | 'history' }) {
+function MusicRouteView() {
   const router = useRouter();
+  const tab = useLocation({ select: location => location.pathname.startsWith('/music/history') ? 'history' : 'new' });
   return (
     <MusicOrdersPage
       activeSubTab={tab}
       onSubTabChange={(nextTab) => {
-        router.navigate({
-          from: '/',
-          to: (nextTab === 'new' ? '/music/new' : '/music/history') as '/music/new',
-        });
+        router.navigate({ to: `/music/${nextTab}` });
       }}
       onNavigateToAccounts={() => {
         router.navigate({ from: '/', to: '/accounts/expenses' });
@@ -428,24 +398,29 @@ export function createAppRouter(history?: RouterHistory) {
     component: () => <AccountsRouteView tab="refunds" />,
   });
 
-  const musicIndexRoute = createRoute({
+  // Keep the draft owner mounted across both sub-tabs.
+  const musicRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/music',
+    component: MusicRouteView,
+  });
+
+  const musicIndexRoute = createRoute({
+    getParentRoute: () => musicRoute,
+    path: '/',
     beforeLoad: () => {
       throw redirect({ to: '/music/new', replace: true });
     },
   });
 
   const musicNewRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: '/music/new',
-    component: () => <MusicRouteView tab="new" />,
+    getParentRoute: () => musicRoute,
+    path: 'new',
   });
 
   const musicHistoryRoute = createRoute({
-    getParentRoute: () => rootRoute,
-    path: '/music/history',
-    component: () => <MusicRouteView tab="history" />,
+    getParentRoute: () => musicRoute,
+    path: 'history',
   });
 
   const catchAllRoute = createRoute({
@@ -473,9 +448,7 @@ export function createAppRouter(history?: RouterHistory) {
     accountsPeopleRoute,
     accountsAssetsRoute,
     accountsRefundsRoute,
-    musicIndexRoute,
-    musicNewRoute,
-    musicHistoryRoute,
+    musicRoute.addChildren([musicIndexRoute, musicNewRoute, musicHistoryRoute]),
     catchAllRoute,
   ]);
 

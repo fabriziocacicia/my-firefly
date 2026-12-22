@@ -4,7 +4,7 @@ export type NavSection = Exclude<AppTab, 'stores'>;
 
 export interface SectionLocation {
   pathname: string;
-  searchStr: string;
+  search: Record<string, unknown>;
 }
 
 export const SECTION_DEFAULTS: Record<NavSection, string> = {
@@ -57,13 +57,13 @@ export function resolveSectionNavigationTarget(
 
   // Clicking the currently active section resets it back to its section default root.
   if (currentSection === targetSection) {
-    return { pathname: SECTION_DEFAULTS[targetSection], searchStr: '' };
+    return { pathname: SECTION_DEFAULTS[targetSection], search: {} };
   }
 
   return (
     memory[targetSection] ?? {
       pathname: SECTION_DEFAULTS[targetSection],
-      searchStr: '',
+      search: {},
     }
   );
 }

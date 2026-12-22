@@ -37,7 +37,7 @@ export interface AccountsRouteSearch {
 
 export interface AccountsAndChainsPageProps {
   routeTab?: AccountsRouteTab;
-  onRouteTabChange?: (tab: AccountsRouteTab) => void;
+  onRouteTabChange?: (tab: AccountsRouteTab, search?: AccountsRouteSearch) => void;
   routeSearch?: AccountsRouteSearch;
   onRouteSearchChange?: (search: AccountsRouteSearch) => void;
 }
@@ -64,7 +64,7 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
   const [localFilter, setLocalFilter] = useState<AccountFilter>(routeSearch?.filter ?? 'all');
   const [localTab, setLocalTab] = useState<AccountsRouteTab>('accounts');
   const activeTab = routeTab ?? localTab;
-  const filter = routeSearch?.filter ?? localFilter;
+  const filter = routeSearch ? routeSearch.filter ?? 'all' : localFilter;
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onRouteSearchChangeRef = useRef(onRouteSearchChange);
   onRouteSearchChangeRef.current = onRouteSearchChange;
@@ -72,9 +72,7 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
   routeFilterRef.current = filter;
 
   useEffect(() => {
-    if (routeSearch?.q !== undefined) {
-      setSearch(routeSearch.q);
-    }
+    setSearch(routeSearch?.q ?? '');
   }, [routeSearch?.q]);
 
   useEffect(() => {
@@ -336,9 +334,13 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
   };
 
   const handleViewBranches = (companyName: string) => {
-    handleSearchChange(companyName);
-    setFilter('chains');
-    setActiveTab('accounts');
+    if (onRouteTabChange) {
+      onRouteTabChange('accounts', { q: companyName, filter: 'chains' });
+    } else {
+      setSearch(companyName);
+      setLocalFilter('chains');
+      setLocalTab('accounts');
+    }
   };
 
   return (

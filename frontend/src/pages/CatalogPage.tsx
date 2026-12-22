@@ -96,19 +96,20 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState(routeSearch?.q ?? '');
   const [debouncedSearch, setDebouncedSearch] = useState(routeSearch?.q ?? '');
-  const [selectedTagId, setSelectedTagId] = useState<number | null>(
-    routeSearch?.tagIds && routeSearch.tagIds.length > 0 ? routeSearch.tagIds[0] : null
-  );
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(
-    routeSearch?.cat ?? null
-  );
+  const [localFilters, setLocalFilters] = useState<CatalogRouteSearch>({});
+  const filters = routeSearch ?? localFilters;
+  const selectedTagId = filters.tagIds?.[0] ?? null;
+  const selectedCategory = filters.cat ?? null;
+  const updateFilters = (change: Pick<CatalogRouteSearch, 'cat' | 'tagIds'>) => {
+    const next = { ...filters, ...change, q: search.trim() ? search : undefined };
+    if (onRouteSearchChange) onRouteSearchChange(next);
+    else setLocalFilters(next);
+  };
   const [allItemCategories, setAllItemCategories] = useState<string[]>([]);
 
   useEffect(() => {
-    if (routeSearch?.q !== undefined) {
-      setSearch(routeSearch.q);
-      setDebouncedSearch(routeSearch.q);
-    }
+    setSearch(routeSearch?.q ?? '');
+    setDebouncedSearch(routeSearch?.q ?? '');
   }, [routeSearch?.q]);
 
   useEffect(() => {
@@ -528,7 +529,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
             {allItemCategories.length > 0 && (
               <select
                 value={selectedCategory || ''}
-                onChange={e => setSelectedCategory(e.target.value || null)}
+                onChange={e => updateFilters({ cat: e.target.value || undefined })}
                 className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm"
               >
                 <option value="">All Categories</option>
@@ -545,7 +546,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
           <div className="flex items-center space-x-2 overflow-x-auto pb-1">
             <button
               type="button"
-              onClick={() => setSelectedTagId(null)}
+              onClick={() => updateFilters({ tagIds: undefined })}
               className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition ${
                 selectedTagId === null
                   ? 'bg-slate-900 text-white'
@@ -559,7 +560,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                 key={tag.id}
                 type="button"
                 onClick={() =>
-                  setSelectedTagId(selectedTagId === tag.id ? null : tag.id)
+                  updateFilters({ tagIds: selectedTagId === tag.id ? undefined : [tag.id] })
                 }
                 className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition ${
                   selectedTagId === tag.id

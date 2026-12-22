@@ -4,7 +4,7 @@ export const MOBILE_SHELL_MEDIA_QUERY =
   '(max-width: 767px), (pointer: coarse) and (max-height: 500px)';
 
 export const DESKTOP_SHELL_MEDIA_QUERY =
-  '(min-width: 768px) and not ((pointer: coarse) and (max-height: 500px))';
+  '(min-width: 768px) and (not ((pointer: coarse) and (max-height: 500px)))';
 
 export function isMobileShellViewport(): boolean {
   if (typeof window === 'undefined') {

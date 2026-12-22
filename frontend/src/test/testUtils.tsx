@@ -31,7 +31,7 @@ function matchesMediaQuery(query: string, opts: Required<MockViewportOptions>): 
   const orBranches = query.split(',');
   return orBranches.some((branch) => {
     const trimmed = branch.trim();
-    const notMatch = trimmed.match(/^(.+?)\s+and\s+not\s*\((.+)\)$/);
+    const notMatch = trimmed.match(/^(.+?)\s+and\s+\(not\s*\((.+)\)\)$/);
     if (notMatch) {
       const positive = notMatch[1].split(/\s+and\s+/).every((part) => evaluateMediaClause(part, opts));
       const negated = notMatch[2].split(/\s+and\s+/).every((part) => evaluateMediaClause(part, opts));
