@@ -1,7 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { Popover } from '@base-ui/react/popover';
 import { Check, ChevronDown, X } from 'lucide-react';
-import { usePortalDropdown } from '../../hooks/usePortalDropdown';
 
 export type PortalSelectBadgeTone = 'slate' | 'emerald' | 'indigo' | 'sky' | 'amber';
 
@@ -68,7 +67,9 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
   const controlId = customId || `portal-select-${generatedId}`;
   const listboxId = `${controlId}-listbox`;
 
+  const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const committedOnMouseDownRef = useRef(false);
   const selectedOption = useMemo(
     () => options.find((opt) => opt.value === value) ?? null,
     [options, value]
@@ -82,17 +83,17 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
     setInputValue(selectedOption?.label ?? '');
   }, [selectedOption]);
 
-  const { containerRef, dropdownRef, dropdownRect } = usePortalDropdown({
-    isOpen,
-    onClose: () => {
-      setIsOpen(false);
-      setInputValue(selectedOption?.label ?? '');
-      setActiveIndex(-1);
-    },
-    minWidth: 220,
-    preferredMaxHeight: 256,
-    deps: [options.length, inputValue],
-  });
+  useEffect(() => {
+    if (isOpen) {
+      committedOnMouseDownRef.current = false;
+    }
+  }, [isOpen]);
+
+  const closeMenu = () => {
+    setIsOpen(false);
+    setInputValue(selectedOption?.label ?? '');
+    setActiveIndex(-1);
+  };
 
   const isTypingQuery =
     searchable &&
@@ -187,9 +188,9 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
     if (e.key === 'Escape' && isOpen) {
       e.preventDefault();
       e.nativeEvent.preventDefault?.();
-      setIsOpen(false);
-      setInputValue(selectedOption?.label ?? '');
-      setActiveIndex(-1);
+      e.stopPropagation();
+      e.nativeEvent.stopPropagation?.();
+      closeMenu();
       return;
     }
     if (e.key === 'Tab') {
@@ -220,114 +221,152 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
     }
   };
 
-  const portalDropdown =
-    isOpen && dropdownRect && typeof document !== 'undefined'
-      ? createPortal(
-          <div
-            ref={dropdownRef}
-            style={{
-              position: 'fixed',
-              top: dropdownRect.top,
-              left: dropdownRect.left,
-              width: dropdownRect.width,
-              maxHeight: dropdownRect.maxHeight,
-              zIndex: 60,
-            }}
-            className="bg-white border border-slate-200 rounded-lg shadow-lg overflow-y-auto"
+  // Powered by Base UI Popover positioning & dismissal
+  // Source: https://base-ui.com/react/components/popover
+  const popoverDropdown = (
+    <Popover.Portal>
+      <Popover.Positioner
+        anchor={containerRef}
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        collisionPadding={8}
+        className="z-[60]"
+      >
+        <Popover.Popup
+          initialFocus={false}
+          finalFocus={false}
+          className="w-[max(var(--anchor-width,220px),220px)] max-h-[min(256px,var(--available-height,256px))] bg-white border border-slate-200 rounded-lg shadow-lg overflow-y-auto outline-none"
+        >
+          <ul
+            id={listboxId}
+            role="listbox"
+            aria-label={listboxLabel}
+            className="divide-y divide-slate-100 text-xs py-1"
           >
-            <ul
-              id={listboxId}
-              role="listbox"
-              aria-label={listboxLabel}
-              className="divide-y divide-slate-100 text-xs py-1"
-            >
-              {renderOptions.length === 0 ? (
-                <li className="px-3 py-2.5 text-slate-400 text-center italic">
-                  {searchable && inputValue.trim()
-                    ? `No matches for "${inputValue.trim()}".`
-                    : emptyMessage}
-                </li>
-              ) : (
-                renderOptions.map((entry, idx) => {
-                  const isActive = activeIndex === idx;
-                  if (entry.type === 'clear') {
-                    return (
-                      <li
-                        key={entry.key}
-                        role="option"
-                        aria-selected={false}
-                        onMouseEnter={() => setActiveIndex(idx)}
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          commitEntry(entry);
-                        }}
-                        className={`px-3 py-2 cursor-pointer text-slate-500 italic transition-colors ${
-                          isActive ? 'bg-slate-100' : 'hover:bg-slate-50'
-                        }`}
-                      >
-                        {entry.label}
-                      </li>
-                    );
-                  }
-
-                  const opt = entry.option;
-                  const isCurrent = opt.value === value;
-                  const optDisabled = Boolean(opt.disabled);
-                  const badgeClass = BADGE_CLASSES[opt.badgeTone ?? 'slate'];
-
+            {renderOptions.length === 0 ? (
+              <li className="px-3 py-2.5 text-slate-400 text-center italic">
+                {searchable && inputValue.trim()
+                  ? `No matches for "${inputValue.trim()}".`
+                  : emptyMessage}
+              </li>
+            ) : (
+              renderOptions.map((entry, idx) => {
+                const isActive = activeIndex === idx;
+                if (entry.type === 'clear') {
                   return (
                     <li
                       key={entry.key}
                       role="option"
-                      aria-selected={isCurrent}
-                      aria-disabled={optDisabled || undefined}
-                      onMouseEnter={() => {
-                        if (!optDisabled) setActiveIndex(idx);
-                      }}
+                      aria-selected={false}
+                      onMouseEnter={() => setActiveIndex(idx)}
                       onMouseDown={(e) => {
                         e.preventDefault();
+                        committedOnMouseDownRef.current = true;
                         commitEntry(entry);
                       }}
-                      className={`px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
-                        optDisabled
-                          ? 'opacity-50 cursor-not-allowed text-slate-400'
-                          : isActive
-                            ? 'bg-indigo-50 text-indigo-900 cursor-pointer'
-                            : isCurrent
-                              ? 'bg-slate-50 text-slate-900 font-medium cursor-pointer'
-                              : 'text-slate-700 hover:bg-slate-50 cursor-pointer'
+                      onClick={() => {
+                        if (committedOnMouseDownRef.current) {
+                          committedOnMouseDownRef.current = false;
+                          return;
+                        }
+                        commitEntry(entry);
+                      }}
+                      className={`px-3 py-2 cursor-pointer text-slate-500 italic transition-colors ${
+                        isActive ? 'bg-slate-100' : 'hover:bg-slate-50'
                       }`}
                     >
-                      <div className="min-w-0">
-                        <div className="font-medium truncate">{opt.label}</div>
-                        {opt.description && (
-                          <div className="text-[11px] text-slate-500 truncate">
-                            {opt.description}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {opt.badge && (
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums ${badgeClass}`}
-                          >
-                            {opt.badge}
-                          </span>
-                        )}
-                        {isCurrent && <Check className="w-3.5 h-3.5 text-indigo-600 shrink-0" />}
-                      </div>
+                      {entry.label}
                     </li>
                   );
-                })
-              )}
-            </ul>
-          </div>,
-          document.body
-        )
-      : null;
+                }
+
+                const opt = entry.option;
+                const isCurrent = opt.value === value;
+                const optDisabled = Boolean(opt.disabled);
+                const badgeClass = BADGE_CLASSES[opt.badgeTone ?? 'slate'];
+
+                return (
+                  <li
+                    key={entry.key}
+                    role="option"
+                    aria-selected={isCurrent}
+                    aria-disabled={optDisabled || undefined}
+                    onMouseEnter={() => {
+                      if (!optDisabled) setActiveIndex(idx);
+                    }}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      if (!optDisabled) {
+                        committedOnMouseDownRef.current = true;
+                      }
+                      commitEntry(entry);
+                    }}
+                    onClick={() => {
+                      if (committedOnMouseDownRef.current) {
+                        committedOnMouseDownRef.current = false;
+                        return;
+                      }
+                      commitEntry(entry);
+                    }}
+                    className={`px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
+                      optDisabled
+                        ? 'opacity-50 cursor-not-allowed text-slate-400'
+                        : isActive
+                          ? 'bg-indigo-50 text-indigo-900 cursor-pointer'
+                          : isCurrent
+                            ? 'bg-slate-50 text-slate-900 font-medium cursor-pointer'
+                            : 'text-slate-700 hover:bg-slate-50 cursor-pointer'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">{opt.label}</div>
+                      {opt.description && (
+                        <div className="text-[11px] text-slate-500 truncate">
+                          {opt.description}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {opt.badge && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums ${badgeClass}`}
+                        >
+                          {opt.badge}
+                        </span>
+                      )}
+                      {isCurrent && <Check className="w-3.5 h-3.5 text-indigo-600 shrink-0" />}
+                    </div>
+                  </li>
+                );
+              })
+            )}
+          </ul>
+        </Popover.Popup>
+      </Popover.Positioner>
+    </Popover.Portal>
+  );
 
   return (
-    <div ref={containerRef} className={className}>
+    <Popover.Root
+      open={isOpen}
+      onOpenChange={(nextOpen, eventDetails) => {
+        if (disabled && nextOpen) return;
+        if (!nextOpen && eventDetails.reason === 'outside-press') {
+          const target = eventDetails.event?.target as Node | null;
+          if (target && containerRef.current?.contains(target)) {
+            return;
+          }
+        }
+        if (nextOpen) {
+          committedOnMouseDownRef.current = false;
+          setIsOpen(true);
+        } else {
+          closeMenu();
+        }
+      }}
+    >
+      <div ref={containerRef} className={className}>
       {searchable ? (
         <div className="relative">
           {icon && (
@@ -453,7 +492,8 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
           </span>
         </button>
       )}
-      {portalDropdown}
+      {popoverDropdown}
     </div>
+    </Popover.Root>
   );
 };
