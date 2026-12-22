@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { StoreCombobox } from './StoreCombobox';
 import { api } from '../../api/client';
 
@@ -105,6 +105,8 @@ describe('StoreCombobox', () => {
     render(<StoreCombobox value={null} onChange={handleChange} />);
 
     const input = screen.getByRole('combobox');
+    // A real user types into a focused input, so handleSelect's refocus is a no-op.
+    act(() => { input.focus(); });
     fireEvent.change(input, { target: { value: 'Conad' } });
 
     await waitFor(() => {
@@ -116,6 +118,8 @@ describe('StoreCombobox', () => {
 
     expect(handleChange).toHaveBeenCalledWith(101, 'Conad Via Roma');
     expect((input as HTMLInputElement).value).toBe('Conad Via Roma');
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('listbox')).toBeNull();
   });
 
   it('clears selection when clear button is clicked without triggering search or opening dropdown', () => {
@@ -149,6 +153,7 @@ describe('StoreCombobox', () => {
     render(<StoreCombobox value={null} onChange={handleChange} />);
 
     const input = screen.getByRole('combobox');
+    act(() => { input.focus(); });
     fireEvent.change(input, { target: { value: 'Store' } });
 
     await waitFor(() => {
@@ -161,6 +166,8 @@ describe('StoreCombobox', () => {
     fireEvent.keyDown(input, { key: 'Enter' });
 
     expect(handleChange).toHaveBeenCalledWith(102, 'Second Store');
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('listbox')).toBeNull();
   });
 
   it('reverts unselected text on blur/escape', async () => {
