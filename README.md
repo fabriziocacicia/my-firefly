@@ -109,8 +109,10 @@ All significant architecture decisions, domain models, and RFCs are maintained i
 - [First-Class Person Entity & Multi-Currency Firefly Account Linking](docs/designs/people_entity_and_account_linking.md)
 - [Shared Subscriptions in Quick Workflows (Spotify & iCloud+)](docs/designs/shared_subscriptions_quick_workflows.md)
 - [Isolated `prod` (GHCR) & `dev` Environments with Firefly Read-Only Guard](docs/designs/isolated_dev_prod_environments.md)
+- [Mobile ("Supermarket Mode") & Desktop UX Rethink](docs/designs/mobile_and_desktop_ux_rethink.md)
 - [ADR-001: Multi-Type Business Modeling and Dynamic Category Tagging](docs/decisions/ADR-001-multi-type-business-modeling-and-dynamic-categories.md)
 - [ADR-002: Unified Application Versioning and On-Demand Semantic Releases](docs/decisions/ADR-002-unified-versioning.md)
+- [ADR-003: Frontend UI Stack Modernization, Accessible Primitives, and Manifest-Only iOS PWA](docs/decisions/ADR-003-frontend-ui-stack-and-pwa-architecture.md)
 
 ---
 
