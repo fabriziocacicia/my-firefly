@@ -178,7 +178,10 @@ export function useFireflySyncJobs(options?: UseFireflySyncJobsOptions) {
     es.addEventListener('snapshot', handleEvent as EventListener);
     es.addEventListener('jobs', handleEvent as EventListener);
     es.onerror = () => {
-      // Re-sync snapshot cleanly if SSE connection drops temporarily
+      // Stop reconnecting cleanly once closed (e.g., expired Authelia session) and let refreshJobs() surface 401.
+      if (es.readyState === 2) {
+        es.close();
+      }
       refreshJobs();
     };
 
