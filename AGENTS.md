@@ -31,9 +31,7 @@ Use `--changed`, `--backend` or `--frontend` only during iteration; a partial ru
 - Keep `README.md`, `AGENTS.md`, and `docs/` in sync whenever workflows, scripts, CLI flags, or public interfaces change.
 
 ## Frontend UI Invariants
-- **Modal backdrop dismiss:** Never close a modal using a bare `onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}` handler (which accidentally closes the dialog when a user drags/selects text from inside the modal onto the backdrop). Always use [`useModalBackdropClose`](frontend/src/hooks/useModalBackdropClose.ts) so a modal only dismisses when both pointer-down and pointer-up happen on the backdrop itself.
-- **Dropdown controls in modals:** Prefer [`PortalSelect`](frontend/src/components/common/PortalSelect.tsx) or domain comboboxes over raw native `<select>` elements inside modals.
-- **Modal keyboard UX:** Never hand-roll `keydown` Escape listeners for a modal. Always use [`useModalKeyboard`](frontend/src/hooks/useModalKeyboard.ts) to get Escape-to-close, the Tab focus trap, initial focus and focus restore on close. Put `ref={dialogRef}` on the inner panel, pass the same `disabled` busy flag to both modal hooks while saving, and use `initialFocusRef` instead of `autoFocus`. Inner controls that handle Escape themselves (open dropdowns) must call `preventDefault()` so the modal stays open.
+Modals use [`useModalBackdropClose`](frontend/src/hooks/useModalBackdropClose.ts), [`useModalKeyboard`](frontend/src/hooks/useModalKeyboard.ts) and [`PortalSelect`](frontend/src/components/common/PortalSelect.tsx); [`modalInvariants.test.ts`](frontend/src/hooks/modalInvariants.test.ts) enforces the rules via `bun test`. An open dropdown that closes on Escape must call `preventDefault()` so the modal stays open.
 
 ## Runtime & Live Verification
 - **Remote Docker:** `dev` and `prod` Docker stacks run on a separate host; Never run `docker`/`docker compose` commands here.
