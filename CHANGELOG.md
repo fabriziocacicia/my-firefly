@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **iOS Home Screen App, Direct Page URLs & Session Expiry Notice**: you can add the companion to your iPhone Home Screen, link or return to pages without losing the active sub-tab or cached data, and recover cleanly when an Authelia login expires without losing local receipt drafts.
+
 ### Changed
 - **Startup**: the Receipt Workbench downloads less JavaScript up front by loading Accounts & Chains and Products & Prices only when you open them.
 
