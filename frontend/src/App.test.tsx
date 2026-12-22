@@ -2,14 +2,14 @@ import { afterEach, expect, it, mock, spyOn } from 'bun:test';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import * as storage from 'idb-keyval';
 import App from './App';
+import * as syncJobs from './hooks/useFireflySyncJobs';
 
 afterEach(() => {
   mock.restore();
   window.localStorage.removeItem('firefly_receipt_draft');
 });
 
-it('shows loading feedback on first visits and keeps the receipt draft across pages', async () => {
-  spyOn(storage, 'get').mockResolvedValue(undefined);
+function mockApi() {
   spyOn(globalThis, 'fetch').mockImplementation(async input => {
     switch (String(input).split('?')[0]) {
       case '/api/v1/environment':
@@ -36,6 +36,11 @@ it('shows loading feedback on first visits and keeps the receipt draft across pa
         throw new Error(`Unexpected request: ${input}`);
     }
   });
+}
+
+it('shows loading feedback on first visits and keeps the receipt draft across pages', async () => {
+  spyOn(storage, 'get').mockResolvedValue(undefined);
+  mockApi();
 
   render(<App />);
   const main = within(screen.getByRole('main'));
@@ -54,4 +59,25 @@ it('shows loading feedback on first visits and keeps the receipt draft across pa
   fireEvent.click(nav.getByRole('button', { name: /Receipt Workbench/ }));
   await main.findByText('No receipts persisted yet.');
   expect(main.getByDisplayValue('Lunch')).toBeTruthy();
+});
+
+it('clears a failed page boundary when switching to another tab', async () => {
+  spyOn(console, 'error').mockImplementation(() => {});
+  spyOn(storage, 'get').mockResolvedValue(undefined);
+  mockApi();
+  spyOn(syncJobs, 'useFireflySyncJobs').mockImplementation(() => {
+    throw new Error('boom');
+  });
+
+  render(<App />);
+  const main = within(screen.getByRole('main'));
+  const nav = within(screen.getByRole('navigation', { name: 'Main navigation' }));
+  await main.findByText('No receipts persisted yet.');
+
+  fireEvent.click(nav.getByRole('button', { name: /Products & Prices/ }));
+  await main.findByText(/Something went wrong on this page/);
+
+  fireEvent.click(nav.getByRole('button', { name: /Receipt Workbench/ }));
+  await main.findByText('No receipts persisted yet.');
+  expect(main.queryByText(/Something went wrong on this page/)).toBeNull();
 });
