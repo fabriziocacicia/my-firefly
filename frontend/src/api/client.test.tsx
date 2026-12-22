@@ -79,7 +79,9 @@ describe('api client Authelia 401 guard and GET timeout', () => {
     expect(isSessionExpired()).toBe(false);
   });
 
-  it('does not attach automatic timeout signal on non-GET mutations and composes caller signal on GET', async () => {
+  it('honors caller cancellation and the read deadline independently without timing out writes', async () => {
+    const deadline = new AbortController();
+    const timeout = spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
     const signals: Array<AbortSignal | null | undefined> = [];
     spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
       signals.push(init?.signal);
@@ -88,10 +90,19 @@ describe('api client Authelia 401 guard and GET timeout', () => {
 
     const controller = new AbortController();
     await api.products.list({}, { signal: controller.signal });
+    const other = new AbortController();
+    await api.products.list({}, { signal: other.signal });
     await api.fireflySync.syncTransactions('full');
 
-    expect(signals[0]).toBeTruthy();
-    expect(signals[1]).toBeUndefined();
+    expect(timeout).toHaveBeenCalledWith(10_000);
+    expect(signals[0]?.aborted).toBe(false);
+    controller.abort();
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+    deadline.abort();
+    expect(signals[1]?.aborted).toBe(true);
+    expect(other.signal.aborted).toBe(false);
+    expect(signals[2]).toBeUndefined();
   });
 
   it('fetchAttachmentBlob uses redirect: manual and triggers SessionExpiredError on opaqueredirect or 401', async () => {
