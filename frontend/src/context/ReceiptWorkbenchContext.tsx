@@ -1,6 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
 import { del, get, set } from 'idb-keyval';
 import { api } from '../api/client';
+import { queryKeys } from '../lib/queryKeys';
 import {
   applyDraftItemUpdate,
   normalizeDraftItem,
@@ -193,9 +195,15 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
   const [assetAccounts, setAssetAccounts] = useState<FireflyAssetAccount[]>([]);
   const [assetAccountsError, setAssetAccountsError] = useState<string | null>(null);
 
+  const queryClient = useContext(QueryClientContext);
   const refreshAssetAccounts = useCallback(async () => {
     try {
-      const accounts = await api.firefly.getAssetAccounts();
+      const accounts = queryClient
+        ? await queryClient.fetchQuery({
+            queryKey: queryKeys.assetAccounts.all,
+            queryFn: () => api.firefly.getAssetAccounts(),
+          })
+        : await api.firefly.getAssetAccounts();
       setAssetAccounts(accounts);
       setAssetAccountsError(null);
     } catch (err) {
@@ -205,7 +213,7 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
           : 'Unable to fetch Firefly III asset accounts'
       );
     }
-  }, []);
+  }, [queryClient]);
 
   useEffect(() => {
     refreshAssetAccounts();

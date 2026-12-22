@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
 import {
   AlertTriangle,
   BarChart3,
@@ -29,30 +30,104 @@ import { formatProductBadge } from '../components/workbench/productUtils';
 import { hasDismissibleFinishedJobs } from '../hooks/syncJobVisibility';
 import { isSyncJobActive, useFireflySyncJobs } from '../hooks/useFireflySyncJobs';
 import {
+  invalidateAfterBacklogMutation,
+  invalidateAfterPriceMutation,
+  invalidateAfterProductMutation,
+  invalidateAfterTagMutation,
+  queryKeys,
+} from '../lib/queryKeys';
+import {
   Product,
   Tag,
   TagImplication,
 } from '../types';
 
-type CatalogTab = 'items' | 'backlog' | 'tags' | 'analytics';
+export type CatalogTab = 'items' | 'backlog' | 'tags' | 'analytics';
 
-export const CatalogPage: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<CatalogTab>('items');
+export interface CatalogRouteSearch {
+  q?: string;
+  tagIds?: number[];
+  cat?: string;
+  status?: string;
+  start?: string;
+  end?: string;
+  productId?: number;
+}
+
+export interface CatalogPageProps {
+  routeTab?: CatalogTab;
+  onRouteTabChange?: (tab: CatalogTab) => void;
+  routeSearch?: CatalogRouteSearch;
+  onRouteSearchChange?: (search: CatalogRouteSearch) => void;
+}
+
+export const CatalogPage: React.FC<CatalogPageProps> = ({
+  routeTab,
+  onRouteTabChange,
+  routeSearch,
+  onRouteSearchChange,
+}) => {
+  const queryClient = useContext(QueryClientContext);
+  const [localTab, setLocalTab] = useState<CatalogTab>('items');
+  const activeTab = routeTab ?? localTab;
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onRouteSearchChangeRef = useRef(onRouteSearchChange);
+  onRouteSearchChangeRef.current = onRouteSearchChange;
+  const routeSearchRef = useRef(routeSearch);
+  routeSearchRef.current = routeSearch;
+
+  const setActiveTab = (nextTab: CatalogTab) => {
+    if (searchDebounceRef.current) {
+      clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+    if (onRouteTabChange) {
+      onRouteTabChange(nextTab);
+    } else {
+      setLocalTab(nextTab);
+    }
+  };
+
   const [products, setProducts] = useState<Product[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
   const [implications, setImplications] = useState<TagImplication[]>([]);
   const [unassociatedCount, setUnassociatedCount] = useState<number>(0);
 
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [selectedTagId, setSelectedTagId] = useState<number | null>(null);
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [search, setSearch] = useState(routeSearch?.q ?? '');
+  const [debouncedSearch, setDebouncedSearch] = useState(routeSearch?.q ?? '');
+  const [selectedTagId, setSelectedTagId] = useState<number | null>(
+    routeSearch?.tagIds && routeSearch.tagIds.length > 0 ? routeSearch.tagIds[0] : null
+  );
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(
+    routeSearch?.cat ?? null
+  );
   const [allItemCategories, setAllItemCategories] = useState<string[]>([]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedSearch(search), 200);
-    return () => window.clearTimeout(timer);
+    if (routeSearch?.q !== undefined) {
+      setSearch(routeSearch.q);
+      setDebouncedSearch(routeSearch.q);
+    }
+  }, [routeSearch?.q]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search);
+      if (onRouteSearchChangeRef.current && search !== (routeSearchRef.current?.q ?? '')) {
+        onRouteSearchChangeRef.current({
+          ...routeSearchRef.current,
+          q: search.trim() ? search : undefined,
+        });
+      }
+    }, 200);
+    searchDebounceRef.current = timer;
+    return () => {
+      window.clearTimeout(timer);
+      if (searchDebounceRef.current === timer) {
+        searchDebounceRef.current = null;
+      }
+    };
   }, [search]);
 
   // Item Create / Edit Modal
@@ -91,19 +166,26 @@ export const CatalogPage: React.FC = () => {
       const hasFilters = Boolean(
         debouncedSearch.trim() || selectedTagId || selectedCategory
       );
+      const productParams = {
+        search: debouncedSearch.trim() || undefined,
+        tag_id: selectedTagId || undefined,
+        firefly_category_name: selectedCategory || undefined,
+      };
+      const cachedFetch = <T,>(key: readonly unknown[], fn: () => Promise<T>): Promise<T> =>
+        queryClient
+          ? queryClient.fetchQuery({ queryKey: key, queryFn: fn })
+          : fn();
+
       const [prods, tgs, imps, syncStatus, ffCategories] = await Promise.all([
-        api.products.list(
-          {
-            search: debouncedSearch.trim() || undefined,
-            tag_id: selectedTagId || undefined,
-            firefly_category_name: selectedCategory || undefined,
-          },
-          { signal: controller.signal }
+        cachedFetch(queryKeys.products.list(productParams), () =>
+          api.products.list(productParams, { signal: controller.signal })
         ),
-        api.tags.list(),
-        api.tags.listImplications(),
-        api.fireflySync.getStatus(),
-        api.categories.list().catch(() => [] as string[]),
+        cachedFetch(queryKeys.tags.list(), () => api.tags.list()),
+        cachedFetch(queryKeys.implications.all, () => api.tags.listImplications()),
+        cachedFetch(queryKeys.syncStatus.all, () => api.fireflySync.getStatus()),
+        cachedFetch(queryKeys.categories.all, () =>
+          api.categories.list().catch(() => [] as string[])
+        ),
       ]);
       if (controller.signal.aborted || reqId !== loadSeqRef.current) return;
 
@@ -128,7 +210,7 @@ export const CatalogPage: React.FC = () => {
     } finally {
       if (reqId === loadSeqRef.current && !silent) setLoading(false);
     }
-  }, [debouncedSearch, selectedTagId, selectedCategory]);
+  }, [debouncedSearch, selectedTagId, selectedCategory, queryClient]);
 
   const {
     jobs,
@@ -180,6 +262,7 @@ export const CatalogPage: React.FC = () => {
     try {
       const job = await api.products.propagateFirefly(prod.id);
       registerJob(job);
+      if (queryClient) await invalidateAfterProductMutation(queryClient);
       await loadAll(true);
     } catch (err) {
       setCatalogError(
@@ -204,6 +287,7 @@ export const CatalogPage: React.FC = () => {
     try {
       await api.products.delete(prod.id);
       setCatalogNotice(`Deleted "${prod.name}" from catalog.`);
+      if (queryClient) await invalidateAfterProductMutation(queryClient);
       await loadAll();
     } catch (err) {
       setCatalogError(
@@ -252,6 +336,7 @@ export const CatalogPage: React.FC = () => {
         unit: selectedProduct.default_unit,
       });
 
+      if (queryClient) await invalidateAfterPriceMutation(queryClient, selectedProduct.id);
       setShowPriceModal(false);
       openHistoryModal(selectedProduct);
     } catch (err) {
@@ -642,7 +727,10 @@ export const CatalogPage: React.FC = () => {
           onDismissJob={dismissJob}
           onDismissAllJobs={dismissAllJobs}
           isDismissingAll={isDismissingAll}
-          onDataChanged={() => loadAll(true)}
+          onDataChanged={async () => {
+            if (queryClient) await invalidateAfterBacklogMutation(queryClient);
+            await loadAll(true);
+          }}
           onUnassociatedCountChange={setUnassociatedCount}
         />
       )}
@@ -651,7 +739,10 @@ export const CatalogPage: React.FC = () => {
         <TagHierarchyTab
           tags={tags}
           implications={implications}
-          onRefresh={() => loadAll(true)}
+          onRefresh={async () => {
+            if (queryClient) await invalidateAfterTagMutation(queryClient);
+            await loadAll(true);
+          }}
           onJobsStarted={startedJobs => startedJobs.forEach(registerJob)}
         />
       )}
@@ -668,7 +759,10 @@ export const CatalogPage: React.FC = () => {
         isOpen={editorOpen}
         editingProduct={editingProduct}
         onClose={() => setEditorOpen(false)}
-        onSaved={() => loadAll(true)}
+        onSaved={async () => {
+          if (queryClient) await invalidateAfterProductMutation(queryClient);
+          await loadAll(true);
+        }}
         onPropagationJobStarted={registerJob}
       />
 
@@ -793,7 +887,10 @@ export const CatalogPage: React.FC = () => {
         isOpen={showHistoryModal}
         product={selectedProduct}
         onClose={() => setShowHistoryModal(false)}
-        onDataChanged={() => loadAll(true)}
+        onDataChanged={async () => {
+          if (queryClient) await invalidateAfterPriceMutation(queryClient, selectedProduct?.id);
+          await loadAll(true);
+        }}
       />
     </div>
   );

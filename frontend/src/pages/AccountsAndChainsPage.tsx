@@ -1,5 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
 import { api } from '../api/client';
+import {
+  invalidateAfterAccountMutation,
+  invalidateAfterAssetOrSubscriptionMutation,
+  queryKeys,
+} from '../lib/queryKeys';
 import {
   FireflyExpenseAccount,
   FireflyAssetAccount,
@@ -22,8 +28,28 @@ import { RefundAccountsTab } from '../components/accounts/RefundAccountsTab';
 import { AccountFilter, normalizeRole } from '../components/accounts/roleUtils';
 import { AlertCircle, Building2, RefreshCw, RotateCcw, Store, Users, Wallet } from 'lucide-react';
 
+export type AccountsRouteTab = 'accounts' | 'chains' | 'people' | 'assets' | 'refunds';
+
+export interface AccountsRouteSearch {
+  q?: string;
+  filter?: AccountFilter;
+}
+
+export interface AccountsAndChainsPageProps {
+  routeTab?: AccountsRouteTab;
+  onRouteTabChange?: (tab: AccountsRouteTab) => void;
+  routeSearch?: AccountsRouteSearch;
+  onRouteSearchChange?: (search: AccountsRouteSearch) => void;
+}
+
 const noAccounts: FireflyExpenseAccount[] = [];
-export const AccountsAndChainsPage: React.FC = () => {
+export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
+  routeTab,
+  onRouteTabChange,
+  routeSearch,
+  onRouteSearchChange,
+}) => {
+  const queryClient = useContext(QueryClientContext);
   const [expenseDirectory, setAccounts] = useState<FireflyExpenseAccount[] | null>(null);
   const accounts = expenseDirectory ?? noAccounts;
   const [assetAccounts, setAssetAccounts] = useState<FireflyAssetAccount[]>([]);
@@ -34,9 +60,72 @@ export const AccountsAndChainsPage: React.FC = () => {
   const [companies, setCompanies] = useState<Company[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<AccountFilter>('all');
-  const [activeTab, setActiveTab] = useState<'accounts' | 'chains' | 'people' | 'assets' | 'refunds'>('accounts');
+  const [search, setSearch] = useState(routeSearch?.q ?? '');
+  const [localFilter, setLocalFilter] = useState<AccountFilter>(routeSearch?.filter ?? 'all');
+  const [localTab, setLocalTab] = useState<AccountsRouteTab>('accounts');
+  const activeTab = routeTab ?? localTab;
+  const filter = routeSearch?.filter ?? localFilter;
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onRouteSearchChangeRef = useRef(onRouteSearchChange);
+  onRouteSearchChangeRef.current = onRouteSearchChange;
+  const routeFilterRef = useRef(filter);
+  routeFilterRef.current = filter;
+
+  useEffect(() => {
+    if (routeSearch?.q !== undefined) {
+      setSearch(routeSearch.q);
+    }
+  }, [routeSearch?.q]);
+
+  useEffect(() => {
+    return () => {
+      if (searchDebounceRef.current) {
+        clearTimeout(searchDebounceRef.current);
+        searchDebounceRef.current = null;
+      }
+    };
+  }, [activeTab]);
+
+  const setActiveTab = (nextTab: AccountsRouteTab) => {
+    if (searchDebounceRef.current) {
+      clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+    if (onRouteTabChange) {
+      onRouteTabChange(nextTab);
+    } else {
+      setLocalTab(nextTab);
+    }
+  };
+
+  const handleSearchChange = (nextSearch: string) => {
+    setSearch(nextSearch);
+    if (!onRouteSearchChange) return;
+    if (searchDebounceRef.current) {
+      clearTimeout(searchDebounceRef.current);
+    }
+    searchDebounceRef.current = window.setTimeout(() => {
+      searchDebounceRef.current = null;
+      onRouteSearchChangeRef.current?.({
+        ...(nextSearch.trim() ? { q: nextSearch } : {}),
+        ...(routeFilterRef.current !== 'all' ? { filter: routeFilterRef.current } : {}),
+      });
+    }, 200);
+  };
+
+  const setFilter = (nextFilter: AccountFilter) => {
+    if (searchDebounceRef.current) {
+      clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+    setLocalFilter(nextFilter);
+    if (onRouteSearchChange) {
+      onRouteSearchChange({
+        ...(search.trim() ? { q: search } : {}),
+        ...(nextFilter !== 'all' ? { filter: nextFilter } : {}),
+      });
+    }
+  };
   const [configuringAsset, setConfiguringAsset] = useState<FireflyAssetAccount | null>(null);
   const [rechargingAsset, setRechargingAsset] = useState<FireflyAssetAccount | null>(null);
 
@@ -49,20 +138,28 @@ export const AccountsAndChainsPage: React.FC = () => {
 
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const loadData = async () => {
+  const loadData = async (forceRefresh: boolean = false) => {
     setLoading(true);
     setLoadError(null);
     try {
+      if (forceRefresh && queryClient) {
+        await invalidateAfterAccountMutation(queryClient);
+      }
+      const cachedFetch = <T,>(key: readonly unknown[], fn: () => Promise<T>): Promise<T> =>
+        queryClient
+          ? queryClient.fetchQuery({ queryKey: key, queryFn: fn })
+          : fn();
+
       const [accsRes, compsRes, catsRes, assetsRes, revsRes, liabsRes, peopleRes, refundsRes] =
         await Promise.allSettled([
-          api.firefly.listExpenseAccounts(),
-          api.companies.list(),
-          api.categories.list(),
-          api.firefly.getAssetAccounts(),
-          api.firefly.getRevenueAccounts(),
-          api.firefly.getLiabilityAccounts(),
-          api.people.list(),
-          api.refundMappings.list(),
+          cachedFetch(queryKeys.expenseAccounts.all, () => api.firefly.listExpenseAccounts()),
+          cachedFetch(queryKeys.companies.all, () => api.companies.list()),
+          cachedFetch(queryKeys.categories.all, () => api.categories.list()),
+          cachedFetch(queryKeys.assetAccounts.all, () => api.firefly.getAssetAccounts()),
+          cachedFetch(queryKeys.revenueAccounts.all, () => api.firefly.getRevenueAccounts()),
+          cachedFetch(queryKeys.liabilityAccounts.all, () => api.firefly.getLiabilityAccounts()),
+          cachedFetch(queryKeys.people.all, () => api.people.list()),
+          cachedFetch(queryKeys.refundMappings.all, () => api.refundMappings.list()),
         ]);
 
       if (accsRes.status === 'fulfilled') {
@@ -140,21 +237,41 @@ export const AccountsAndChainsPage: React.FC = () => {
   };
 
   const refreshAssets = async () => {
+    if (queryClient) {
+      await invalidateAfterAssetOrSubscriptionMutation(queryClient);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.revenueAccounts.all });
+    }
     const [assetsRes, revsRes] = await Promise.allSettled([
       api.firefly.getAssetAccounts(),
       api.firefly.getRevenueAccounts(),
     ]);
-    if (assetsRes.status === 'fulfilled') setAssetAccounts(assetsRes.value);
-    if (revsRes.status === 'fulfilled') setRevenueAccounts(revsRes.value);
+    if (assetsRes.status === 'fulfilled') {
+      setAssetAccounts(assetsRes.value);
+      queryClient?.setQueryData(queryKeys.assetAccounts.all, assetsRes.value);
+    }
+    if (revsRes.status === 'fulfilled') {
+      setRevenueAccounts(revsRes.value);
+      queryClient?.setQueryData(queryKeys.revenueAccounts.all, revsRes.value);
+    }
   };
 
   const refreshRefundMappings = async () => {
+    if (queryClient) {
+      await queryClient.invalidateQueries({ queryKey: queryKeys.liabilityAccounts.all });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.refundMappings.all });
+    }
     const [liabsRes, refundsRes] = await Promise.allSettled([
       api.firefly.getLiabilityAccounts(),
       api.refundMappings.list(),
     ]);
-    if (liabsRes.status === 'fulfilled') setLiabilityAccounts(liabsRes.value);
-    if (refundsRes.status === 'fulfilled') setRefundMappings(refundsRes.value);
+    if (liabsRes.status === 'fulfilled') {
+      setLiabilityAccounts(liabsRes.value);
+      queryClient?.setQueryData(queryKeys.liabilityAccounts.all, liabsRes.value);
+    }
+    if (refundsRes.status === 'fulfilled') {
+      setRefundMappings(refundsRes.value);
+      queryClient?.setQueryData(queryKeys.refundMappings.all, refundsRes.value);
+    }
   };
 
   const refundMappedLiabilityIds = useMemo(
@@ -219,7 +336,7 @@ export const AccountsAndChainsPage: React.FC = () => {
   };
 
   const handleViewBranches = (companyName: string) => {
-    setSearch(companyName);
+    handleSearchChange(companyName);
     setFilter('chains');
     setActiveTab('accounts');
   };
@@ -239,7 +356,7 @@ export const AccountsAndChainsPage: React.FC = () => {
 
         <div className="flex items-center gap-2">
           <button
-            onClick={loadData}
+            onClick={() => loadData(true)}
             disabled={loading}
             className="inline-flex items-center px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-700 bg-white hover:bg-slate-50 shadow-xs transition"
           >
@@ -256,7 +373,7 @@ export const AccountsAndChainsPage: React.FC = () => {
             <span>{loadError}</span>
           </div>
           <button
-            onClick={loadData}
+            onClick={() => loadData(true)}
             className="font-semibold text-red-800 hover:underline shrink-0"
           >
             Retry
@@ -331,7 +448,7 @@ export const AccountsAndChainsPage: React.FC = () => {
           loading={loading}
           search={search}
           filter={filter}
-          onSearchChange={setSearch}
+          onSearchChange={handleSearchChange}
           onFilterChange={setFilter}
           onEditAccount={openClassifyModal}
         />
@@ -353,7 +470,7 @@ export const AccountsAndChainsPage: React.FC = () => {
           liabilityAccounts={liabilityAccounts}
           revenueAccounts={revenueAccounts}
           refundMappedLiabilityIds={refundMappedLiabilityIds}
-          onChanged={loadData}
+          onChanged={() => loadData(true)}
         />
       ) : activeTab === 'refunds' ? (
         loading ? <p role="status" className="mt-6">Loading account directories…</p> :
@@ -383,7 +500,7 @@ export const AccountsAndChainsPage: React.FC = () => {
           people={people}
           assignedMusicProviders={assignedMusicProviders}
           onClose={() => setClassifyingAccount(null)}
-          onSaved={loadData}
+          onSaved={() => loadData(true)}
         />
       )}
 
@@ -393,7 +510,7 @@ export const AccountsAndChainsPage: React.FC = () => {
           company={editingCompany}
           allAvailableBusinessTypes={allExistingBusinessTypes}
           onClose={() => setCompanyModalOpen(false)}
-          onSaved={loadData}
+          onSaved={() => loadData(true)}
         />
       )}
 

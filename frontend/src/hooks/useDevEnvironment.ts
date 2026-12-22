@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { api } from '../api/client';
+import { DevEnvironmentContext } from '../context/DevEnvironmentContext';
 import type { EnvironmentStatus } from '../types';
 
 export function computeRemainingSeconds(
@@ -35,7 +36,7 @@ export interface UseDevEnvironmentResult {
   toggleWrites: () => Promise<void>;
 }
 
-export function useDevEnvironment(): UseDevEnvironmentResult {
+export function useDevEnvironmentState(enabled: boolean = true): UseDevEnvironmentResult {
   const [status, setStatus] = useState<EnvironmentStatus | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,6 +44,9 @@ export function useDevEnvironment(): UseDevEnvironmentResult {
   const submittingRef = useRef(false);
 
   useEffect(() => {
+    if (!enabled) {
+      return;
+    }
     let active = true;
     api.environment
       .getStatus()
@@ -60,7 +64,7 @@ export function useDevEnvironment(): UseDevEnvironmentResult {
     return () => {
       active = false;
     };
-  }, []);
+  }, [enabled]);
 
   const isDev = status?.app_env === 'dev';
   const writesEnabled = isDev && Boolean(status?.firefly_writes_enabled);
@@ -158,4 +162,10 @@ export function useDevEnvironment(): UseDevEnvironmentResult {
     clearError,
     toggleWrites,
   };
+}
+
+export function useDevEnvironment(): UseDevEnvironmentResult {
+  const context = useContext(DevEnvironmentContext);
+  const local = useDevEnvironmentState(context === null);
+  return context ?? local;
 }
