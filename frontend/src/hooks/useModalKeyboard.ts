@@ -24,9 +24,10 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
 
 /**
  * Shared keyboard UX for modal dialogs: Escape closes the dialog (unless an inner
- * control such as an open dropdown already handled it, or `disabled` is set while
- * busy), Tab/Shift+Tab cycle within the dialog, focus moves into the dialog on open
- * and returns to the previously focused element (or `returnFocusRef`) on close.
+ * control such as an open dropdown already handled it by calling `preventDefault()`,
+ * or `disabled` is set while busy), Tab/Shift+Tab cycle within the dialog, focus
+ * moves into the dialog on open and returns to the previously focused element (or
+ * `returnFocusRef`) on close.
  * Prefer `initialFocusRef` over `autoFocus`: React applies `autoFocus` before this
  * hook can record the element to return focus to.
  */
