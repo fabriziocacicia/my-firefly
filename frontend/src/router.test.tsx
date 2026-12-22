@@ -222,6 +222,24 @@ describe('TanStack Router & React Query integration', () => {
     expect(history.location.search).toBe('');
   });
 
+  it.each(['/catalog/items', '/accounts/expenses'])('keeps numeric text from direct links on %s', async path => {
+    mockBaseApi();
+    const history = createMemoryHistory({ initialEntries: [`${path}?q=123`] });
+    render(<App history={history} />);
+    expect((await screen.findByPlaceholderText<HTMLInputElement>(/Search/)).value).toBe('123');
+  });
+
+  it.each(['/catalog/items', '/accounts/expenses'])('discards a pending search on active section reset on %s', async path => {
+    mockBaseApi();
+    const history = createMemoryHistory({ initialEntries: [path] });
+    render(<App history={history} />);
+    fireEvent.change(await screen.findByPlaceholderText(/Search/), { target: { value: 'pending' } });
+    const nav = within(screen.getByRole('navigation'));
+    fireEvent.click(nav.getByRole('button', { name: path.startsWith('/catalog') ? /Products & Prices/ : /Accounts & Chains/ }));
+    await waitFor(() => expect(screen.getByPlaceholderText<HTMLInputElement>(/Search/).value).toBe(''));
+    expect(history.location.search).toBe('');
+  });
+
   it('restores catalog category and tag together and clears both on section reset', async () => {
     mockBaseApi(url => {
       if (url === '/api/v1/categories') return Response.json(['Food']);

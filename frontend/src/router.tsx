@@ -1,4 +1,4 @@
-import React, { lazy, useEffect, useRef } from 'react';
+import React, { lazy, useEffect, useRef, useState } from 'react';
 import {
   Outlet,
   RouterProvider,
@@ -59,18 +59,20 @@ const VALID_ACCOUNT_FILTERS = new Set<AccountFilter>([
   'person',
 ]);
 
+function searchText(value: unknown): string | undefined {
+  // Direct links may contain unquoted numbers or booleans parsed by the router.
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
 function validateCatalogSearch(search: Record<string, unknown>): CatalogRouteSearch {
-  const result: CatalogRouteSearch = {};
-  if (typeof search.q === 'string' && search.q.trim()) {
-    result.q = search.q;
-  }
+  const result: CatalogRouteSearch = { q: searchText(search.q), cat: searchText(search.cat) };
   const ids = typeof search.tagIds === 'string' ? search.tagIds.split(',') : search.tagIds;
   const tagIds = (Array.isArray(ids) ? ids : [ids])
     .filter(id => typeof id === 'number' || typeof id === 'string')
     .map(Number)
     .filter(id => Number.isSafeInteger(id) && id > 0);
   if (tagIds.length) result.tagIds = tagIds;
-  if (typeof search.cat === 'string' && search.cat.trim()) result.cat = search.cat;
   if (typeof search.status === 'string' && search.status.trim()) result.status = search.status;
   if (typeof search.start === 'string' && search.start.trim()) result.start = search.start;
   if (typeof search.end === 'string' && search.end.trim()) result.end = search.end;
@@ -82,10 +84,7 @@ function validateCatalogSearch(search: Record<string, unknown>): CatalogRouteSea
 }
 
 function validateAccountsSearch(search: Record<string, unknown>): AccountsRouteSearch {
-  const result: AccountsRouteSearch = {};
-  if (typeof search.q === 'string' && search.q.trim()) {
-    result.q = search.q;
-  }
+  const result: AccountsRouteSearch = { q: searchText(search.q) };
   if (
     typeof search.filter === 'string' &&
     VALID_ACCOUNT_FILTERS.has(search.filter as AccountFilter)
@@ -109,6 +108,7 @@ function RootLayout() {
   const location = useLocation();
   const router = useRouter();
   const sectionMemoryRef = useRef<Partial<Record<NavSection, SectionLocation>>>({});
+  const [searchReset, setSearchReset] = useState(0);
 
   const currentSection = getSectionFromPathname(location.pathname);
 
@@ -132,6 +132,10 @@ function RootLayout() {
   const activeTab: AppTab = currentSection ?? 'workbench';
 
   const handleTabChange = (tab: AppTab) => {
+    // A pending debounce has no URL state to clear on an explicit section reset.
+    if (tab === currentSection && (tab === 'catalog' || tab === 'accounts-and-chains')) {
+      setSearchReset(value => value + 1);
+    }
     const target = resolveSectionNavigationTarget(
       tab,
       location.pathname,
@@ -149,7 +153,7 @@ function RootLayout() {
           <RoutePendingFallback />
         ) : (
           /* Key remounts the boundary on section changes so a failed page error clears when navigating away. */
-          <LazyPageBoundary key={activeTab}>
+          <LazyPageBoundary key={`${activeTab}:${searchReset}`}>
             <Outlet />
           </LazyPageBoundary>
         )}
