@@ -177,6 +177,13 @@ def remove_unreferenced_attachment_files(session: Session, stored_paths: set[str
         session.rollback()
         logger.warning("Storage lock unavailable; keeping attachment files %s: %s", sorted(stored_paths), exc.orig)
         return
+    except SQLAlchemyError as exc:
+        session.rollback()
+        logger.warning(
+            "Attachment cleanup database operation failed; keeping attachment files %s: %s",
+            sorted(stored_paths), getattr(exc, "orig", None) or exc,
+        )
+        return
     try:
         referenced: set[str] = set()
         try:

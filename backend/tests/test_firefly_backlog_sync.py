@@ -12,7 +12,7 @@ import httpx
 import httpx2
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
-from sqlalchemy.exc import DBAPIError, OperationalError
+from sqlalchemy.exc import DBAPIError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, Session, col, select
@@ -1727,6 +1727,39 @@ class FireflyBacklogSyncTests(unittest.TestCase):
 
         self.assertEqual(logs.output, [
             "WARNING:app.services.firefly_deletions:Could not remove attachment file aa/own.jpg: read-only",
+        ])
+        self.assertEqual((root / "aa/own.jpg").read_bytes(), b"own")
+        with Session(self.engine) as session:
+            self.assertEqual(session.exec(select(Receipt)).all(), [])
+            self.assertEqual(session.exec(select(ReceiptAttachment)).all(), [])
+
+    def test_attachment_cleanup_keeps_files_when_write_lock_setup_fails(self):
+        root = self.attachment_storage({"aa/own.jpg": b"own"})
+        with Session(self.engine) as session:
+            gone = Receipt(firefly_account_id=20, total_amount=5, firefly_transaction_id=900)
+            session.add(gone)
+            session.flush()
+            session.add(self.attachment(gone.id, "aa/own.jpg"))
+            session.commit()
+            paths = firefly_deletions.mirror_firefly_deletions(
+                session, firefly_deletions.FireflyDeletions(groups={900}),
+            )
+            session.commit()
+
+            def fail_write_lock(conn, cursor, statement, parameters, context, executemany):
+                if statement == "BEGIN IMMEDIATE":
+                    raise SQLAlchemyError("database unavailable")
+
+            event.listen(self.engine, "before_cursor_execute", fail_write_lock)
+            try:
+                with self.assertLogs("app.services.firefly_deletions", "WARNING") as logs:
+                    firefly_deletions.remove_unreferenced_attachment_files(session, paths)
+            finally:
+                event.remove(self.engine, "before_cursor_execute", fail_write_lock)
+
+        self.assertEqual(logs.output, [
+            "WARNING:app.services.firefly_deletions:Attachment cleanup database operation failed; "
+            "keeping attachment files ['aa/own.jpg']: database unavailable",
         ])
         self.assertEqual((root / "aa/own.jpg").read_bytes(), b"own")
         with Session(self.engine) as session:
