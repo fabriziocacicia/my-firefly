@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { QueryClientContext } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { del, get, set } from 'idb-keyval';
 import { api } from '../api/client';
 import { queryKeys } from '../lib/queryKeys';
@@ -157,7 +157,6 @@ interface ReceiptWorkbenchContextValue {
 
   assetAccounts: FireflyAssetAccount[];
   assetAccountsError: string | null;
-  refreshAssetAccounts: () => Promise<void>;
   mealVoucherAccounts: FireflyAssetAccount[];
   selectedSourceAccount: FireflyAssetAccount | undefined;
   selectedVoucherAccount: FireflyAssetAccount | undefined;
@@ -192,32 +191,11 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
   const [activeMode, setActiveMode] = useState<EntryMode>(initial.activeMode);
   const [attachedFile, setAttachedFileState] = useState<File | null>(null);
   const [isHydrated, setIsHydrated] = useState<boolean>(false);
-  const [assetAccounts, setAssetAccounts] = useState<FireflyAssetAccount[]>([]);
-  const [assetAccountsError, setAssetAccountsError] = useState<string | null>(null);
-
-  const queryClient = useContext(QueryClientContext);
-  const refreshAssetAccounts = useCallback(async () => {
-    try {
-      const accounts = queryClient
-        ? await queryClient.fetchQuery({
-            queryKey: queryKeys.assetAccounts.all,
-            queryFn: () => api.firefly.getAssetAccounts(),
-          })
-        : await api.firefly.getAssetAccounts();
-      setAssetAccounts(accounts);
-      setAssetAccountsError(null);
-    } catch (err) {
-      setAssetAccountsError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to fetch Firefly III asset accounts'
-      );
-    }
-  }, [queryClient]);
-
-  useEffect(() => {
-    refreshAssetAccounts();
-  }, [refreshAssetAccounts]);
+  const { data: assetAccounts = [], error: assetError } = useQuery({
+    queryKey: queryKeys.assetAccounts.all,
+    queryFn: api.firefly.getAssetAccounts,
+  });
+  const assetAccountsError = assetError?.message ?? null;
 
   // Hydrate binary attachment from IndexedDB before allowing writes/deletions
   useEffect(() => {
@@ -512,7 +490,6 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       canPushToFirefly,
       assetAccounts,
       assetAccountsError,
-      refreshAssetAccounts,
       mealVoucherAccounts,
       selectedSourceAccount,
       selectedVoucherAccount,
@@ -557,7 +534,6 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       canPushToFirefly,
       assetAccounts,
       assetAccountsError,
-      refreshAssetAccounts,
       mealVoucherAccounts,
       selectedSourceAccount,
       selectedVoucherAccount,

@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { focusManager } from '@tanstack/react-query';
 import { createMemoryHistory } from '@tanstack/react-router';
 import * as storage from 'idb-keyval';
 import App from './App';
-import { createTestQueryClient } from './lib/queryClient';
+import { createAppQueryClient, createTestQueryClient, DEFAULT_STALE_TIME_MS } from './lib/queryClient';
+import { queryKeys } from './lib/queryKeys';
 import { mockViewport } from './test/testUtils';
 
 afterEach(() => {
@@ -57,7 +59,149 @@ function mockBaseApi(respond?: (url: string, init?: RequestInit) => Response | P
   return counts;
 }
 
+const pear = { id: 1, name: 'Pear', tags: [], package_size: 1, default_unit: 'kg' };
+
 describe('TanStack Router & React Query integration', () => {
+  it('starts a usable product request when returning to an interrupted catalog load', async () => {
+    const signals: AbortSignal[] = [];
+    mockBaseApi((url, init) => {
+      if (!url.startsWith('/api/v1/products/')) return;
+      const signal = init?.signal;
+      if (!signal) throw new Error('Missing signal');
+      signals.push(signal);
+      signal.throwIfAborted();
+      if (signals.length > 1) return Response.json([pear]);
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    const history = createMemoryHistory({ initialEntries: ['/catalog/items'] });
+    render(<App history={history} queryClient={createAppQueryClient()} disablePersistence />);
+    await waitFor(() => expect(signals.length).toBe(1));
+    const nav = within(screen.getByRole('navigation'));
+    fireEvent.click(nav.getByRole('button', { name: /Accounts & Chains/ }));
+    await screen.findByText('No accounts match the current search or filter.');
+    expect(signals[0].aborted).toBe(true);
+    fireEvent.click(nav.getByRole('button', { name: /Products & Prices/ }));
+    await screen.findByText('Pear', {}, { timeout: 2000 });
+    expect(signals[1].aborted).toBe(false);
+  });
+
+  it('refetches only stale active data when the app regains focus', async () => {
+    let name = 'Pear';
+    const counts = mockBaseApi(url =>
+      url.startsWith('/api/v1/products/') ? Response.json([{ ...pear, name }]) : undefined
+    );
+    const client = createAppQueryClient();
+    const history = createMemoryHistory({ initialEntries: ['/catalog/items'] });
+    render(<App history={history} queryClient={client} disablePersistence />);
+    await screen.findByText('Pear');
+    try {
+      focusManager.setFocused(false);
+      name = 'Apple';
+      const key = queryKeys.products.list();
+      act(() => {
+        client.setQueryData(key, client.getQueryData(key), { updatedAt: Date.now() - DEFAULT_STALE_TIME_MS - 1 });
+        focusManager.setFocused(true);
+      });
+      await screen.findByText('Apple');
+      expect(counts.get('/api/v1/products/')).toBe(2);
+      expect(counts.get('/api/v1/tags/')).toBe(1);
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it('distinguishes a failed catalog request from an empty result and allows retry', async () => {
+    let offline = true;
+    mockBaseApi(url => {
+      if (url.startsWith('/api/v1/products/')) {
+        return offline ? Response.json({ detail: 'Catalog unavailable' }, { status: 503 }) : Response.json([pear]);
+      }
+    });
+    const history = createMemoryHistory({ initialEntries: ['/catalog/items'] });
+    render(<App history={history} />);
+    await screen.findByText(/Catalog unavailable/);
+    expect(screen.queryByText(/No items match yet/)).toBeNull();
+    offline = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByText('Pear');
+  });
+
+  it.each(['new', 'recent'])('refreshes cached balances and voucher availability after pushing a %s receipt', async kind => {
+    spyOn(storage, 'del').mockResolvedValue(undefined);
+    const item = {
+      temp_id: '1', product_id: 42, product_name: 'Pear', unit: 'kg', quantity: 1,
+      package_size: 1, paid_price: 10, line_total: 10, is_discount: false,
+    };
+    window.localStorage.setItem('firefly_receipt_draft', JSON.stringify({
+      paymentMode: 'split_vouchers', voucherAccountId: 2, voucherCount: 1,
+      sourceAccountId: 1, fireflyAccountId: 3, storeName: 'Coop', draftItems: [item],
+    }));
+    const receipt = {
+      id: 1, payment_mode: 'split_vouchers', total_amount: 10, voucher_count: 1,
+      voucher_unit_value: 5, items: [item], attachments: [],
+    };
+    let pushed = false;
+    const counts = mockBaseApi((url, init) => {
+      if (url === '/api/v1/receipts/' && init?.method === 'POST') return Response.json(receipt);
+      if (url.startsWith('/api/v1/receipts/?')) return Response.json(kind === 'recent' ? [receipt] : []);
+      if (url === '/api/v1/receipts/1/push-to-firefly' && init?.method === 'POST') {
+        pushed = true;
+        return Response.json({ ...receipt, firefly_transaction_id: 10, firefly_voucher_transaction_id: 11 });
+      }
+      if (url === '/api/v1/firefly/asset-accounts') return Response.json([
+        { id: 1, name: 'Bank', current_balance: pushed ? '95.00' : '100.00' },
+        { id: 2, name: 'Vouchers', asset_type: 'meal_voucher', voucher_unit_value: 5, usable_vouchers: pushed ? 2 : 3 },
+      ]);
+    });
+    const client = createTestQueryClient();
+    client.setQueryData(queryKeys.prices.history(42), []);
+    const history = createMemoryHistory({ initialEntries: ['/workbench'] });
+    render(<App history={history} queryClient={client} />);
+    await screen.findByText('Bank (€100.00)');
+    await screen.findByText(/3 in Firefly/);
+    const name = kind === 'recent' ? 'Push to Firefly' : 'Save & Push Splits to Firefly';
+    fireEvent.click(await screen.findByRole('button', { name }));
+    await screen.findByText(/Receipt #1 .*synced to Firefly III/);
+    await screen.findByText('Bank (€95.00)');
+    if (kind === 'new') fireEvent.click(screen.getByRole('checkbox', { name: /Pay \/ Split with Meal Vouchers/ }));
+    await screen.findByText(/2 in Firefly/);
+    expect(counts.get('/api/v1/firefly/asset-accounts')).toBe(2);
+    expect(counts.get('/api/v1/receipts/1/push-to-firefly')).toBe(1);
+    expect(client.getQueryState(queryKeys.prices.history(42))?.isInvalidated).toBe(true);
+  });
+
+  it('reflects changes to the shared asset directory without remounting the workbench', async () => {
+    mockBaseApi();
+    const client = createTestQueryClient();
+    const history = createMemoryHistory({ initialEntries: ['/workbench'] });
+    render(<App history={history} queryClient={client} />);
+    await screen.findByText('No receipts persisted yet.');
+    act(() => {
+      client.setQueryData(queryKeys.assetAccounts.all, [{ id: 1, name: 'Bank', current_balance: '45.00' }]);
+    });
+    await screen.findByText('Bank (€45.00)');
+  });
+
+  it('removes a deleted chain and reloads the affected branch directory', async () => {
+    let deleted = false;
+    const counts = mockBaseApi((url, init) => {
+      if (url === '/api/v1/companies/') return Response.json(deleted ? [] : [{ id: 1, name: 'Coop' }]);
+      if (url === '/api/v1/companies/1' && init?.method === 'DELETE') {
+        deleted = true;
+        return new Response(null, { status: 204 });
+      }
+    });
+    spyOn(window, 'confirm').mockReturnValue(true);
+    const history = createMemoryHistory({ initialEntries: ['/accounts/chains'] });
+    render(<App history={history} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete Coop' }));
+    await screen.findByText(/No parent chains created yet/);
+    expect(screen.queryByText('Coop')).toBeNull();
+    expect(counts.get('/api/v1/firefly/expense-accounts')).toBe(2);
+  });
+
   it.each([
     ['/catalog/items', 'Search items by name...'],
     ['/accounts/expenses', 'Search by name, chain, business type, or category...'],
@@ -85,7 +229,7 @@ describe('TanStack Router & React Query integration', () => {
       if (url.startsWith('/api/v1/products/')) {
         const params = new URLSearchParams(url.split('?')[1]);
         if (params.get('tag_id') === '4' && params.get('firefly_category_name') === 'Food') {
-          return Response.json([{ id: 1, name: 'Pear', tags: [], package_size: 1, default_unit: 'kg' }]);
+          return Response.json([pear]);
         }
       }
     });

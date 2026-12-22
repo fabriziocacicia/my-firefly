@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Startup**: the Receipt Workbench downloads less JavaScript up front by loading Accounts & Chains and Products & Prices only when you open them.
+- **Data refresh**: balances and meal vouchers update after receipt sync, and returning to the app refreshes outdated catalog and account data.
 
 ### Fixed
 - **Firefly Version Badge**: the top navigation bar now shows the connected Firefly III version instead of "unknown".

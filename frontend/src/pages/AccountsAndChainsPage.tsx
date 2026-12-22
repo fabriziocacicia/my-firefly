@@ -1,5 +1,5 @@
-import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { QueryClientContext } from '@tanstack/react-query';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useQueries, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import {
   invalidateAfterAccountMutation,
@@ -9,12 +9,8 @@ import {
 import {
   FireflyExpenseAccount,
   FireflyAssetAccount,
-  FireflyLiabilityAccount,
-  FireflyRevenueAccount,
   Company,
   MusicStoreProvider,
-  Person,
-  RefundAccountMapping,
 } from '../types';
 import { AssetAccountsTab } from '../components/accounts/AssetAccountsTab';
 import { AssetAccountConfigModal } from '../components/accounts/AssetAccountConfigModal';
@@ -49,17 +45,42 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
   routeSearch,
   onRouteSearchChange,
 }) => {
-  const queryClient = useContext(QueryClientContext);
-  const [expenseDirectory, setAccounts] = useState<FireflyExpenseAccount[] | null>(null);
+  const queryClient = useQueryClient();
+  const directories = useQueries({
+    queries: [
+      { queryKey: queryKeys.expenseAccounts.all, queryFn: api.firefly.listExpenseAccounts },
+      { queryKey: queryKeys.companies.all, queryFn: api.companies.list },
+      { queryKey: queryKeys.categories.all, queryFn: api.categories.list },
+      { queryKey: queryKeys.assetAccounts.all, queryFn: api.firefly.getAssetAccounts },
+      { queryKey: queryKeys.revenueAccounts.all, queryFn: () => api.firefly.getRevenueAccounts() },
+      { queryKey: queryKeys.liabilityAccounts.all, queryFn: api.firefly.getLiabilityAccounts },
+      { queryKey: queryKeys.people.all, queryFn: api.people.list },
+      { queryKey: queryKeys.refundMappings.all, queryFn: api.refundMappings.list },
+    ],
+  });
+  const [expenses, chains, categoryList, assets, revenues, liabilities, contacts, refunds] = directories;
+  const expenseDirectory = expenses.isError ? null : expenses.data;
   const accounts = expenseDirectory ?? noAccounts;
-  const [assetAccounts, setAssetAccounts] = useState<FireflyAssetAccount[]>([]);
-  const [revenueAccounts, setRevenueAccounts] = useState<FireflyRevenueAccount[]>([]);
-  const [liabilityAccounts, setLiabilityAccounts] = useState<FireflyLiabilityAccount[]>([]);
-  const [refundMappings, setRefundMappings] = useState<RefundAccountMapping[]>([]);
-  const [people, setPeople] = useState<Person[]>([]);
-  const [companies, setCompanies] = useState<Company[]>([]);
-  const [categories, setCategories] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
+  const companies = chains.data ?? [];
+  const categories = categoryList.data ?? [];
+  const assetAccounts = assets.data ?? [];
+  const revenueAccounts = revenues.data ?? [];
+  const liabilityAccounts = liabilities.data ?? [];
+  const people = contacts.data ?? [];
+  const refundMappings = refunds.data ?? [];
+  const loading = directories.some(query => query.isPending);
+  const syncing = directories.some(query => query.isFetching);
+  const failure = ([
+    ['Expense accounts', expenses.error],
+    ['Chains', chains.error],
+    ['Categories', categoryList.error],
+    ['Asset accounts', assets.error],
+    ['Revenue accounts', revenues.error],
+    ['Liability accounts', liabilities.error],
+    ['People', contacts.error],
+    ['Refund mappings', refunds.error],
+  ] as const).find(([, error]) => error);
+  const loadError = failure && `${failure[0]} error: ${failure[1]?.message || 'Failed to fetch'}`;
   const [search, setSearch] = useState(routeSearch?.q ?? '');
   const [localFilter, setLocalFilter] = useState<AccountFilter>(routeSearch?.filter ?? 'all');
   const [localTab, setLocalTab] = useState<AccountsRouteTab>('accounts');
@@ -134,152 +155,28 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
   const [editingCompany, setEditingCompany] = useState<Company | null>(null);
   const [companyModalOpen, setCompanyModalOpen] = useState(false);
 
-  const [loadError, setLoadError] = useState<string | null>(null);
-
-  const loadData = async (forceRefresh: boolean = false) => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      if (forceRefresh && queryClient) {
-        await invalidateAfterAccountMutation(queryClient);
-      }
-      const cachedFetch = <T,>(key: readonly unknown[], fn: () => Promise<T>): Promise<T> =>
-        queryClient
-          ? queryClient.fetchQuery({ queryKey: key, queryFn: fn })
-          : fn();
-
-      const [accsRes, compsRes, catsRes, assetsRes, revsRes, liabsRes, peopleRes, refundsRes] =
-        await Promise.allSettled([
-          cachedFetch(queryKeys.expenseAccounts.all, () => api.firefly.listExpenseAccounts()),
-          cachedFetch(queryKeys.companies.all, () => api.companies.list()),
-          cachedFetch(queryKeys.categories.all, () => api.categories.list()),
-          cachedFetch(queryKeys.assetAccounts.all, () => api.firefly.getAssetAccounts()),
-          cachedFetch(queryKeys.revenueAccounts.all, () => api.firefly.getRevenueAccounts()),
-          cachedFetch(queryKeys.liabilityAccounts.all, () => api.firefly.getLiabilityAccounts()),
-          cachedFetch(queryKeys.people.all, () => api.people.list()),
-          cachedFetch(queryKeys.refundMappings.all, () => api.refundMappings.list()),
-        ]);
-
-      if (accsRes.status === 'fulfilled') {
-        setAccounts(accsRes.value);
-      } else {
-        setAccounts(null);
-        console.error('Failed to load accounts:', accsRes.reason);
-      }
-
-      if (compsRes.status === 'fulfilled') {
-        setCompanies(compsRes.value);
-      } else {
-        console.error('Failed to load companies:', compsRes.reason);
-      }
-
-      if (catsRes.status === 'fulfilled') {
-        setCategories(catsRes.value);
-      } else {
-        console.error('Failed to load categories:', catsRes.reason);
-      }
-
-      if (assetsRes.status === 'fulfilled') {
-        setAssetAccounts(assetsRes.value);
-      } else {
-        console.error('Failed to load asset accounts:', assetsRes.reason);
-      }
-
-      if (revsRes.status === 'fulfilled') {
-        setRevenueAccounts(revsRes.value);
-      } else {
-        console.error('Failed to load revenue accounts:', revsRes.reason);
-      }
-
-      if (liabsRes.status === 'fulfilled') {
-        setLiabilityAccounts(liabsRes.value);
-      } else {
-        console.error('Failed to load liability accounts:', liabsRes.reason);
-      }
-
-      if (peopleRes.status === 'fulfilled') {
-        setPeople(peopleRes.value);
-      } else {
-        console.error('Failed to load people:', peopleRes.reason);
-      }
-
-      if (refundsRes.status === 'fulfilled') {
-        setRefundMappings(refundsRes.value);
-      } else {
-        console.error('Failed to load refund mappings:', refundsRes.reason);
-      }
-
-      if (accsRes.status === 'rejected') {
-        setLoadError(`Expense accounts error: ${accsRes.reason?.message || 'Failed to fetch'}`);
-      } else if (compsRes.status === 'rejected') {
-        setLoadError(`Chains error: ${compsRes.reason?.message || 'Failed to fetch'}`);
-      } else if (catsRes.status === 'rejected') {
-        setLoadError(`Categories error: ${catsRes.reason?.message || 'Failed to fetch'}`);
-      } else if (assetsRes.status === 'rejected') {
-        setLoadError(`Asset accounts error: ${assetsRes.reason?.message || 'Failed to fetch'}`);
-      } else if (revsRes.status === 'rejected') {
-        setLoadError(`Revenue accounts error: ${revsRes.reason?.message || 'Failed to fetch'}`);
-      } else if (liabsRes.status === 'rejected') {
-        setLoadError(`Liability accounts error: ${liabsRes.reason?.message || 'Failed to fetch'}`);
-      } else if (peopleRes.status === 'rejected') {
-        setLoadError(`People error: ${peopleRes.reason?.message || 'Failed to fetch'}`);
-      } else if (refundsRes.status === 'rejected') {
-        setLoadError(`Refund mappings error: ${refundsRes.reason?.message || 'Failed to fetch'}`);
-      }
-    } catch (err: unknown) {
-      console.error('Failed to load accounts, companies, and categories:', err);
-      setLoadError(err instanceof Error ? err.message : 'Failed to load data');
-    } finally {
-      setLoading(false);
-    }
+  const refreshDirectories = async () => {
+    await invalidateAfterAccountMutation(queryClient);
   };
 
   const refreshAssets = async () => {
-    if (queryClient) {
-      await invalidateAfterAssetOrSubscriptionMutation(queryClient);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.revenueAccounts.all });
-    }
-    const [assetsRes, revsRes] = await Promise.allSettled([
-      api.firefly.getAssetAccounts(),
-      api.firefly.getRevenueAccounts(),
+    await Promise.all([
+      invalidateAfterAssetOrSubscriptionMutation(queryClient),
+      queryClient.invalidateQueries({ queryKey: queryKeys.revenueAccounts.all }),
     ]);
-    if (assetsRes.status === 'fulfilled') {
-      setAssetAccounts(assetsRes.value);
-      queryClient?.setQueryData(queryKeys.assetAccounts.all, assetsRes.value);
-    }
-    if (revsRes.status === 'fulfilled') {
-      setRevenueAccounts(revsRes.value);
-      queryClient?.setQueryData(queryKeys.revenueAccounts.all, revsRes.value);
-    }
   };
 
   const refreshRefundMappings = async () => {
-    if (queryClient) {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.liabilityAccounts.all });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.refundMappings.all });
-    }
-    const [liabsRes, refundsRes] = await Promise.allSettled([
-      api.firefly.getLiabilityAccounts(),
-      api.refundMappings.list(),
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.liabilityAccounts.all }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.refundMappings.all }),
     ]);
-    if (liabsRes.status === 'fulfilled') {
-      setLiabilityAccounts(liabsRes.value);
-      queryClient?.setQueryData(queryKeys.liabilityAccounts.all, liabsRes.value);
-    }
-    if (refundsRes.status === 'fulfilled') {
-      setRefundMappings(refundsRes.value);
-      queryClient?.setQueryData(queryKeys.refundMappings.all, refundsRes.value);
-    }
   };
 
   const refundMappedLiabilityIds = useMemo(
     () => new Set(refundMappings.map((m) => m.liability_account_id)),
     [refundMappings]
   );
-
-  useEffect(() => {
-    loadData();
-  }, []);
 
   // Collect all existing business types across accounts and companies for quick suggestion
   const allExistingBusinessTypes = useMemo(() => {
@@ -327,9 +224,9 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
 
     try {
       await api.companies.delete(comp.id);
-      await loadData();
-    } catch (err: any) {
-      alert(`Failed to delete chain: ${err.message}`);
+      await refreshDirectories();
+    } catch (err) {
+      alert(`Failed to delete chain: ${err instanceof Error ? err.message : 'Unknown error'}`);
     }
   };
 
@@ -358,11 +255,11 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
 
         <div className="flex items-center gap-2">
           <button
-            onClick={() => loadData(true)}
-            disabled={loading}
+            onClick={refreshDirectories}
+            disabled={loading || syncing}
             className="inline-flex items-center px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-medium text-slate-700 bg-white hover:bg-slate-50 shadow-xs transition"
           >
-            <RefreshCw className={`w-4 h-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-4 h-4 mr-2 ${syncing ? 'animate-spin' : ''}`} />
             Sync from Firefly
           </button>
         </div>
@@ -375,7 +272,7 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
             <span>{loadError}</span>
           </div>
           <button
-            onClick={() => loadData(true)}
+            onClick={refreshDirectories}
             className="font-semibold text-red-800 hover:underline shrink-0"
           >
             Retry
@@ -472,7 +369,7 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
           liabilityAccounts={liabilityAccounts}
           revenueAccounts={revenueAccounts}
           refundMappedLiabilityIds={refundMappedLiabilityIds}
-          onChanged={() => loadData(true)}
+          onChanged={refreshDirectories}
         />
       ) : activeTab === 'refunds' ? (
         loading ? <p role="status" className="mt-6">Loading account directories…</p> :
@@ -502,7 +399,7 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
           people={people}
           assignedMusicProviders={assignedMusicProviders}
           onClose={() => setClassifyingAccount(null)}
-          onSaved={() => loadData(true)}
+          onSaved={refreshDirectories}
         />
       )}
 
@@ -512,7 +409,7 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
           company={editingCompany}
           allAvailableBusinessTypes={allExistingBusinessTypes}
           onClose={() => setCompanyModalOpen(false)}
-          onSaved={() => loadData(true)}
+          onSaved={refreshDirectories}
         />
       )}
 
