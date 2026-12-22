@@ -1,5 +1,6 @@
-import React, { lazy, Suspense, useState } from 'react';
+import React, { lazy, useState } from 'react';
 import { Navbar } from './components/Navbar';
+import { LazyPageBoundary } from './components/common/LazyPageBoundary';
 import { ReceiptWorkbenchProvider } from './context/ReceiptWorkbenchContext';
 import { ReceiptWorkbenchPage } from './pages/ReceiptWorkbenchPage';
 import { MusicOrdersPage } from './pages/MusicOrdersPage';
@@ -13,41 +14,6 @@ const AccountsAndChainsPage = lazy(() =>
 const CatalogPage = lazy(() =>
   import('./pages/CatalogPage').then(page => ({ default: page.CatalogPage }))
 );
-
-class LazyPageBoundary extends React.Component<React.PropsWithChildren, { failed: boolean }> {
-  state = { failed: false };
-
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-
-  render() {
-    if (this.state.failed) {
-      return (
-        <div role="alert" className="px-4 py-12 text-center text-sm text-rose-800">
-          <p>Unable to load this page. Reload the app and open the page again.</p>
-          <button
-            type="button"
-            className="mt-3 rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-700"
-            onClick={() => window.location.reload()}
-          >
-            Reload app
-          </button>
-        </div>
-      );
-    }
-
-    return (
-      <Suspense
-        fallback={
-          <p role="status" className="py-12 text-center text-sm text-slate-600">Loading page...</p>
-        }
-      >
-        {this.props.children}
-      </Suspense>
-    );
-  }
-}
 
 export const AppFooter: React.FC<{ version?: string }> = ({ version = APP_VERSION }) => (
   <footer className="border-t border-slate-200 py-6 bg-white text-center text-xs text-slate-500">
@@ -63,6 +29,7 @@ export const App: React.FC = () => {
       <div className="min-h-screen bg-slate-50 flex flex-col">
         <Navbar activeTab={activeTab} onTabChange={setActiveTab} />
         <main className="flex-1">
+          {/* key remounts the boundary on every tab change, clearing a previous load error so it never shows on other pages. */}
           <LazyPageBoundary key={activeTab}>
             {(activeTab === 'accounts-and-chains' || activeTab === 'stores') && <AccountsAndChainsPage />}
             {activeTab === 'catalog' && <CatalogPage />}
