@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import case, func
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, col, select
 
@@ -300,12 +301,22 @@ def get_refund_reviews(limit: int = Query(50, ge=1, le=200), offset: int = Query
     return RefundReviewPage(total=len(cases), items=cases[offset:offset + limit])
 
 
+def _begin_write(session: Session) -> None:
+    """Take SQLite's write lock, or answer 503 when another connection keeps holding it."""
+    try:
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    except OperationalError as exc:
+        session.rollback()
+        logger.warning("Review write found the database busy: %s", exc.orig)
+        raise HTTPException(503, "The database is busy; retry the request") from exc
+
+
 @router.put("/backlog/refund-reviews/{journal_id}", status_code=204)
 async def select_refund_receipt_line(journal_id: int, selection: RefundReviewSelection,
                                      session: Session = Depends(get_session)):
     async with firefly_account_sync_lock:
         # Serialize the live candidate check and the choice, even across SQLite connections.
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        _begin_write(session)
         split = session.exec(select(FireflySyncedSplit).where(FireflySyncedSplit.transaction_journal_id == journal_id)).first()
         if split is None:
             raise HTTPException(404, "Refund journal not found")
@@ -325,7 +336,7 @@ async def select_refund_receipt_line(journal_id: int, selection: RefundReviewSel
 async def answer_partial_refund(journal_id: int, answer: PartialRefundAnswer,
                                 session: Session = Depends(get_session)):
     async with firefly_account_sync_lock:
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        _begin_write(session)
         split = session.exec(select(FireflySyncedSplit).where(FireflySyncedSplit.transaction_journal_id == journal_id)).first()
         if split is None:
             raise HTTPException(404, "Refund journal not found")
@@ -357,7 +368,7 @@ async def answer_partial_refund(journal_id: int, answer: PartialRefundAnswer,
 async def confirm_partial_return(receipt_item_id: int, answer: PartialReturnAnswer,
                                  session: Session = Depends(get_session)):
     async with firefly_account_sync_lock:
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        _begin_write(session)
         if session.get(ReceiptItem, receipt_item_id) is None:
             raise HTTPException(404, "Receipt line not found")
         splits = fetch_splits_by_journal_ids(session, answer.journal_ids)
@@ -380,7 +391,7 @@ async def confirm_partial_return(receipt_item_id: int, answer: PartialReturnAnsw
 async def delete_orphan_prices(selection: OrphanPriceDeletion, session: Session = Depends(get_session)):
     async with firefly_account_sync_lock:
         # The surplus shown may have shrunk since; re-check it inside the write transaction.
-        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        _begin_write(session)
         ids = set(selection.price_record_ids)
         prices = session.exec(select(PriceRecord).where(col(PriceRecord.id).in_(ids))).all()
         if len(prices) != len(ids):
