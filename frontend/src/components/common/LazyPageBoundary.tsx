@@ -12,7 +12,7 @@ export class LazyPageBoundary extends React.Component<React.PropsWithChildren, {
     if (this.state.failed) {
       return (
         <div role="alert" className="px-4 py-12 text-center text-sm text-rose-800">
-          <p>Unable to load this page. Reload the app and open the page again.</p>
+          <p>Something went wrong on this page. Reload the app to try again.</p>
           <button
             type="button"
             className="mt-3 rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-700"
