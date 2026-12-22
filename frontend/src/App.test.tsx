@@ -65,6 +65,7 @@ it('clears a failed page boundary when switching to another tab', async () => {
   spyOn(console, 'error').mockImplementation(() => {});
   spyOn(storage, 'get').mockResolvedValue(undefined);
   mockApi();
+  // Only CatalogPage calls useFireflySyncJobs while rendering, so this makes Products & Prices throw without breaking the Workbench or the Navbar.
   spyOn(syncJobs, 'useFireflySyncJobs').mockImplementation(() => {
     throw new Error('boom');
   });
