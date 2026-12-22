@@ -258,7 +258,8 @@ class PartialReturnAnswer(BaseModel):
 
 
 class OrphanPriceDeletion(BaseModel):
-    price_record_ids: list[PositiveInt] = Field(min_length=1)
+    # Keeps the IDs within one `IN (...)` query, far below SQLite's variable limit.
+    price_record_ids: list[PositiveInt] = Field(min_length=1, max_length=500)
 
     @field_validator("price_record_ids")
     @classmethod
