@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import tempfile
 import threading
 import time
@@ -10,8 +11,8 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import httpx2
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy import create_engine, event
+from sqlalchemy.exc import DBAPIError, OperationalError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, Session, col, select
@@ -1732,6 +1733,39 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             self.assertEqual(session.exec(select(Receipt)).all(), [])
             self.assertEqual(session.exec(select(ReceiptAttachment)).all(), [])
 
+    def test_attachment_cleanup_keeps_files_when_write_lock_setup_fails(self):
+        root = self.attachment_storage({"aa/own.jpg": b"own"})
+        with Session(self.engine) as session:
+            gone = Receipt(firefly_account_id=20, total_amount=5, firefly_transaction_id=900)
+            session.add(gone)
+            session.flush()
+            session.add(self.attachment(gone.id, "aa/own.jpg"))
+            session.commit()
+            paths = firefly_deletions.mirror_firefly_deletions(
+                session, firefly_deletions.FireflyDeletions(groups={900}),
+            )
+            session.commit()
+
+            def fail_write_lock(conn, cursor, statement, parameters, context, executemany):
+                if statement == "BEGIN IMMEDIATE":
+                    raise SQLAlchemyError("database unavailable")
+
+            event.listen(self.engine, "before_cursor_execute", fail_write_lock)
+            try:
+                with self.assertLogs("app.services.firefly_deletions", "WARNING") as logs:
+                    firefly_deletions.remove_unreferenced_attachment_files(session, paths)
+            finally:
+                event.remove(self.engine, "before_cursor_execute", fail_write_lock)
+
+        self.assertEqual(logs.output, [
+            "WARNING:app.services.firefly_deletions:Attachment cleanup database operation failed; "
+            "keeping attachment files ['aa/own.jpg']: database unavailable",
+        ])
+        self.assertEqual((root / "aa/own.jpg").read_bytes(), b"own")
+        with Session(self.engine) as session:
+            self.assertEqual(session.exec(select(Receipt)).all(), [])
+            self.assertEqual(session.exec(select(ReceiptAttachment)).all(), [])
+
     def test_mirroring_removes_retired_pushes_and_their_cached_copies(self):
         self.enterContext(patch("app.services.firefly_backlog.firefly_client.resolve_expense_account_names",
                                 new_callable=AsyncMock, return_value={20: "Store"}))
@@ -1933,6 +1967,87 @@ class FireflyBacklogSyncTests(unittest.TestCase):
     def stored_price_ids(self) -> list[int]:
         with Session(self.engine) as session:
             return self.stored_ids(session, PriceRecord)
+
+    def test_review_writes_report_a_busy_database_as_503(self):
+        db_path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "busy.db"
+        holder = create_engine(f"sqlite:///{db_path}")
+        fast_fail = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False, "timeout": 0})
+        self.addCleanup(holder.dispose)
+        self.addCleanup(fast_fail.dispose)
+        SQLModel.metadata.create_all(holder)
+
+        def fast_fail_session():
+            with Session(fast_fail) as session:
+                yield session
+
+        app.dependency_overrides[get_session] = fast_fail_session
+        requests = [
+            ("post", "/api/v1/firefly-sync/backlog/orphan-prices/delete", {"price_record_ids": [1]}),
+            ("put", "/api/v1/firefly-sync/backlog/refund-reviews/1", {"receipt_item_id": 1}),
+            ("put", "/api/v1/firefly-sync/backlog/refund-reviews/1/partial-refund", {"none_of_these": True}),
+            ("put", "/api/v1/firefly-sync/backlog/refund-reviews/lines/1/partial-return", {"journal_ids": [1]}),
+        ]
+        with holder.connect() as lock:
+            lock.exec_driver_sql("BEGIN IMMEDIATE")
+            for method, url, body in requests:
+                with self.subTest(url=url):
+                    response = self.client.request(method, url, json=body)
+                    self.assertEqual((response.status_code, response.json()),
+                                     (503, {"detail": "The database is busy; retry the request"}))
+
+    def test_orphan_price_deletion_rejects_more_prices_than_one_request_may_carry(self):
+        self.assertEqual(self.delete_orphan_prices(list(range(1, 502))).status_code, 422)
+        self.assertEqual(self.delete_orphan_prices(list(range(1, 501))).status_code, 404)
+
+    def test_history_and_full_sync_complete_when_attachment_cleanup_cannot_check_references(self):
+        root = self.attachment_storage({"aa/56.jpg": b"56", "aa/57.jpg": b"57"})
+        with Session(self.engine) as session:
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            session.commit()
+
+        def fail_reference_check(conn, cursor, statement, parameters, context, executemany):
+            if "stored_path IN" in statement:
+                raise OperationalError(statement, parameters, sqlite3.OperationalError("disk I/O error"))
+
+        def handler(req):
+            if req.url.path.startswith("/api/v1/transactions/"):
+                return httpx.Response(404)
+            return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
+
+        remote = self.use_firefly_transport(handler)
+        self.enterContext(patch("app.services.refund_accounts.firefly_client", remote))
+        urls = ["/api/v1/accounts/refund-mappings/90/history", "/api/v1/firefly-sync/transactions?mode=full"]
+        for group_id, url in zip((56, 57), urls, strict=True):
+            with self.subTest(url=url):
+                with Session(self.engine) as session:
+                    receipt = Receipt(firefly_account_id=20, firefly_transaction_id=group_id)
+                    session.add(receipt)
+                    session.flush()
+                    session.add(self.attachment(receipt.id, f"aa/{group_id}.jpg"))
+                    session.add(FireflySyncedSplit(
+                        transaction_journal_id=group_id * 10, firefly_transaction_id=group_id, tx_type="withdrawal",
+                        tx_date=date(2024, 1, 1), amount_cents=500, description="Item", normalized_description="item",
+                        firefly_source_account_id=1, firefly_expense_account_id=90,
+                    ))
+                    session.commit()
+
+                event.listen(self.engine, "before_cursor_execute", fail_reference_check)
+                try:
+                    with self.assertLogs("app.services.firefly_deletions", "WARNING") as logs:
+                        result = self.client.post(url)
+                finally:
+                    event.remove(self.engine, "before_cursor_execute", fail_reference_check)
+
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertIn(
+                    "WARNING:app.services.firefly_deletions:Could not check attachment references; "
+                    f"keeping attachment files ['aa/{group_id}.jpg']: disk I/O error",
+                    logs.output,
+                )
+                self.assertEqual((root / f"aa/{group_id}.jpg").read_bytes(), str(group_id).encode())
+                with Session(self.engine) as session:
+                    self.assertEqual(session.exec(select(Receipt)).all(), [])
+                    self.assertEqual(session.get(RefundAccountMapping, 90).history_status, "completed")
 
     def test_orphan_price_case_follows_a_partly_mirrored_cohort_until_one_price_is_deleted(self):
         for deleted in (0, 1):

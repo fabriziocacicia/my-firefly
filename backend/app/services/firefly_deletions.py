@@ -2,7 +2,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, col, select
 
@@ -164,7 +164,8 @@ def remove_unreferenced_attachment_files(session: Session, stored_paths: set[str
     Call only after committing the attachment deletions. The check and the unlinks run
     under SQLite's write lock (`BEGIN IMMEDIATE`), which uploads also hold from their
     receipt check through their attachment commit, so a file cannot be removed while
-    an upload is reusing it. Without the lock nothing is removed.
+    an upload is reusing it. Without the lock, or when the reference check fails, nothing
+    is removed and a warning is logged: the deletions are already committed.
     """
     if not stored_paths:
         return
@@ -176,12 +177,24 @@ def remove_unreferenced_attachment_files(session: Session, stored_paths: set[str
         session.rollback()
         logger.warning("Storage lock unavailable; keeping attachment files %s: %s", sorted(stored_paths), exc.orig)
         return
+    except SQLAlchemyError as exc:
+        session.rollback()
+        logger.warning(
+            "Attachment cleanup database operation failed; keeping attachment files %s: %s",
+            sorted(stored_paths), getattr(exc, "orig", None) or exc,
+        )
+        return
     try:
         referenced: set[str] = set()
-        for batch in chunked(sorted(stored_paths)):
-            referenced.update(session.exec(select(ReceiptAttachment.stored_path).where(
-                col(ReceiptAttachment.stored_path).in_(batch),
-            )))
+        try:
+            for batch in chunked(sorted(stored_paths)):
+                referenced.update(session.exec(select(ReceiptAttachment.stored_path).where(
+                    col(ReceiptAttachment.stored_path).in_(batch),
+                )))
+        except SQLAlchemyError as exc:
+            logger.warning("Could not check attachment references; keeping attachment files %s: %s",
+                           sorted(stored_paths), getattr(exc, "orig", None) or exc)
+            return
         storage_root = Path(settings.STORAGE_DIR).resolve()
         for stored_path in sorted(stored_paths - referenced):
             file_path = (storage_root / stored_path).resolve()
