@@ -133,6 +133,7 @@ cd frontend && bun --bun run dev
 
 ### 4.3 React Query Persistence & Invalidation Matrix
 - **Persister:** `@tanstack/react-query-persist-client` + `idb-keyval` using a **dedicated store** (`createStore('firefly-companion-query-cache', 'queries')`), completely isolated from `ReceiptWorkbenchContext`'s `'draft_receipt_file'`. Guarded cleanly when `typeof indexedDB === 'undefined'` (such as `happy-dom` tests). `buster` includes `APP_VERSION`.
+- **Storage policy:** Only successful reads of categories, the full tag list and tag implications go to IndexedDB. Product results can include transaction descriptions and notes, so they stay in memory, as do account directories, balances, people and all mutations. Discard older snapshots containing any other entries before hydration, even on the same app version. The 24-hour limit applies to snapshot restoration, not automatic deletion while the app is closed.
 - **QueryClient Defaults:**
   - `staleTime: 60_000`, `gcTime: 1000 * 60 * 60 * 24` (24h persisted reads).
   - `refetchOnWindowFocus: true` **only when stale** (so returning to the iOS PWA refreshes stale store data without unnecessary bursts on fresh cache).

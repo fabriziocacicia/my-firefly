@@ -44,6 +44,10 @@ A companion web application for **Firefly III** to track SKU-level product price
    - Enter single- or multi-track purchases on the dedicated `Music Orders` page using a unified track-by-track editor (with equal or proportional cent-accurate EUR distribution), plus optional bulk receipt pre-fill (copy-paste or `.rtf`/`.txt`/`.eml` upload) for Beatport and Traxsource.
    - Sync existing `DJ` + `Track` orders from Firefly III idempotently in read-only mode and manage exclusions locally alongside newly created orders.
 
+### Browser storage
+
+Only categories, tags and tag relationships are restored from the local query cache (snapshots up to 24 hours old). Accounts, balances, people and product searches need a network connection after a reload. Receipt drafts and their attachments are saved separately so they survive sign-in. Clearing site data also deletes unsaved drafts and attachments.
+
 ---
 
 ## 📂 Project Structure

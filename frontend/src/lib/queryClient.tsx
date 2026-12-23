@@ -1,5 +1,10 @@
 import React, { useMemo } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  hashKey,
+  QueryClient,
+  QueryClientProvider,
+  type DehydratedState,
+} from '@tanstack/react-query';
 import {
   PersistQueryClientProvider,
   type PersistedClient,
@@ -8,12 +13,28 @@ import {
 import { createStore, del, get, set, type UseStore } from 'idb-keyval';
 import { SessionExpiredError } from '../api/client';
 import { APP_VERSION } from '../version';
+import { queryKeys } from './queryKeys';
 
 export const DEFAULT_STALE_TIME_MS = 60_000;
 export const TWENTY_FOUR_HOURS_MS = 1000 * 60 * 60 * 24;
 export const QUERY_CACHE_DB_NAME = 'firefly-companion-query-cache';
 export const QUERY_CACHE_STORE_NAME = 'queries';
 export const QUERY_CACHE_KEY = 'tanstack-query-client';
+
+const catalogHashes = new Set([
+  hashKey(queryKeys.categories.all),
+  hashKey(queryKeys.tags.list()),
+  hashKey(queryKeys.implications.all),
+]);
+
+function isCatalogMetadata(query: DehydratedState['queries'][number]): boolean {
+  return (
+    query?.state?.status === 'success' &&
+    !query.state.fetchFailureReason &&
+    catalogHashes.has(query.queryHash) &&
+    hashKey(query.queryKey) === query.queryHash
+  );
+}
 
 export function createAppQueryClient(): QueryClient {
   return new QueryClient({
@@ -57,28 +78,44 @@ export function createIdbQueryPersister(customStore?: UseStore): Persister | nul
   const store =
     customStore ?? createStore(QUERY_CACHE_DB_NAME, QUERY_CACHE_STORE_NAME);
 
+  const removeClient = async () => {
+    try {
+      await del(QUERY_CACHE_KEY, store);
+    } catch {
+      console.warn('Could not remove the local query cache.');
+    }
+  };
+
   return {
     persistClient: async (client: PersistedClient) => {
+      const queries = client.clientState.queries.filter(isCatalogMetadata);
       try {
-        await set(QUERY_CACHE_KEY, client, store);
+        await set(QUERY_CACHE_KEY, { ...client, clientState: { queries, mutations: [] } }, store);
       } catch {
-        // Ignore IndexedDB quota/privacy-mode errors; in-memory cache remains active.
+        console.warn('Could not save the local query cache. Using in-memory data only.');
       }
     },
     restoreClient: async () => {
+      let saved: PersistedClient | undefined;
       try {
-        return await get<PersistedClient>(QUERY_CACHE_KEY, store);
+        saved = await get<PersistedClient>(QUERY_CACHE_KEY, store);
       } catch {
+        console.warn('Could not read the local query cache. Loading fresh data.');
         return undefined;
       }
-    },
-    removeClient: async () => {
-      try {
-        await del(QUERY_CACHE_KEY, store);
-      } catch {
-        // Ignore cleanup failures.
+      if (!saved) return undefined;
+      // Earlier builds could persist financial data under the same app version.
+      const state = saved.clientState;
+      if (
+        !Array.isArray(state?.queries) || !state.queries.every(isCatalogMetadata) ||
+        !Array.isArray(state.mutations) || state.mutations.length > 0
+      ) {
+        await removeClient();
+        return undefined;
       }
+      return saved;
     },
+    removeClient,
   };
 }
 
