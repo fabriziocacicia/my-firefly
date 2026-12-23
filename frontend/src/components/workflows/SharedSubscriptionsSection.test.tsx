@@ -1026,6 +1026,10 @@ describe('SharedSubscriptionsSection', () => {
 
     // Wait for initial preview with duplicate prompt, auto-expanded Credit TX + Card TX, Bill pill, warning
     await modal.findByText(/Possible duplicate found in Firefly/i);
+    await modal.findByRole('button', {
+      name: /Planned Firefly Transactions/i,
+      expanded: true,
+    });
     expect(modal.getByText('Credit TX')).toBeTruthy();
     expect(modal.getByText('Card TX')).toBeTruthy();
     expect(modal.getByText('Bill')).toBeTruthy();
