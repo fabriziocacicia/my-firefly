@@ -48,6 +48,8 @@ A companion web application for **Firefly III** to track SKU-level product price
 
 Only categories, tags and tag relationships are restored from the local query cache (snapshots up to 24 hours old). Accounts, balances, people and product searches need a network connection after a reload. Receipt drafts and their attachments are saved separately so they survive sign-in. Clearing site data also deletes unsaved drafts and attachments.
 
+The bundled Nginx proxy sends `Cache-Control: no-store` for API responses and `Referrer-Policy: no-referrer` for all pages. Bookmarked filters and searches are still part of the URL and browser history.
+
 ---
 
 ## 📂 Project Structure

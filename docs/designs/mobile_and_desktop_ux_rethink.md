@@ -184,10 +184,10 @@ Grounded in the live `prod` probe recorded in [#123](https://github.com/fabrizio
   - In `m2`: add `COPY public ./public` to the builder stage so PNG icons and `manifest.webmanifest` ship inside the GHCR `linux/arm64` image.
 - **`frontend/nginx.conf`:**
   - Include MIME mapping for `.webmanifest` → `application/manifest+json`.
-  - `location = /index.html` and `location = /manifest.webmanifest`: `add_header Cache-Control "no-cache";`.
-  - `location /assets/`: `try_files $uri =404;` + `add_header Cache-Control "public, max-age=31536000, immutable";`.
+  - Set all response headers at server scope with `always` so child locations and error pages inherit them. CSP restricts scripts to the same origin, permits `data:` icons and `blob:` receipt previews, and blocks framing. Send `nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer` to keep search terms out of referrer headers.
+  - Map status and URI to `Cache-Control`. Default to `no-cache` (including HTML, the manifest and missing assets). Use `public, max-age=31536000, immutable` only for `/assets/` responses with status 200, 206 or 304.
   - `location ~* \.(png|svg|ico)$`: `try_files $uri =404;`.
-  - `location /api/`: add `proxy_http_version 1.1; proxy_set_header Connection "";` (preserving `Host`, `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`) so SSE streaming works cleanly without HTTP/1.0 close/buffering issues.
+  - `location ^~ /api/`: send `Cache-Control: no-store` instead of any upstream cache policy, including on errors and attachment requests. Preserve `proxy_http_version 1.1; proxy_set_header Connection ""; proxy_buffering off;` for SSE streaming.
 
 ### 4.6 Backend Price Summary Endpoint (`GET /api/v1/prices/summary`)
 - Added to `backend/app/api/v1/prices.py` (minimal read-only additive endpoint; **zero** DB migrations, **zero** live `firefly_client` calls).

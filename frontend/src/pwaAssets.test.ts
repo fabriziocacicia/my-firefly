@@ -58,10 +58,27 @@ describe('manifest-only iOS PWA assets and serving config', () => {
     const nginx = readFileSync(join(FRONTEND_DIR, 'nginx.conf'), 'utf8');
     expect(nginx).toContain('root /usr/share/nginx/html;');
     expect(nginx).toContain('application/manifest+json');
-    expect(nginx).toContain('Cache-Control "no-cache"');
-    expect(nginx).toContain('Cache-Control "public, max-age=31536000, immutable"');
+    expect(nginx).toContain('default "no-cache"');
+    expect(nginx).toContain('~^(200|206|304):/assets/ "public, max-age=31536000, immutable"');
     expect(nginx).toContain('try_files $uri =404;');
     expect(nginx).toContain('proxy_http_version 1.1;');
     expect(nginx).toContain('proxy_set_header Connection "";');
+  });
+
+  it('keeps API responses out of HTTP caches and applies the same protections to errors and assets', () => {
+    const nginx = readFileSync(join(FRONTEND_DIR, 'nginx.conf'), 'utf8');
+    const [server, ...locations] = nginx.split(/^\s*location\s+/m);
+    expect(server).toContain('map "$status:$uri" $cache_control');
+    expect(server).toContain('~^[0-9]+:/api/ "no-store"');
+    expect(server).toContain('add_header Cache-Control $cache_control always;');
+    expect(server).toContain('add_header X-Content-Type-Options nosniff always;');
+    expect(server).toContain('add_header X-Frame-Options DENY always;');
+    expect(server).toContain('add_header Referrer-Policy no-referrer always;');
+    expect(server).toMatch(
+      /add_header Content-Security-Policy "default-src 'self'; script-src 'self';[^"]*frame-ancestors 'none'[^"]*" always;/
+    );
+    expect(locations.find(block => block.startsWith('^~ /api/'))).toContain('proxy_hide_header Cache-Control;');
+    // A location-level add_header replaces, rather than extends, inherited headers.
+    for (const block of locations) expect(block).not.toContain('add_header ');
   });
 });
