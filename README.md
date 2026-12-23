@@ -9,7 +9,7 @@ A companion web application for **Firefly III** to track SKU-level product price
 1. **Receipt Workbench & Computed Totals**:
    - Dual-mode (spreadsheet-style tabular grid or card stream) receipt entry with real-time computed receipt total from line items and basket discount.
    - Portal-rendered type-ahead item lookup (`ProductCombobox`) with inline canonical item creation (`ItemEditorModal`), requiring only item, quantity/weight, and unit or total price per row.
-   - Built-in receipt image attachment preview and local draft autosave in browser storage.
+   - Built-in receipt image attachment preview and local draft autosave in browser storage. If another tab changes the stored draft, review your unsaved edits before choosing **Reload saved draft**; the app does not merge the two copies.
    - 1-click push to Firefly III expanding `N` packaged units into `N` uniform Firefly splits with canonical description, linear Firefly category, and expanded tags (plus optional meal voucher splits).
 
 2. **Accounts & Chains (Classification, Multi-Types, Sector Tagging & Asset Accounts)**:

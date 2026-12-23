@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { del, get, set } from 'idb-keyval';
 import { api } from '../api/client';
@@ -18,6 +18,21 @@ import { DraftReceiptItem, EntryMode, FireflyAssetAccount, PaymentMode } from '.
 const DRAFT_STORAGE_KEY = 'firefly_receipt_draft';
 const FILE_STORAGE_KEY = 'draft_receipt_file';
 type AttachmentStatus = 'loading' | 'ready' | 'saving' | 'read-error' | 'write-error';
+type DraftIssue = 'conflict' | 'storage' | null;
+
+export function confirmDraftReload() {
+  return window.confirm('Another tab changed the saved receipt. Reload that version and discard changes in this tab?');
+}
+
+function readStoredDraft() {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(DRAFT_STORAGE_KEY);
+  } catch (err) {
+    console.error('Failed to read draft receipt:', err);
+    return undefined;
+  }
+}
 
 const todayIso = (): string => new Date().toISOString().split('T')[0];
 
@@ -35,6 +50,7 @@ const createTempId = (): string =>
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 interface PersistedDraft {
+  attachmentRevision?: string;
   fireflyAccountId: number | null;
   storeName: string;
   storeId?: number | null;
@@ -53,7 +69,7 @@ interface PersistedDraft {
   activeMode: EntryMode;
 }
 
-const loadInitialDraft = (): PersistedDraft => {
+const loadInitialDraft = (raw: string | null | undefined): PersistedDraft => {
   const fallback: PersistedDraft = {
     fireflyAccountId: null,
     storeName: '',
@@ -73,13 +89,12 @@ const loadInitialDraft = (): PersistedDraft => {
     activeMode: defaultEntryMode(),
   };
 
-  if (typeof window === 'undefined') return fallback;
+  if (!raw) return fallback;
   try {
-    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
-    if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<PersistedDraft>;
     const resolvedAccountId = typeof parsed.fireflyAccountId === 'number' ? parsed.fireflyAccountId : null;
     return {
+      attachmentRevision: typeof parsed.attachmentRevision === 'string' ? parsed.attachmentRevision : undefined,
       fireflyAccountId: resolvedAccountId,
       storeName: typeof parsed.storeName === 'string' ? parsed.storeName : '',
       storeId: resolvedAccountId,
@@ -101,7 +116,8 @@ const loadInitialDraft = (): PersistedDraft => {
         ? parsed.activeMode
         : defaultEntryMode(),
     };
-  } catch {
+  } catch (err) {
+    console.error('Failed to parse draft receipt:', err);
     return fallback;
   }
 };
@@ -145,7 +161,8 @@ interface ReceiptWorkbenchContextValue {
   attachedFile: File | null;
   setAttachedFile: (file: File | null) => void;
   attachmentStatus: AttachmentStatus;
-  persistDraft: () => boolean;
+  draftIssue: DraftIssue;
+  persistDraft: () => DraftIssue;
   submitting: boolean;
   setSubmitting: (busy: boolean) => void;
 
@@ -176,7 +193,10 @@ interface ReceiptWorkbenchContextValue {
 const ReceiptWorkbenchContext = createContext<ReceiptWorkbenchContextValue | undefined>(undefined);
 
 export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const initial = useMemo(loadInitialDraft, []);
+  const [raw] = useState(readStoredDraft);
+  const [initial] = useState(() => loadInitialDraft(raw));
+  const lastStored = useRef({ raw, draft: initial });
+  const [draftIssue, setDraftIssue] = useState<DraftIssue>(raw === undefined ? 'storage' : null);
 
   const [fireflyAccountId, setFireflyAccountId] = useState<number | null>(initial.fireflyAccountId);
   const [storeName, setStoreName] = useState<string>(initial.storeName);
@@ -244,8 +264,42 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
     setCustomGroupTitle(null);
   }, []);
 
+  // A background tab may still have the pre-upload draft with no receipt ID.
+  const checkDraft = useCallback((): DraftIssue => {
+    const stored = readStoredDraft();
+    if (stored !== undefined && stored === lastStored.current.raw) return null;
+    const issue = stored === undefined ? 'storage' : 'conflict';
+    setDraftIssue(issue);
+    return issue;
+  }, []);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === DRAFT_STORAGE_KEY || event.key === null) checkDraft();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [checkDraft]);
+
+  const writeSnapshot = useCallback((draft: PersistedDraft): DraftIssue => {
+    const issue = checkDraft();
+    if (issue) return issue;
+    try {
+      const serialized = JSON.stringify(draft);
+      window.localStorage.setItem(DRAFT_STORAGE_KEY, serialized);
+      lastStored.current = { raw: serialized, draft };
+      setDraftIssue(null);
+      return null;
+    } catch (err) {
+      console.error('Failed to persist draft receipt:', err);
+      setDraftIssue('storage');
+      return 'storage';
+    }
+  }, [checkDraft]);
+
   const persistDraft = useCallback(() => {
-    const payload: PersistedDraft = {
+    return writeSnapshot({
+      attachmentRevision: lastStored.current.draft.attachmentRevision,
       fireflyAccountId,
       storeName,
       storeId: fireflyAccountId,
@@ -262,15 +316,9 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       draftItems,
       savedReceiptId,
       activeMode,
-    };
-    try {
-      window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
-      return true;
-    } catch (err) {
-      console.error('Failed to persist draft receipt:', err);
-      return false;
-    }
+    });
   }, [
+    writeSnapshot,
     fireflyAccountId,
     storeName,
     purchaseDate,
@@ -288,7 +336,9 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
     activeMode,
   ]);
 
+  const initialPersist = useRef(persistDraft);
   useEffect(() => {
+    if (persistDraft === initialPersist.current) return;
     // A retry must reuse the assigned ID even if the upload fails immediately.
     if (savedReceiptId !== null) {
       persistDraft();
@@ -298,7 +348,7 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
     return () => window.clearTimeout(timer);
   }, [persistDraft, savedReceiptId]);
 
-  const setAttachedFile = useCallback((file: File | null) => {
+  const storeAttachment = useCallback((file: File | null) => {
     setAttachedFileState(file);
     setAttachmentStatus('saving');
     const write = file ? set(FILE_STORAGE_KEY, file) : del(FILE_STORAGE_KEY);
@@ -310,6 +360,12 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       }
     );
   }, []);
+
+  const setAttachedFile = useCallback((file: File | null) => {
+    // IndexedDB changes alone do not generate storage events in the other tabs.
+    if (writeSnapshot({ ...lastStored.current.draft, attachmentRevision: createTempId() })) return;
+    storeAttachment(file);
+  }, [storeAttachment, writeSnapshot]);
 
   const addItem = useCallback((item: DraftItemInput) => {
     const lineTotal =
@@ -337,6 +393,7 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
   }, []);
 
   const clearDraft = useCallback(() => {
+    if (checkDraft()) return;
     setFireflyAccountId(null);
     setStoreName('');
     setPurchaseDate(todayIso());
@@ -351,13 +408,16 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
     setVoucherUnitValue(5.16);
     setDraftItems([]);
     setSavedReceiptId(null);
-    if (attachedFile) setAttachedFile(null);
+    if (attachedFile) storeAttachment(null);
     try {
       window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+      lastStored.current = { raw: null, draft: loadInitialDraft(null) };
+      setDraftIssue(null);
     } catch (err) {
       console.error('Failed to remove draft receipt:', err);
+      setDraftIssue('storage');
     }
-  }, [attachedFile, setAttachedFile]);
+  }, [attachedFile, storeAttachment, checkDraft]);
 
   const computedItemsSum = useMemo(
     () => round2(draftItems.reduce((sum, item) => sum + item.line_total, 0)),
@@ -432,6 +492,7 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
   );
 
   const canSaveLocally =
+    draftIssue !== 'conflict' &&
     (attachmentStatus === 'ready' || attachmentStatus === 'write-error') &&
     Boolean(fireflyAccountId) &&
     Boolean(purchaseTime.trim()) &&
@@ -486,6 +547,7 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       attachedFile,
       setAttachedFile,
       attachmentStatus,
+      draftIssue,
       persistDraft,
       submitting,
       setSubmitting,
@@ -533,6 +595,7 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       activeMode,
       attachedFile,
       attachmentStatus,
+      draftIssue,
       persistDraft,
       submitting,
       addItem,

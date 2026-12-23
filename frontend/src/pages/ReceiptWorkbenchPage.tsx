@@ -50,6 +50,7 @@ export const ReceiptWorkbenchPage: React.FC = () => {
     canPushToFirefly,
     submitting,
     setSubmitting,
+    persistDraft,
     clearDraft,
     requiresSourceAccount,
     voucherLimitExceeded,
@@ -111,6 +112,7 @@ export const ReceiptWorkbenchPage: React.FC = () => {
       });
       return;
     }
+    if (persistDraft()) return;
     setSubmitting(true);
     setStatusMessage(null);
 

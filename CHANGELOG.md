@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Data refresh**: balances and meal vouchers update after receipt sync and Quick Workflows payments, and returning to the app refreshes outdated catalog and account data.
 
 ### Fixed
+- **Receipt drafts**: the workbench warns when storage fails or another tab has changed your draft so you can avoid losing edits.
+- **Voucher splits**: if a selected payment account disappears, choose a replacement before submitting the split.
 - **Firefly Version Badge**: the top navigation bar now shows the connected Firefly III version instead of "unknown".
 - **Refund Reviews**: when the database is busy, saving a refund-review answer or deleting orphan prices now asks you to retry instead of failing with a server error.
 - **Firefly Sync**: a sync that mirrored deleted receipts now reports success even when leftover attachment files cannot be cleaned up afterwards.

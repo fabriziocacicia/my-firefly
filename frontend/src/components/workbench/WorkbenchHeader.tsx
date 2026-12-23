@@ -10,7 +10,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useReceiptWorkbench } from '../../context/ReceiptWorkbenchContext';
+import { confirmDraftReload, useReceiptWorkbench } from '../../context/ReceiptWorkbenchContext';
 import { StoreCombobox } from '../common/StoreCombobox';
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
@@ -47,6 +47,7 @@ export const WorkbenchHeader: React.FC = () => {
     setActiveMode,
     attachedFile,
     attachmentStatus,
+    draftIssue,
     submitting,
     setAttachedFile,
     savedReceiptId,
@@ -69,7 +70,8 @@ export const WorkbenchHeader: React.FC = () => {
   const [fileError, setFileError] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const attachmentBusy = submitting || attachmentStatus === 'loading' || attachmentStatus === 'saving';
+  const attachmentBusy = submitting || attachmentStatus === 'loading' || attachmentStatus === 'saving' ||
+    attachmentStatus === 'read-error' || draftIssue === 'conflict';
 
   const [discountText, setDiscountText] = useState(
     basketDiscount > 0 ? String(basketDiscount) : ''
@@ -187,9 +189,27 @@ export const WorkbenchHeader: React.FC = () => {
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Synchronized draft autosaved locally in browser storage
-          </p>
+          {draftIssue === 'conflict' ? (
+            <p role="alert" className="text-xs text-rose-700 mt-0.5">
+              Another tab changed the saved receipt. This copy was not saved.{' '}
+              <button
+                type="button"
+                disabled={submitting || attachmentStatus === 'saving'}
+                onClick={() => { if (confirmDraftReload()) window.location.reload(); }}
+                className="underline"
+              >
+                Reload saved draft
+              </button>
+            </p>
+          ) : draftIssue === 'storage' ? (
+            <p role="alert" className="text-xs text-rose-700 mt-0.5">
+              Could not save your receipt draft. Check device storage and try again.
+            </p>
+          ) : (
+            <p className="text-xs text-slate-500 mt-0.5">
+              Synchronized draft autosaved locally in browser storage
+            </p>
+          )}
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
@@ -223,7 +243,7 @@ export const WorkbenchHeader: React.FC = () => {
           <button
             type="button"
             onClick={clearDraft}
-            disabled={attachmentBusy || attachmentStatus === 'read-error'}
+            disabled={attachmentBusy}
             title="Clear current draft"
             className="inline-flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-rose-700 hover:bg-rose-50 border border-slate-200 transition"
           >
@@ -506,7 +526,7 @@ export const WorkbenchHeader: React.FC = () => {
           <input
             ref={fileInputRef}
             type="file"
-            disabled={attachmentBusy || attachmentStatus === 'read-error'}
+            disabled={attachmentBusy}
             accept={ACCEPT_ATTR}
             onChange={e => handleSelectedFile(e.target.files?.[0])}
             className="hidden"

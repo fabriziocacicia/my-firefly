@@ -176,6 +176,82 @@ describe('TanStack Router & React Query integration', () => {
     expect(uploads).toEqual(['/api/v1/receipts/12/attachments', '/api/v1/receipts/12/attachments']);
   });
 
+  it('does not overwrite a receipt ID from another tab during autosave or sign-in', async () => {
+    mockBaseApi();
+    const key = 'firefly_receipt_draft';
+    const draft = { fireflyAccountId: 3, storeName: 'Coop', draftItems: [receiptItem] };
+    window.localStorage.setItem(key, JSON.stringify(draft));
+    const reload = spyOn(window.location, 'reload').mockImplementation(() => {});
+    const confirm = spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />);
+    const notes = await screen.findByPlaceholderText('Optional slip note...');
+    window.localStorage.setItem(key, JSON.stringify({ ...draft, savedReceiptId: 12 }));
+    fireEvent.change(notes, { target: { value: 'Older tab' } });
+    await act(() => new Promise(resolve => setTimeout(resolve, 350)));
+    act(() => notifySessionExpired());
+    const signIn = screen.getByRole('button', { name: 'Sign in again' });
+    fireEvent.click(signIn);
+    expect(JSON.parse(window.localStorage.getItem(key)!).savedReceiptId).toBe(12);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save Receipt Locally' }).disabled).toBe(true);
+    fireEvent.click(signIn);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(window.localStorage.getItem(key)!).savedReceiptId).toBe(12);
+  });
+
+  it('reports a failed autosave until the next successful draft write', async () => {
+    mockBaseApi();
+    spyOn(console, 'error').mockImplementation(() => {});
+    render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />);
+    const notes = await screen.findByPlaceholderText('Optional slip note...');
+    const original = window.localStorage.setItem;
+    const store = mock(() => {
+      throw new DOMException('Storage full', 'QuotaExceededError');
+    });
+    Object.defineProperty(window.localStorage, 'setItem', { configurable: true, value: store });
+    try {
+      fireEvent.change(notes, { target: { value: 'Unsaved' } });
+      await waitFor(() => expect(store).toHaveBeenCalled());
+      expect(screen.queryByText(/autosaved locally/)).toBeNull();
+      expect(screen.getByText(/Could not save your receipt draft/)).toBeTruthy();
+    } finally {
+      Object.defineProperty(window.localStorage, 'setItem', { configurable: true, value: original });
+    }
+    fireEvent.change(notes, { target: { value: 'Saved' } });
+    await screen.findByText(/autosaved locally/);
+    expect(window.localStorage.getItem('firefly_receipt_draft')).toContain('Saved');
+  });
+
+  it('protects a replacement attachment even if another tab changed no receipt fields', async () => {
+    window.localStorage.setItem('firefly_receipt_draft', JSON.stringify({
+      fireflyAccountId: 3, storeName: 'Coop', draftItems: [receiptItem],
+    }));
+    const posts: string[] = [];
+    mockBaseApi((url, init) => {
+      if (init?.method === 'POST') {
+        posts.push(url);
+        return Response.json({ id: 12, items: [receiptItem] });
+      }
+    });
+    const first = new File(['A'], 'slip.pdf', { type: 'application/pdf' });
+    const next = new File(['B'], 'slip.pdf', { type: 'application/pdf' });
+    spyOn(storage, 'get').mockResolvedValue(first);
+    spyOn(storage, 'del').mockResolvedValue(undefined);
+    const write = spyOn(storage, 'set').mockResolvedValue(undefined);
+    const open = () => render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />).container;
+    const older = within(open());
+    const newer = open();
+    await older.findByText(first.name);
+    fireEvent.click(await within(newer).findByTitle('Remove attachment'));
+    await waitFor(() => expect(newer.querySelector<HTMLInputElement>('input[type="file"]')?.disabled).toBe(false));
+    fireEvent.change(newer.querySelector('input[type="file"]')!, { target: { files: [next] } });
+    await waitFor(() => expect(write).toHaveBeenCalledWith('draft_receipt_file', next));
+    fireEvent.click(older.getByRole('button', { name: 'Save Receipt Locally' }));
+    expect(posts).toEqual([]);
+    expect(older.getByRole('button', { name: 'Reload saved draft' })).toBeTruthy();
+  });
+
   it('does not discard an attachment if IndexedDB fails to open during recovery', async () => {
     mockBaseApi();
     spyOn(console, 'error').mockImplementation(() => {});
