@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { invalidateAfterAssetOrSubscriptionMutation, queryKeys } from '../lib/queryKeys';
+import type { FireflyAssetAccount } from '../types';
 import { Ticket, Send, CheckCircle2, Calculator } from 'lucide-react';
 import { StoreCombobox } from '../components/common/StoreCombobox';
 import { SharedSubscriptionsSection } from '../components/workflows/SharedSubscriptionsSection';
@@ -38,10 +39,22 @@ export const WorkflowsPage: React.FC = () => {
   const singleValue = parseFloat(ticketValue) || 5.16;
   const calculatedTicketTotal = Math.min(numericTotal, Math.round(count * singleValue * 100) / 100);
   const calculatedCardRemainder = Math.max(0, Math.round((numericTotal - calculatedTicketTotal) * 100) / 100);
+  const hasTicketAccount = assetAccounts.some(account => account.id === ticketAccountId);
+  const hasCardAccount = assetAccounts.some(account => account.id === cardAccountId);
+  const canSubmit = !voucherSubmitting && Boolean(destAccountId) && hasTicketAccount && hasCardAccount && numericTotal > 0;
 
   const handleExecuteMealVoucher = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!destAccountId || !ticketAccountId || !cardAccountId || numericTotal <= 0) return;
+    if (!canSubmit) return;
+    // Query notifications can reach React after the cache has already changed.
+    const latest = queryClient.getQueryData<FireflyAssetAccount[]>(queryKeys.assetAccounts.all);
+    if (
+      !latest?.some(account => account.id === ticketAccountId) ||
+      !latest.some(account => account.id === cardAccountId)
+    ) {
+      alert('Payment accounts changed. Check both accounts before submitting again.');
+      return;
+    }
 
     setVoucherSubmitting(true);
     setVoucherSuccess(null);
@@ -156,12 +169,14 @@ export const WorkflowsPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Ticket Asset Account</label>
+                  <label htmlFor="split-ticket" className="block text-xs font-semibold text-slate-700 mb-1">Ticket Asset Account</label>
                   <select
-                    value={ticketAccountId}
+                    id="split-ticket"
+                    value={hasTicketAccount ? ticketAccountId : ''}
                     onChange={e => setTicketAccountId(Number(e.target.value))}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
                   >
+                    {!hasTicketAccount && <option value="" disabled>Select a ticket account</option>}
                     {assetAccounts.map(a => (
                       <option key={a.id} value={a.id}>{a.name}</option>
                     ))}
@@ -170,12 +185,14 @@ export const WorkflowsPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Remaining Balance Card / Cash Account</label>
+                <label htmlFor="split-card" className="block text-xs font-semibold text-slate-700 mb-1">Remaining Balance Card / Cash Account</label>
                 <select
-                  value={cardAccountId}
+                  id="split-card"
+                  value={hasCardAccount ? cardAccountId : ''}
                   onChange={e => setCardAccountId(Number(e.target.value))}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
                 >
+                  {!hasCardAccount && <option value="" disabled>Select a card or cash account</option>}
                   {assetAccounts.map(a => (
                     <option key={a.id} value={a.id}>{a.name}</option>
                   ))}
@@ -203,7 +220,7 @@ export const WorkflowsPage: React.FC = () => {
 
               <button
                 type="submit"
-                disabled={voucherSubmitting || !destAccountId}
+                disabled={!canSubmit}
                 className="w-full py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center justify-center space-x-1.5"
               >
                 <Send className="w-4 h-4" />
