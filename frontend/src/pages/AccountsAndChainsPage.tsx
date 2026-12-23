@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { useRouteSearchInput } from '../hooks/useRouteSearchInput';
 import { useQueries, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import {
@@ -97,28 +98,15 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
   const people = contacts.data ?? [];
   const refundMappings = refunds.data ?? [];
 
-  const [search, setSearch] = useState(routeSearch?.q ?? '');
-  const [localFilter, setLocalFilter] = useState<AccountFilter>(routeSearch?.filter ?? 'all');
+  const [localFilters, setLocalFilters] = useState<AccountsRouteSearch>({});
   const [localTab, setLocalTab] = useState<AccountsRouteTab>('accounts');
   const activeTab = routeTab ?? localTab;
-  const filter = routeSearch ? routeSearch.filter ?? 'all' : localFilter;
-  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const onRouteSearchChangeRef = useRef(onRouteSearchChange);
-  onRouteSearchChangeRef.current = onRouteSearchChange;
-  const routeFilterRef = useRef(filter);
-  routeFilterRef.current = filter;
-
-  useEffect(() => {
-    setSearch(routeSearch?.q ?? '');
-  }, [routeSearch?.q]);
-
-  const cancelPendingSearch = useCallback(() => {
-    if (searchDebounceRef.current === null) return;
-    clearTimeout(searchDebounceRef.current);
-    searchDebounceRef.current = null;
-  }, []);
-
-  useEffect(() => cancelPendingSearch, [activeTab, cancelPendingSearch]);
+  const filters = routeSearch ?? localFilters;
+  const filter = filters.filter ?? 'all';
+  const updateFilters = onRouteSearchChange ?? setLocalFilters;
+  const { search, handleSearchChange, cancelPendingSearch } = useRouteSearchInput(
+    filters, q => updateFilters(accountSearch(q, filter))
+  );
 
   const setActiveTab = (nextTab: AccountsRouteTab) => {
     cancelPendingSearch();
@@ -129,20 +117,9 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
     }
   };
 
-  const handleSearchChange = (nextSearch: string) => {
-    setSearch(nextSearch);
-    if (!onRouteSearchChange) return;
-    cancelPendingSearch();
-    searchDebounceRef.current = window.setTimeout(() => {
-      searchDebounceRef.current = null;
-      onRouteSearchChangeRef.current?.(accountSearch(nextSearch, routeFilterRef.current));
-    }, 200);
-  };
-
   const setFilter = (nextFilter: AccountFilter) => {
     cancelPendingSearch();
-    setLocalFilter(nextFilter);
-    onRouteSearchChange?.(accountSearch(search, nextFilter));
+    updateFilters(accountSearch(search, nextFilter));
   };
 
   const [configuringAsset, setConfiguringAsset] = useState<FireflyAssetAccount | null>(null);
@@ -234,8 +211,7 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
     if (onRouteTabChange) {
       onRouteTabChange('accounts', { q: companyName, filter: 'chains' });
     } else {
-      setSearch(companyName);
-      setLocalFilter('chains');
+      setLocalFilters({ q: companyName, filter: 'chains' });
       setLocalTab('accounts');
     }
   };

@@ -36,7 +36,17 @@ import { ItemEditorModal } from './ItemEditorModal';
 import { RefundReviewQueue } from './RefundReviewQueue';
 import { SyncJobBadge } from './SyncJobBadge';
 
+export interface BacklogFilters {
+  status?: BacklogStatusFilter;
+  cat?: string;
+  q?: string;
+}
+
 interface FireflyBacklogTabProps {
+  filters: BacklogFilters;
+  onFiltersChange: (change: BacklogFilters) => void;
+  search: string;
+  onSearchChange: (text: string) => void;
   products: Product[];
   jobs: FireflySyncJob[];
   jobsByProductId: Record<number, FireflySyncJob>;
@@ -70,6 +80,10 @@ function makeGroupKey(group: BacklogGroup): string {
 }
 
 export const FireflyBacklogTab: React.FC<FireflyBacklogTabProps> = ({
+  filters,
+  onFiltersChange,
+  search,
+  onSearchChange,
   products,
   jobs,
   jobsByProductId,
@@ -88,14 +102,14 @@ export const FireflyBacklogTab: React.FC<FireflyBacklogTabProps> = ({
   const [syncingMode, setSyncingMode] = useState<'incremental' | 'full' | null>(null);
   const [requiresInitialFullSync, setRequiresInitialFullSync] = useState(false);
 
-  const [statusFilter, setStatusFilter] = useState<BacklogStatusFilter>('unassociated');
+  const statusFilter = filters.status ?? 'unassociated';
   const [attentionSubFilter, setAttentionSubFilter] = useState<'all' | 'missing' | 'needs_review'>(
     'all'
   );
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const selectedCategory = filters.cat ?? null;
   const [selectedCompanyId, setSelectedCompanyId] = useState<number | null>(null);
   const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null);
-  const [search, setSearch] = useState('');
+  const debouncedSearch = filters.q ?? '';
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
@@ -110,12 +124,6 @@ export const FireflyBacklogTab: React.FC<FireflyBacklogTabProps> = ({
   // Link & Create modals
   const [linkTarget, setLinkTarget] = useState<LinkTarget | null>(null);
   const [createTarget, setCreateTarget] = useState<CreateTarget | null>(null);
-
-  const [debouncedSearch, setDebouncedSearch] = useState(search);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedSearch(search), 200);
-    return () => window.clearTimeout(timer);
-  }, [search]);
 
   const loadSeqRef = useRef(0);
   const activeAbortRef = useRef<AbortController | null>(null);
@@ -581,7 +589,7 @@ export const FireflyBacklogTab: React.FC<FireflyBacklogTabProps> = ({
       {(backlog || status) && (
         <BacklogFiltersBar
           statusFilter={statusFilter}
-          onStatusFilterChange={setStatusFilter}
+          onStatusFilterChange={status => onFiltersChange({ status, cat: undefined })}
           unassociatedCount={unassociatedCount}
           needsAttentionCount={needsAttentionCount}
           linkedCount={linkedCount}
@@ -593,7 +601,7 @@ export const FireflyBacklogTab: React.FC<FireflyBacklogTabProps> = ({
           availableChains={availableChains}
           allAvailableStores={allAvailableStores}
           selectedCategory={selectedCategory}
-          onCategoryChange={setSelectedCategory}
+          onCategoryChange={cat => onFiltersChange({ cat: cat ?? undefined })}
           backlog={backlog}
         />
       )}
@@ -636,7 +644,7 @@ export const FireflyBacklogTab: React.FC<FireflyBacklogTabProps> = ({
         <input
           type="text"
           value={search}
-          onChange={e => setSearch(e.target.value)}
+          onChange={e => onSearchChange(e.target.value)}
           placeholder={
             statusFilter === 'needs_attention'
               ? 'Search items or descriptions awaiting quantity/review...'

@@ -33,11 +33,11 @@ function mockBaseApi(respond?: (url: string, init?: RequestInit) => Response | P
       case '/api/v1/firefly-sync/backlog':
         return Response.json({
           groups: [],
-          total_groups: 0,
-          total_splits: 0,
-          available_categories: [],
-          available_companies: [],
-          available_accounts: [],
+          total_unassociated: 0,
+          linked_count: 0,
+          ignored_count: 0,
+          refund_review_count: 0,
+          category_counts: [{ category_name: 'Food', count: 1 }],
         });
       case '/api/v1/receipts/':
       case '/api/v1/products/':
@@ -385,6 +385,53 @@ describe('TanStack Router & React Query integration', () => {
     fireEvent.click(nav.getByRole('button', { name: path.startsWith('/catalog') ? /Products & Prices/ : /Accounts & Chains/ }));
     await waitFor(() => expect(screen.getByPlaceholderText<HTMLInputElement>(/Search/).value).toBe(''));
     expect(history.location.search).toBe('');
+  });
+
+  it.each([
+    ['/accounts/expenses', '?q=Coop&filter=chains', 'Coop'],
+    ['/accounts/expenses', '?filter=chains', ''],
+    ['/catalog/items', '?cat=Food', ''],
+  ])('does not overwrite the previous %s%s entry when Back interrupts typing', async (path, query, text) => {
+    mockBaseApi();
+    const history = createMemoryHistory({ initialEntries: [`${path}${query}`, path] });
+    render(<App history={history} />);
+    const input = await screen.findByPlaceholderText<HTMLInputElement>(/Search/);
+    fireEvent.change(input, { target: { value: 'newer' } });
+    act(() => history.back());
+    await waitFor(() => expect(history.location.search).toBe(query));
+    await act(() => new Promise(resolve => setTimeout(resolve, 260)));
+    expect(history.location.search).toBe(query);
+    expect(screen.getByPlaceholderText<HTMLInputElement>(/Search/).value).toBe(text);
+  });
+
+  it('applies backlog links to the backlog only and restores edited filters after switching sections', async () => {
+    const requests: string[] = [];
+    mockBaseApi(url => {
+      if (url.startsWith('/api/v1/firefly-sync/backlog?') || url.startsWith('/api/v1/products/')) requests.push(url);
+    });
+    const history = createMemoryHistory({ initialEntries: ['/catalog/backlog?status=linked&q=pear&cat=Food'] });
+    render(<App history={history} />);
+    await screen.findByRole('button', { name: /Associated \(/ });
+    expect(requests).toContain('/api/v1/firefly-sync/backlog?status=linked&category=Food&search=pear');
+    const products = requests.filter(url => url.startsWith('/api/v1/products/'));
+    expect(products.map(url => new URLSearchParams(url.split('?')[1]).size)).toEqual([0]);
+    const input = screen.getByPlaceholderText<HTMLInputElement>(/Search associated Firefly/);
+    expect(input.value).toBe('pear');
+    fireEvent.change(input, { target: { value: 'oats' } });
+    await waitFor(() => expect(history.location.search).toContain('q=oats'));
+    fireEvent.click(screen.getByRole('button', { name: /Ignored \(/ }));
+    await waitFor(() => expect(history.location.search).toContain('status=ignored'));
+    expect(history.location.search).not.toContain('cat=');
+    fireEvent.click(screen.getByRole('button', { name: 'Food (1)' }));
+    await waitFor(() => expect(history.location.search).toContain('cat=Food'));
+    const nav = within(screen.getByRole('navigation'));
+    fireEvent.click(nav.getByRole('button', { name: /Receipt Workbench/ }));
+    await screen.findByText('No receipts persisted yet.');
+    requests.length = 0;
+    fireEvent.click(nav.getByRole('button', { name: /Products & Prices/ }));
+    const restored = await screen.findByPlaceholderText<HTMLInputElement>(/Search ignored Firefly/);
+    expect(restored.value).toBe('oats');
+    expect(requests).toContain('/api/v1/firefly-sync/backlog?status=ignored&category=Food&search=oats');
   });
 
   it('restores catalog category and tag together and clears both on section reset', async () => {

@@ -18,9 +18,10 @@ import {
 import { api } from '../api/client';
 import { useModalBackdropClose } from '../hooks/useModalBackdropClose';
 import { useModalKeyboard } from '../hooks/useModalKeyboard';
+import { useRouteSearchInput } from '../hooks/useRouteSearchInput';
 import { StoreCombobox } from '../components/common/StoreCombobox';
 import { CatalogAnalyticsTab } from '../components/catalog/CatalogAnalyticsTab';
-import { FireflyBacklogTab } from '../components/catalog/FireflyBacklogTab';
+import { FireflyBacklogTab, type BacklogFilters } from '../components/catalog/FireflyBacklogTab';
 import { ItemEditorModal } from '../components/catalog/ItemEditorModal';
 import { PriceHistoryModal } from '../components/catalog/PriceHistoryModal';
 import { SyncHistoryDrawer } from '../components/catalog/SyncHistoryDrawer';
@@ -40,11 +41,8 @@ import type { FireflySyncStatus, Product } from '../types';
 
 export type CatalogTab = 'items' | 'backlog' | 'tags' | 'analytics';
 
-export interface CatalogRouteSearch {
-  q?: string;
+export interface CatalogRouteSearch extends BacklogFilters {
   tagIds?: number[];
-  cat?: string;
-  status?: string;
   start?: string;
   end?: string;
   productId?: number;
@@ -66,17 +64,15 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
   const queryClient = useQueryClient();
   const [localTab, setLocalTab] = useState<CatalogTab>('items');
   const activeTab = routeTab ?? localTab;
-  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const onRouteSearchChangeRef = useRef(onRouteSearchChange);
-  onRouteSearchChangeRef.current = onRouteSearchChange;
-  const routeSearchRef = useRef(routeSearch);
-  routeSearchRef.current = routeSearch;
+  const [localFilters, setLocalFilters] = useState<CatalogRouteSearch>({});
+  const filters = routeSearch ?? localFilters;
+  const commitFilters = onRouteSearchChange ?? setLocalFilters;
+  const { search, handleSearchChange, cancelPendingSearch } = useRouteSearchInput(
+    filters, q => commitFilters({ ...filters, q: q.trim() ? q : undefined })
+  );
 
   const setActiveTab = (nextTab: CatalogTab) => {
-    if (searchDebounceRef.current) {
-      clearTimeout(searchDebounceRef.current);
-      searchDebounceRef.current = null;
-    }
+    cancelPendingSearch();
     if (onRouteTabChange) {
       onRouteTabChange(nextTab);
     } else {
@@ -84,42 +80,13 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
     }
   };
 
-  const [search, setSearch] = useState(routeSearch?.q ?? '');
-  const [debouncedSearch, setDebouncedSearch] = useState(routeSearch?.q ?? '');
-  const [localFilters, setLocalFilters] = useState<CatalogRouteSearch>({});
-  const filters = routeSearch ?? localFilters;
-  const selectedTagId = filters.tagIds?.[0] ?? null;
-  const selectedCategory = filters.cat ?? null;
-  const updateFilters = (change: Pick<CatalogRouteSearch, 'cat' | 'tagIds'>) => {
-    const next = { ...filters, ...change, q: search.trim() ? search : undefined };
-    if (onRouteSearchChange) onRouteSearchChange(next);
-    else setLocalFilters(next);
+  const selectedTagId = activeTab === 'items' ? filters.tagIds?.[0] ?? null : null;
+  const selectedCategory = activeTab === 'items' ? filters.cat ?? null : null;
+  const updateFilters = (change: CatalogRouteSearch) => {
+    cancelPendingSearch();
+    commitFilters({ ...filters, ...change, q: search.trim() ? search : undefined });
   };
   const [allItemCategories, setAllItemCategories] = useState<string[]>([]);
-
-  useEffect(() => {
-    setSearch(routeSearch?.q ?? '');
-    setDebouncedSearch(routeSearch?.q ?? '');
-  }, [routeSearch?.q]);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setDebouncedSearch(search);
-      if (onRouteSearchChangeRef.current && search !== (routeSearchRef.current?.q ?? '')) {
-        onRouteSearchChangeRef.current({
-          ...routeSearchRef.current,
-          q: search.trim() ? search : undefined,
-        });
-      }
-    }, 200);
-    searchDebounceRef.current = timer;
-    return () => {
-      window.clearTimeout(timer);
-      if (searchDebounceRef.current === timer) {
-        searchDebounceRef.current = null;
-      }
-    };
-  }, [search]);
 
   // Item Create / Edit Modal
   const [editorOpen, setEditorOpen] = useState(false);
@@ -144,7 +111,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
   const [savingPrice, setSavingPrice] = useState(false);
 
   const productParams = {
-    search: debouncedSearch.trim() || undefined,
+    search: activeTab === 'items' ? filters.q?.trim() || undefined : undefined,
     tag_id: selectedTagId ?? undefined,
     firefly_category_name: selectedCategory ?? undefined,
   };
@@ -505,7 +472,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
               <input
                 type="text"
                 value={search}
-                onChange={e => setSearch(e.target.value)}
+                onChange={e => handleSearchChange(e.target.value)}
                 placeholder="Search items by name..."
                 className="w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
@@ -706,6 +673,10 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
 
       {activeTab === 'backlog' && (
         <FireflyBacklogTab
+          filters={filters}
+          onFiltersChange={updateFilters}
+          search={search}
+          onSearchChange={handleSearchChange}
           products={products}
           jobs={jobs}
           jobsByProductId={jobsByProductId}

@@ -1,4 +1,4 @@
-import React, { lazy, useEffect, useRef, useState } from 'react';
+import React, { lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Outlet,
   RouterProvider,
@@ -73,7 +73,13 @@ function validateCatalogSearch(search: Record<string, unknown>): CatalogRouteSea
     .map(Number)
     .filter(id => Number.isSafeInteger(id) && id > 0);
   if (tagIds.length) result.tagIds = tagIds;
-  if (typeof search.status === 'string' && search.status.trim()) result.status = search.status;
+  switch (search.status) {
+    case 'linked':
+    case 'ignored':
+    case 'unassociated':
+    case 'needs_attention':
+      result.status = search.status;
+  }
   if (typeof search.start === 'string' && search.start.trim()) result.start = search.start;
   if (typeof search.end === 'string' && search.end.trim()) result.end = search.end;
   if (search.productId !== undefined && search.productId !== '') {
@@ -204,7 +210,7 @@ const ACCOUNTS_TAB_PATHS: Record<AccountsRouteTab, string> = {
 function CatalogRouteView({ tab }: { tab: CatalogTab }) {
   const location = useLocation();
   const router = useRouter();
-  const search = validateCatalogSearch(location.search);
+  const search = useMemo(() => validateCatalogSearch(location.search), [location]);
 
   return (
     <LazyCatalogPage
@@ -227,7 +233,7 @@ function CatalogRouteView({ tab }: { tab: CatalogTab }) {
 function AccountsRouteView({ tab }: { tab: AccountsRouteTab }) {
   const location = useLocation();
   const router = useRouter();
-  const search = validateAccountsSearch(location.search);
+  const search = useMemo(() => validateAccountsSearch(location.search), [location]);
 
   return (
     <LazyAccountsAndChainsPage
