@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **iPhone Home Screen and Direct Links**: install the companion on your iPhone and return to your last sub-tab and filters when switching sections.
-- **Session Expiry Notice**: sign in again after an Authelia session expires without losing your saved receipt draft.
+- **Session Expiry Notice**: sign in again without losing your receipt draft or attachment, and retry interrupted uploads without creating a second receipt.
 
 ### Changed
 - **Startup**: the Receipt Workbench downloads less JavaScript up front by loading Accounts & Chains and Products & Prices only when you open them.

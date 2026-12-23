@@ -1,6 +1,7 @@
 import React, { useSyncExternalStore } from 'react';
 import { ShieldAlert, RotateCcw } from 'lucide-react';
 import { isSessionExpired, subscribeSessionExpired } from '../../api/client';
+import { useReceiptWorkbench } from '../../context/ReceiptWorkbenchContext';
 
 export interface SessionExpiredBannerProps {
   onReload?: () => void;
@@ -9,6 +10,8 @@ export interface SessionExpiredBannerProps {
 export const SessionExpiredBanner: React.FC<SessionExpiredBannerProps> = ({
   onReload = () => window.location.reload(),
 }) => {
+  const { attachmentStatus, submitting, persistDraft } = useReceiptWorkbench();
+  const [saveFailed, setSaveFailed] = React.useState(false);
   const expired = useSyncExternalStore(
     subscribeSessionExpired,
     isSessionExpired,
@@ -19,6 +22,19 @@ export const SessionExpiredBanner: React.FC<SessionExpiredBannerProps> = ({
     return null;
   }
 
+  const busy = submitting || attachmentStatus === 'saving';
+  const handleSignIn = () => {
+    if (!persistDraft()) {
+      setSaveFailed(true);
+      return;
+    }
+    if (attachmentStatus === 'write-error' &&
+        !window.confirm('The receipt attachment change could not be saved. Sign in anyway and lose that change?')) {
+      return;
+    }
+    onReload();
+  };
+
   return (
     <div
       role="alert"
@@ -28,12 +44,18 @@ export const SessionExpiredBanner: React.FC<SessionExpiredBannerProps> = ({
         <div className="flex items-start sm:items-center gap-2.5 text-xs sm:text-sm">
           <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
           <span>
-            <strong>Your session has expired</strong> — sign in again to continue. Local receipt drafts and attachments are preserved.
+            <strong>Your session has expired</strong> — sign in again to continue.{' '}
+            {saveFailed
+              ? 'Could not save your receipt draft. Check device storage and try again.'
+              : attachmentStatus === 'write-error'
+                ? 'The attachment change could not be saved on this device.'
+                : 'Local receipt drafts and attachments are preserved.'}
           </span>
         </div>
         <button
           type="button"
-          onClick={onReload}
+          disabled={busy}
+          onClick={handleSignIn}
           className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 focus-visible:ring-offset-1"
         >
           <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />

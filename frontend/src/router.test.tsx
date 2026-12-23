@@ -4,12 +4,14 @@ import { focusManager } from '@tanstack/react-query';
 import { createMemoryHistory } from '@tanstack/react-router';
 import * as storage from 'idb-keyval';
 import App from './App';
+import { notifySessionExpired, resetSessionExpiredForTests } from './api/client';
 import { createAppQueryClient, createTestQueryClient, DEFAULT_STALE_TIME_MS } from './lib/queryClient';
 import { queryKeys } from './lib/queryKeys';
 import { mockViewport } from './test/testUtils';
 
 afterEach(() => {
   mock.restore();
+  resetSessionExpiredForTests();
   window.localStorage.removeItem('firefly_receipt_draft');
 });
 
@@ -60,6 +62,10 @@ function mockBaseApi(respond?: (url: string, init?: RequestInit) => Response | P
 }
 
 const pear = { id: 1, name: 'Pear', tags: [], package_size: 1, default_unit: 'kg' };
+const receiptItem = {
+  temp_id: '1', product_id: 42, product_name: 'Pear', unit: 'kg', quantity: 1,
+  package_size: 1, paid_price: 10, line_total: 10, is_discount: false,
+};
 
 describe('TanStack Router & React Query integration', () => {
   it('starts a usable product request when returning to an interrupted catalog load', async () => {
@@ -128,12 +134,84 @@ describe('TanStack Router & React Query integration', () => {
     await screen.findByText('Pear');
   });
 
+  it('resumes a failed upload on the same receipt after immediate sign-in and slow attachment recovery', async () => {
+    const file = new File(['receipt'], 'receipt.pdf', { type: 'application/pdf' });
+    const restored = Promise.withResolvers<File>();
+    const uploads: string[] = [];
+    let creates = 0;
+    window.localStorage.setItem('firefly_receipt_draft', JSON.stringify({
+      fireflyAccountId: 3, storeName: 'Coop', sourceAccountId: 1, draftItems: [receiptItem],
+    }));
+    mockBaseApi((url, init) => {
+      if (init?.method !== 'POST') return;
+      if (url === '/api/v1/receipts/') return Response.json({ id: 12 + creates++, items: [receiptItem] });
+      if (url.endsWith('/attachments')) {
+        uploads.push(url);
+        return uploads.length === 1 ? new Response('Expired', { status: 401 }) : Response.json({ id: 1 });
+      }
+    });
+    spyOn(storage, 'get').mockResolvedValueOnce(file).mockReturnValueOnce(restored.promise);
+    const remove = spyOn(storage, 'del').mockResolvedValue(undefined);
+    const reload = spyOn(window.location, 'reload').mockImplementation(() => {});
+    const workbench = () => render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />);
+    const first = workbench();
+    await screen.findByText(file.name);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Receipt Locally' }));
+    const signIn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Sign in again' });
+    await waitFor(() => expect(signIn.disabled).toBe(false));
+    fireEvent.click(signIn);
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(window.localStorage.getItem('firefly_receipt_draft')!).savedReceiptId).toBe(12);
+    first.unmount();
+    resetSessionExpiredForTests();
+    workbench();
+    const save = await screen.findByRole<HTMLButtonElement>('button', { name: 'Save Receipt Locally' });
+    expect(save.disabled).toBe(true);
+    expect(remove).not.toHaveBeenCalled();
+    restored.resolve(file);
+    await screen.findByText(file.name);
+    fireEvent.click(save);
+    await screen.findByText(/saved locally to companion database/);
+    expect(creates).toBe(1);
+    expect(uploads).toEqual(['/api/v1/receipts/12/attachments', '/api/v1/receipts/12/attachments']);
+  });
+
+  it('does not discard an attachment if IndexedDB fails to open during recovery', async () => {
+    mockBaseApi();
+    spyOn(console, 'error').mockImplementation(() => {});
+    spyOn(storage, 'get').mockRejectedValueOnce(new Error('Cannot open database'));
+    window.localStorage.setItem('firefly_receipt_draft', JSON.stringify({
+      fireflyAccountId: 3, storeName: 'Coop', savedReceiptId: 12, draftItems: [receiptItem],
+    }));
+    render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />);
+    const save = await screen.findByRole<HTMLButtonElement>('button', { name: 'Save Receipt Locally' });
+    expect(save.disabled).toBe(true);
+    expect(screen.getByText(/Could not restore the receipt attachment/)).toBeTruthy();
+  });
+
+  it('keeps the last edit and waits for a pending attachment write before sign-in', async () => {
+    mockBaseApi();
+    const write = Promise.withResolvers<void>();
+    spyOn(storage, 'set').mockReturnValue(write.promise);
+    const reload = spyOn(window.location, 'reload').mockImplementation(() => {});
+    const { container } = render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />);
+    const notes = await screen.findByPlaceholderText('Optional slip note...');
+    const file = new File(['receipt'], 'receipt.pdf', { type: 'application/pdf' });
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+    await screen.findByText(file.name);
+    act(() => notifySessionExpired());
+    const signIn = screen.getByRole<HTMLButtonElement>('button', { name: 'Sign in again' });
+    expect(signIn.disabled).toBe(true);
+    await act(async () => write.resolve());
+    fireEvent.change(notes, { target: { value: 'Last edit' } });
+    fireEvent.click(signIn);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem('firefly_receipt_draft')).toContain('Last edit');
+  });
+
   it.each(['new', 'recent'])('refreshes cached balances and voucher availability after pushing a %s receipt', async kind => {
     spyOn(storage, 'del').mockResolvedValue(undefined);
-    const item = {
-      temp_id: '1', product_id: 42, product_name: 'Pear', unit: 'kg', quantity: 1,
-      package_size: 1, paid_price: 10, line_total: 10, is_discount: false,
-    };
+    const item = receiptItem;
     window.localStorage.setItem('firefly_receipt_draft', JSON.stringify({
       paymentMode: 'split_vouchers', voucherAccountId: 2, voucherCount: 1,
       sourceAccountId: 1, fireflyAccountId: 3, storeName: 'Coop', draftItems: [item],

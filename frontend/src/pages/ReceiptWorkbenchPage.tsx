@@ -48,13 +48,14 @@ export const ReceiptWorkbenchPage: React.FC = () => {
     setAttachedFile,
     canSaveLocally,
     canPushToFirefly,
+    submitting,
+    setSubmitting,
     clearDraft,
     requiresSourceAccount,
     voucherLimitExceeded,
     maxVouchers,
   } = useReceiptWorkbench();
 
-  const [submitting, setSubmitting] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -132,6 +133,7 @@ export const ReceiptWorkbenchPage: React.FC = () => {
     };
 
     let changedReceipt: ReceiptRecord | undefined;
+    let uploaded = false;
     try {
       let receiptId = savedReceiptId;
       if (receiptId === null) {
@@ -142,7 +144,7 @@ export const ReceiptWorkbenchPage: React.FC = () => {
 
       if (attachedFile) {
         await api.receipts.uploadAttachment(receiptId, attachedFile);
-        setAttachedFile(null);
+        uploaded = true;
       }
 
       if (shouldPush) {
@@ -156,6 +158,7 @@ export const ReceiptWorkbenchPage: React.FC = () => {
           : `Receipt #${receiptId} saved locally to companion database.`,
       });
     } catch (err) {
+      if (uploaded) setAttachedFile(null);
       setStatusMessage({
         type: 'error',
         text: err instanceof Error ? err.message : 'Operation failed',

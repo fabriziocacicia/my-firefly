@@ -1,9 +1,14 @@
-import { afterEach, describe, expect, it, mock } from 'bun:test';
+import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import * as storage from 'idb-keyval';
 import { notifySessionExpired, resetSessionExpiredForTests } from '../../api/client';
+import { ReceiptWorkbenchProvider } from '../../context/ReceiptWorkbenchContext';
+import { AppQueryProvider, createTestQueryClient } from '../../lib/queryClient';
+import { queryKeys } from '../../lib/queryKeys';
 import { SessionExpiredBanner } from './SessionExpiredBanner';
 
 afterEach(() => {
+  mock.restore();
   resetSessionExpiredForTests();
   window.localStorage.removeItem('firefly_receipt_draft');
 });
@@ -13,7 +18,16 @@ describe('SessionExpiredBanner', () => {
     window.localStorage.setItem('firefly_receipt_draft', JSON.stringify({ notes: 'Keep me' }));
     const onReload = mock(() => {});
 
-    render(<SessionExpiredBanner onReload={onReload} />);
+    spyOn(storage, 'get').mockResolvedValue(undefined);
+    const client = createTestQueryClient();
+    client.setQueryData(queryKeys.assetAccounts.all, []);
+    render(
+      <AppQueryProvider client={client} disablePersistence>
+        <ReceiptWorkbenchProvider>
+          <SessionExpiredBanner onReload={onReload} />
+        </ReceiptWorkbenchProvider>
+      </AppQueryProvider>
+    );
     expect(screen.queryByRole('alert') === null).toBe(true);
 
     act(() => {
