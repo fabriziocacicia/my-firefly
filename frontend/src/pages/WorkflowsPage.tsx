@@ -1,16 +1,19 @@
 import React, { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
-import { FireflyAssetAccount } from '../types';
+import { invalidateAfterAssetOrSubscriptionMutation, queryKeys } from '../lib/queryKeys';
 import { Ticket, Send, CheckCircle2, Calculator } from 'lucide-react';
 import { StoreCombobox } from '../components/common/StoreCombobox';
 import { SharedSubscriptionsSection } from '../components/workflows/SharedSubscriptionsSection';
 
-import { getErrorMessage } from '../components/workflows/subscriptionUtils';
-
 export const WorkflowsPage: React.FC = () => {
-  const [assetAccounts, setAssetAccounts] = useState<FireflyAssetAccount[]>([]);
-  const [assetAccountsLoading, setAssetAccountsLoading] = useState<boolean>(true);
-  const [assetAccountsError, setAssetAccountsError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const assets = useQuery({
+    queryKey: queryKeys.assetAccounts.all,
+    queryFn: api.firefly.getAssetAccounts,
+  });
+  const assetAccounts = assets.data ?? [];
+  const refreshBalances = () => invalidateAfterAssetOrSubscriptionMutation(queryClient);
 
   // Buoni Pasto State
   const [destAccountId, setDestAccountId] = useState<number | ''>('');
@@ -24,30 +27,10 @@ export const WorkflowsPage: React.FC = () => {
   const [voucherSuccess, setVoucherSuccess] = useState<string | null>(null);
 
   useEffect(() => {
-    let active = true;
-    setAssetAccountsLoading(true);
-    setAssetAccountsError(null);
-    api.firefly.getAssetAccounts()
-      .then(ass => {
-        if (!active) return;
-        setAssetAccounts(ass);
-        if (ass.length > 0) {
-          setTicketAccountId(ass[0].id);
-          setCardAccountId(ass[ass.length > 1 ? 1 : 0].id);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!active) return;
-        console.error(err);
-        setAssetAccountsError(getErrorMessage(err, 'Failed to load payment asset accounts.'));
-      })
-      .finally(() => {
-        if (active) setAssetAccountsLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+    if (!assetAccounts.length) return;
+    setTicketAccountId(current => current || assetAccounts[0].id);
+    setCardAccountId(current => current || (assetAccounts[1] ?? assetAccounts[0]).id);
+  }, [assetAccounts]);
 
   // Compute live breakdown for Buoni Pasto
   const numericTotal = parseFloat(totalAmount) || 0;
@@ -78,6 +61,7 @@ export const WorkflowsPage: React.FC = () => {
     } catch (err: any) {
       alert(`Error: ${err.message}`);
     } finally {
+      await refreshBalances();
       setVoucherSubmitting(false);
     }
   };
@@ -96,8 +80,9 @@ export const WorkflowsPage: React.FC = () => {
         {/* WORKFLOW 1: SHARED SUBSCRIPTIONS */}
         <SharedSubscriptionsSection
           assetAccounts={assetAccounts}
-          assetAccountsLoading={assetAccountsLoading}
-          assetAccountsError={assetAccountsError}
+          assetAccountsLoading={assets.isPending}
+          assetAccountsError={assets.error?.message ?? null}
+          onMutation={refreshBalances}
         />
 
         {/* WORKFLOW 2: BUONI PASTO SPLITTER */}

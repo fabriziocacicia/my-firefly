@@ -81,13 +81,20 @@ export const queryKeys = {
   },
 } as const;
 
+async function refreshAssetAccounts(queryClient: QueryClient): Promise<void> {
+  const filters = { queryKey: queryKeys.assetAccounts.all };
+  // Invalidation alone reuses an in-flight first read when the cache is empty.
+  await queryClient.cancelQueries(filters);
+  await queryClient.invalidateQueries(filters);
+}
+
 export function invalidateAfterReceiptMutation(
   queryClient: QueryClient,
   productIds: number[] = []
 ): Promise<void[]> {
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: queryKeys.receipts.all }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.assetAccounts.all }),
+    refreshAssetAccounts(queryClient),
     queryClient.invalidateQueries({ queryKey: queryKeys.prices.summaries }),
     ...productIds.map((id) =>
       queryClient.invalidateQueries({ queryKey: queryKeys.prices.history(id) })
@@ -150,7 +157,7 @@ export function invalidateAfterAssetOrSubscriptionMutation(
   queryClient: QueryClient
 ): Promise<void[]> {
   return Promise.all([
-    queryClient.invalidateQueries({ queryKey: queryKeys.assetAccounts.all }),
+    refreshAssetAccounts(queryClient),
     queryClient.invalidateQueries({ queryKey: queryKeys.sharedSubscriptions.all }),
   ]);
 }
@@ -160,7 +167,7 @@ export function invalidateAfterAccountMutation(queryClient: QueryClient): Promis
     queryClient.invalidateQueries({ queryKey: queryKeys.expenseAccounts.all }),
     queryClient.invalidateQueries({ queryKey: queryKeys.companies.all }),
     queryClient.invalidateQueries({ queryKey: queryKeys.categories.all }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.assetAccounts.all }),
+    refreshAssetAccounts(queryClient),
     queryClient.invalidateQueries({ queryKey: queryKeys.revenueAccounts.all }),
     queryClient.invalidateQueries({ queryKey: queryKeys.people.all }),
     queryClient.invalidateQueries({ queryKey: queryKeys.liabilityAccounts.all }),

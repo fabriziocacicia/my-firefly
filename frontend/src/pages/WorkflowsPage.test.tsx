@@ -7,6 +7,7 @@ import {
   waitFor,
 } from '@testing-library/react';
 import type { FireflyAssetAccount } from '../types';
+import { AppQueryProvider, createTestQueryClient } from '../lib/queryClient';
 import { WorkflowsPage } from './WorkflowsPage';
 
 afterEach(() => {
@@ -76,7 +77,11 @@ describe('WorkflowsPage', () => {
       }
     );
 
-    render(<WorkflowsPage />);
+    render(
+      <AppQueryProvider client={createTestQueryClient()} disablePersistence>
+        <WorkflowsPage />
+      </AppQueryProvider>
+    );
 
     expect(
       await screen.findByRole('heading', { name: 'Shared Subscriptions' })

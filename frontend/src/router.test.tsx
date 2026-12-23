@@ -250,6 +250,75 @@ describe('TanStack Router & React Query integration', () => {
     expect(client.getQueryState(queryKeys.prices.history(42))?.isInvalidated).toBe(true);
   });
 
+  it('supersedes a cold balance request when a recent receipt is pushed before it finishes', async () => {
+    const first = Promise.withResolvers<Response>();
+    const receipt = { id: 1, payment_mode: 'single', total_amount: 10, items: [receiptItem], attachments: [] };
+    const balance = (amount: string) => Response.json([{ id: 1, name: 'Bank', current_balance: amount }]);
+    let pushed = false;
+    let initialSignal: AbortSignal | null | undefined;
+    const counts = mockBaseApi((url, init) => {
+      if (url.startsWith('/api/v1/receipts/?')) return Response.json([receipt]);
+      if (url === '/api/v1/receipts/1/push-to-firefly') {
+        pushed = true;
+        return Response.json({ ...receipt, firefly_transaction_id: 10 });
+      }
+      if (url !== '/api/v1/firefly/asset-accounts') return;
+      if (pushed) return balance('90.00');
+      initialSignal = init?.signal;
+      return first.promise;
+    });
+    const client = createAppQueryClient();
+    client.setQueryData(queryKeys.receipts.all, []);
+    const history = createMemoryHistory({ initialEntries: ['/workbench'] });
+    render(<App history={history} queryClient={client} disablePersistence />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Push to Firefly' }));
+    await waitFor(() => expect(client.getQueryState(queryKeys.receipts.all)?.isInvalidated).toBe(true));
+    first.resolve(balance('100.00'));
+    await screen.findByText(/Receipt #1 synced to Firefly III/);
+    expect(counts.get('/api/v1/firefly/asset-accounts')).toBe(2);
+    expect(initialSignal?.aborted).toBe(true);
+    await screen.findByText('Bank (€90.00)');
+    expect(screen.queryByText('Bank (€100.00)')).toBeNull();
+  });
+
+  it('refreshes the workbench balance and vouchers after a workflow split', async () => {
+    let spent = false;
+    const counts = mockBaseApi(url => {
+      if (url === '/api/v1/firefly/asset-accounts') return Response.json([
+        { id: 2, name: 'Vouchers', asset_type: 'meal_voucher', voucher_unit_value: 5.16, usable_vouchers: spent ? 2 : 3 },
+        { id: 1, name: 'Bank', current_balance: spent ? '90.16' : '100.00' },
+      ]);
+      if (url.startsWith('/api/v1/firefly/expense-accounts/search')) return Response.json([{ id: 3, name: 'Coop' }]);
+      if (url === '/api/v1/workflows/meal-voucher-split') {
+        spent = true;
+        return Response.json({ ticket_amount: 5.16, card_remainder: 9.84 });
+      }
+      if (['/api/v1/firefly/bills', '/api/v1/firefly/categories', '/api/v1/firefly/tags'].includes(url)) return Response.json([]);
+    });
+    const client = createAppQueryClient();
+    client.setQueryData(queryKeys.sharedSubscriptions.all, []);
+    const history = createMemoryHistory({ initialEntries: ['/workbench'] });
+    render(<App history={history} queryClient={client} disablePersistence />);
+    await screen.findByText('Bank (€100.00)');
+    fireEvent.click(screen.getByRole('checkbox', { name: /Pay \/ Split with Meal Vouchers/ }));
+    await screen.findByText(/3 in Firefly/);
+    const nav = within(screen.getByRole('navigation'));
+    fireEvent.click(nav.getByRole('button', { name: /Quick Workflows/ }));
+    const input = await screen.findByPlaceholderText('Search store / expense account...');
+    fireEvent.change(input, { target: { value: 'Coop' } });
+    fireEvent.mouseDown(await screen.findByRole('option', { name: /Coop/ }));
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'Create Both Transactions in Firefly' });
+    expect(submit.disabled).toBe(false);
+    fireEvent.submit(submit.form!);
+    await screen.findByText(/Successfully created 2 split transactions/);
+    fireEvent.click(nav.getByRole('button', { name: /Receipt Workbench/ }));
+    const vouchers = await screen.findByText(/\d+ in Firefly/);
+    expect(vouchers.textContent).toContain('2 in Firefly');
+    await screen.findByText('Bank (€90.16)');
+    expect(client.getQueryState(queryKeys.sharedSubscriptions.all)?.isInvalidated).toBe(true);
+    expect(counts.get('/api/v1/workflows/meal-voucher-split')).toBe(1);
+  });
+
   it('reflects changes to the shared asset directory without remounting the workbench', async () => {
     mockBaseApi();
     const client = createTestQueryClient();

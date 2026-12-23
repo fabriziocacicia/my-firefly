@@ -42,6 +42,7 @@ export interface SharedSubscriptionLogModalProps {
   onClose: () => void;
   onConfigure: () => void;
   onExecuted: (result: SubscriptionExecuteResponse) => void;
+  onExecutionSettled?: () => void;
 }
 
 function isAbortError(err: unknown): boolean {
@@ -77,6 +78,7 @@ export const SharedSubscriptionLogModal: React.FC<SharedSubscriptionLogModalProp
   onClose,
   onConfigure,
   onExecuted,
+  onExecutionSettled,
 }) => {
   const titleId = useId();
   const formId = useId();
@@ -361,6 +363,8 @@ export const SharedSubscriptionLogModal: React.FC<SharedSubscriptionLogModalProp
     } catch (err: unknown) {
       setExecuteError(getErrorMessage(err, 'Failed to create Firefly transaction(s).'));
     } finally {
+      // Credit can be spent even if the fallback card transaction fails.
+      onExecutionSettled?.();
       setExecuting(false);
     }
   };

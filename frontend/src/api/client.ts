@@ -187,7 +187,8 @@ export const api = {
       ),
     getExpenseAccount: (id: number) =>
       request<FireflyExpenseAccount>(`/firefly/expense-accounts/${id}`),
-    getAssetAccounts: () => request<FireflyAssetAccount[]>('/firefly/asset-accounts'),
+    getAssetAccounts: (options?: { signal?: AbortSignal }) =>
+      request<FireflyAssetAccount[]>('/firefly/asset-accounts', { signal: options?.signal }),
     getRevenueAccounts: (includeInactive: boolean = false) =>
       request<FireflyRevenueAccount[]>(
         includeInactive ? '/firefly/revenue-accounts?include_inactive=true' : '/firefly/revenue-accounts'
