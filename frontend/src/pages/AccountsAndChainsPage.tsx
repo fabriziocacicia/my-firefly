@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueries, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import {
@@ -39,6 +39,21 @@ export interface AccountsAndChainsPageProps {
 }
 
 const noAccounts: FireflyExpenseAccount[] = [];
+
+function firstDirectoryError(errors: Record<string, Error | null>) {
+  for (const [name, error] of Object.entries(errors)) {
+    if (error) return `${name} error: ${error.message || 'Failed to fetch'}`;
+  }
+  return null;
+}
+
+function accountSearch(q: string, filter: AccountFilter): AccountsRouteSearch {
+  return {
+    ...(q.trim() ? { q } : {}),
+    ...(filter !== 'all' ? { filter } : {}),
+  };
+}
+
 export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
   routeTab,
   onRouteTabChange,
@@ -59,6 +74,19 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
     ],
   });
   const [expenses, chains, categoryList, assets, revenues, liabilities, contacts, refunds] = directories;
+  const loading = directories.some(query => query.isPending);
+  const syncing = directories.some(query => query.isFetching);
+  const loadError = firstDirectoryError({
+    'Expense accounts': expenses.error,
+    Chains: chains.error,
+    Categories: categoryList.error,
+    'Asset accounts': assets.error,
+    'Revenue accounts': revenues.error,
+    'Liability accounts': liabilities.error,
+    People: contacts.error,
+    'Refund mappings': refunds.error,
+  });
+
   const expenseDirectory = expenses.isError ? null : expenses.data;
   const accounts = expenseDirectory ?? noAccounts;
   const companies = chains.data ?? [];
@@ -68,19 +96,7 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
   const liabilityAccounts = liabilities.data ?? [];
   const people = contacts.data ?? [];
   const refundMappings = refunds.data ?? [];
-  const loading = directories.some(query => query.isPending);
-  const syncing = directories.some(query => query.isFetching);
-  const failure = ([
-    ['Expense accounts', expenses.error],
-    ['Chains', chains.error],
-    ['Categories', categoryList.error],
-    ['Asset accounts', assets.error],
-    ['Revenue accounts', revenues.error],
-    ['Liability accounts', liabilities.error],
-    ['People', contacts.error],
-    ['Refund mappings', refunds.error],
-  ] as const).find(([, error]) => error);
-  const loadError = failure && `${failure[0]} error: ${failure[1]?.message || 'Failed to fetch'}`;
+
   const [search, setSearch] = useState(routeSearch?.q ?? '');
   const [localFilter, setLocalFilter] = useState<AccountFilter>(routeSearch?.filter ?? 'all');
   const [localTab, setLocalTab] = useState<AccountsRouteTab>('accounts');
@@ -96,20 +112,16 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
     setSearch(routeSearch?.q ?? '');
   }, [routeSearch?.q]);
 
-  useEffect(() => {
-    return () => {
-      if (searchDebounceRef.current) {
-        clearTimeout(searchDebounceRef.current);
-        searchDebounceRef.current = null;
-      }
-    };
-  }, [activeTab]);
+  const cancelPendingSearch = useCallback(() => {
+    if (searchDebounceRef.current === null) return;
+    clearTimeout(searchDebounceRef.current);
+    searchDebounceRef.current = null;
+  }, []);
+
+  useEffect(() => cancelPendingSearch, [activeTab, cancelPendingSearch]);
 
   const setActiveTab = (nextTab: AccountsRouteTab) => {
-    if (searchDebounceRef.current) {
-      clearTimeout(searchDebounceRef.current);
-      searchDebounceRef.current = null;
-    }
+    cancelPendingSearch();
     if (onRouteTabChange) {
       onRouteTabChange(nextTab);
     } else {
@@ -120,31 +132,19 @@ export const AccountsAndChainsPage: React.FC<AccountsAndChainsPageProps> = ({
   const handleSearchChange = (nextSearch: string) => {
     setSearch(nextSearch);
     if (!onRouteSearchChange) return;
-    if (searchDebounceRef.current) {
-      clearTimeout(searchDebounceRef.current);
-    }
+    cancelPendingSearch();
     searchDebounceRef.current = window.setTimeout(() => {
       searchDebounceRef.current = null;
-      onRouteSearchChangeRef.current?.({
-        ...(nextSearch.trim() ? { q: nextSearch } : {}),
-        ...(routeFilterRef.current !== 'all' ? { filter: routeFilterRef.current } : {}),
-      });
+      onRouteSearchChangeRef.current?.(accountSearch(nextSearch, routeFilterRef.current));
     }, 200);
   };
 
   const setFilter = (nextFilter: AccountFilter) => {
-    if (searchDebounceRef.current) {
-      clearTimeout(searchDebounceRef.current);
-      searchDebounceRef.current = null;
-    }
+    cancelPendingSearch();
     setLocalFilter(nextFilter);
-    if (onRouteSearchChange) {
-      onRouteSearchChange({
-        ...(search.trim() ? { q: search } : {}),
-        ...(nextFilter !== 'all' ? { filter: nextFilter } : {}),
-      });
-    }
+    onRouteSearchChange?.(accountSearch(search, nextFilter));
   };
+
   const [configuringAsset, setConfiguringAsset] = useState<FireflyAssetAccount | null>(null);
   const [rechargingAsset, setRechargingAsset] = useState<FireflyAssetAccount | null>(null);
 

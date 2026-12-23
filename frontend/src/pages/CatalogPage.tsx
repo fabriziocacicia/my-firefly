@@ -559,11 +559,12 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
 
           {/* Product Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {items.isPending ? (
+            {items.isPending && (
               <div className="col-span-full py-12 text-center text-slate-400">
                 Loading catalog...
               </div>
-            ) : !items.data ? null : products.length === 0 ? (
+            )}
+            {items.data?.length === 0 && (
               <div className="col-span-full py-12 text-center text-slate-400 text-sm">
                 No items match yet. Click &quot;New Item&quot; or link historical entries from{' '}
                 <button
@@ -575,7 +576,8 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                 </button>
                 .
               </div>
-            ) : (
+            )}
+            {products.length > 0 &&
               products.map(p => {
                 const directIds = new Set(p.tags.map(t => t.id));
                 const effective = p.effective_tags && p.effective_tags.length > 0 ? p.effective_tags : p.tags;
@@ -697,8 +699,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                     </div>
                   </div>
                 );
-              })
-            )}
+              })}
           </div>
         </div>
       )}
