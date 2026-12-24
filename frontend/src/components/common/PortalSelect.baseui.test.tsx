@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
-import { describe, expect, it, mock } from 'bun:test';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, mock, spyOn } from 'bun:test';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { Dialog } from '@base-ui/react/dialog';
 import { Drawer } from '@base-ui/react/drawer';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -9,6 +9,78 @@ import { DESKTOP_SHELL_MEDIA_QUERY, isMobileShellViewport } from '../../lib/view
 import { DEFAULT_VIRTUALIZER_INITIAL_RECT, mockViewport } from '../../test/testUtils';
 
 describe('Base UI Dialog / Drawer + PortalSelect verification spike', () => {
+  it('reveals the last option when ArrowUp opens the portal', async () => {
+    const revealed: string[] = [];
+    const scroll = spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function (this: HTMLElement) {
+      revealed.push(this.id);
+    });
+    try {
+      render(
+        <PortalSelect
+          ariaLabel="Unit" listboxLabel="Units" value=""
+          options={[{ value: 'g', label: 'Grams' }, { value: 'kg', label: 'Kilograms' }]}
+          onChange={mock(() => {})}
+        />
+      );
+      const trigger = screen.getByRole('combobox', { name: 'Unit' });
+      await act(async () => {
+        fireEvent.keyDown(trigger, { key: 'ArrowUp' });
+      });
+      const last = screen.getByRole('option', { name: 'Kilograms' });
+      expect(trigger.getAttribute('aria-activedescendant')).toBe(last.id);
+      expect(revealed).toContain(last.id);
+    } finally {
+      scroll.mockRestore();
+    }
+  });
+
+  it('exposes the highlighted option and commits it with Space, skipping disabled options', () => {
+    const change = mock(() => {});
+    render(
+      <PortalSelect
+        ariaLabel="Unit"
+        listboxLabel="Units"
+        value="kg"
+        options={[
+          { value: 'kg', label: 'Kilograms' },
+          { value: 'g', label: 'Grams', disabled: true },
+          { value: 'l', label: 'Litres' },
+        ]}
+        onChange={change}
+      />
+    );
+    const trigger = screen.getByRole('combobox', { name: 'Unit' });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    const active = () => document.getElementById(trigger.getAttribute('aria-activedescendant') ?? '');
+    expect(active()?.textContent).toBe('Kilograms');
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    expect(active()?.textContent).toBe('Litres');
+    fireEvent.keyDown(trigger, { key: ' ' });
+    expect(change).toHaveBeenCalledWith('l');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(trigger.hasAttribute('aria-activedescendant')).toBe(false);
+  });
+
+  it('keeps spaces editable and clears the active reference when filtering a searchable list', async () => {
+    render(
+      <PortalSelect
+        searchable clearable ariaLabel="Brand" listboxLabel="Brands" value="1"
+        options={[{ value: '1', label: 'Brand One' }]} onChange={mock(() => {})}
+      />
+    );
+    const trigger = screen.getByRole('combobox', { name: 'Brand' });
+    await act(async () => {
+      fireEvent.focus(trigger);
+    });
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
+    const clear = screen.getByRole('option', { name: 'None (Clear)' });
+    expect(trigger.getAttribute('aria-activedescendant')).toBe(clear.id);
+    expect(fireEvent.keyDown(trigger, { key: ' ' })).toBe(true);
+    fireEvent.change(trigger, { target: { value: 'Brand O' } });
+    expect(trigger.hasAttribute('aria-activedescendant')).toBe(false);
+    expect(screen.getByRole('listbox')).toBeTruthy();
+  });
+
   it('enforces backdrop dismiss invariants and busy lock on Base UI Dialog', () => {
     const onOpenChange = mock(() => {});
 

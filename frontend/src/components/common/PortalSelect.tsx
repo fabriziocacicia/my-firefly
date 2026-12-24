@@ -37,6 +37,11 @@ type RenderableOption =
   | { type: 'clear'; key: string; label: string }
   | { type: 'item'; key: string; option: PortalSelectOption };
 
+// The portal may mount after the keyboard event that opened it.
+function revealOption(option: HTMLLIElement | null) {
+  option?.scrollIntoView({ block: 'nearest' });
+}
+
 const BADGE_CLASSES: Record<PortalSelectBadgeTone, string> = {
   slate: 'bg-slate-100 text-slate-700',
   emerald: 'bg-emerald-50 text-emerald-700',
@@ -68,6 +73,7 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
   const listboxId = `${controlId}-listbox`;
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const portalContainerRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const committedOnMouseDownRef = useRef(false);
   const selectedOption = useMemo(
@@ -78,6 +84,11 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
   const [inputValue, setInputValue] = useState(selectedOption?.label ?? '');
   const [isOpen, setIsOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
+
+  useEffect(() => {
+    // Keep the list inside the modal's accessibility tree, outside its scrolling panel.
+    portalContainerRef.current = containerRef.current?.closest<HTMLElement>('[role="dialog"]') ?? document.body;
+  }, []);
 
   useEffect(() => {
     setInputValue(selectedOption?.label ?? '');
@@ -127,6 +138,19 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
 
   const isOptionDisabled = (entry: RenderableOption): boolean =>
     entry.type === 'item' && Boolean(entry.option.disabled);
+
+  const activeOption = renderOptions[activeIndex];
+  const activeOptionId = isOpen && activeOption && !isOptionDisabled(activeOption)
+    ? `${listboxId}-option-${activeIndex}`
+    : undefined;
+
+  const openSelect = () => {
+    const selected = renderOptions.findIndex(
+      entry => entry.type === 'item' && entry.option.value === value && !entry.option.disabled
+    );
+    setActiveIndex(selected >= 0 ? selected : renderOptions.findIndex(entry => !isOptionDisabled(entry)));
+    setIsOpen(true);
+  };
 
   const moveActiveIndex = (step: 1 | -1) => {
     if (renderOptions.length === 0) return;
@@ -199,24 +223,13 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
       setActiveIndex(-1);
       return;
     }
-    if (!searchable && e.key === ' ' && !isOpen) {
-      e.preventDefault();
-      setIsOpen(true);
-      const selectedIdx = renderOptions.findIndex(
-        (entry) => entry.type === 'item' && entry.option.value === value && !entry.option.disabled
-      );
-      setActiveIndex(selectedIdx >= 0 ? selectedIdx : 0);
-      return;
-    }
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' || (!searchable && e.key === ' ')) {
       if (isOpen) {
         e.preventDefault();
-        if (activeIndex >= 0 && activeIndex < renderOptions.length) {
-          commitEntry(renderOptions[activeIndex]);
-        }
+        if (activeOption) commitEntry(activeOption);
       } else if (!searchable) {
         e.preventDefault();
-        setIsOpen(true);
+        openSelect();
       }
     }
   };
@@ -224,7 +237,7 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
   // Powered by Base UI Popover positioning & dismissal
   // Source: https://base-ui.com/react/components/popover
   const popoverDropdown = (
-    <Popover.Portal>
+    <Popover.Portal container={portalContainerRef}>
       <Popover.Positioner
         anchor={containerRef}
         side="bottom"
@@ -234,29 +247,30 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
         className="z-[60]"
       >
         <Popover.Popup
+          id={listboxId}
+          role="listbox"
+          aria-label={listboxLabel}
           initialFocus={false}
           finalFocus={false}
           className="w-[max(var(--anchor-width,220px),220px)] max-h-[min(256px,var(--available-height,256px))] bg-white border border-slate-200 rounded-lg shadow-lg overflow-y-auto outline-none"
         >
-          <ul
-            id={listboxId}
-            role="listbox"
-            aria-label={listboxLabel}
-            className="divide-y divide-slate-100 text-xs py-1"
-          >
+          <ul role="presentation" className="divide-y divide-slate-100 text-xs py-1">
             {renderOptions.length === 0 ? (
-              <li className="px-3 py-2.5 text-slate-400 text-center italic">
+              <li role="option" aria-disabled="true" className="px-3 py-2.5 text-slate-600 text-center italic">
                 {searchable && inputValue.trim()
                   ? `No matches for "${inputValue.trim()}".`
                   : emptyMessage}
               </li>
             ) : (
               renderOptions.map((entry, idx) => {
-                const isActive = activeIndex === idx;
+                const optionId = `${listboxId}-option-${idx}`;
+                const isActive = activeOptionId === optionId;
                 if (entry.type === 'clear') {
                   return (
                     <li
                       key={entry.key}
+                      ref={isActive ? revealOption : undefined}
+                      id={optionId}
                       role="option"
                       aria-selected={false}
                       onMouseEnter={() => setActiveIndex(idx)}
@@ -272,8 +286,8 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
                         }
                         commitEntry(entry);
                       }}
-                      className={`px-3 py-2 cursor-pointer text-slate-500 italic transition-colors ${
-                        isActive ? 'bg-slate-100' : 'hover:bg-slate-50'
+                      className={`px-3 py-2 cursor-pointer text-slate-600 italic transition-colors ${
+                        isActive ? 'bg-slate-100 outline-2 -outline-offset-2 outline-indigo-600' : 'hover:bg-slate-50'
                       }`}
                     >
                       {entry.label}
@@ -289,6 +303,8 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
                 return (
                   <li
                     key={entry.key}
+                    ref={isActive ? revealOption : undefined}
+                    id={optionId}
                     role="option"
                     aria-selected={isCurrent}
                     aria-disabled={optDisabled || undefined}
@@ -313,7 +329,7 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
                       optDisabled
                         ? 'opacity-50 cursor-not-allowed text-slate-400'
                         : isActive
-                          ? 'bg-indigo-50 text-indigo-900 cursor-pointer'
+                          ? 'bg-indigo-50 text-indigo-900 cursor-pointer outline-2 -outline-offset-2 outline-indigo-600'
                           : isCurrent
                             ? 'bg-slate-50 text-slate-900 font-medium cursor-pointer'
                             : 'text-slate-700 hover:bg-slate-50 cursor-pointer'
@@ -322,7 +338,7 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
                     <div className="min-w-0">
                       <div className="font-medium truncate">{opt.label}</div>
                       {opt.description && (
-                        <div className="text-[11px] text-slate-500 truncate">
+                        <div className="text-[11px] text-slate-600 truncate">
                           {opt.description}
                         </div>
                       )}
@@ -382,7 +398,8 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
             aria-label={ariaLabel}
             disabled={disabled}
             aria-expanded={isOpen}
-            aria-controls={listboxId}
+            aria-controls={isOpen ? listboxId : undefined}
+            aria-activedescendant={activeOptionId}
             aria-autocomplete="list"
             value={inputValue}
             onFocus={() => {
@@ -430,7 +447,7 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
               className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 hover:text-slate-600 disabled:opacity-50"
             >
               <ChevronDown
-                className={`w-4 h-4 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+                className={`w-4 h-4 transition-transform motion-reduce:transition-none ${isOpen ? 'rotate-180' : ''}`}
               />
             </button>
           )}
@@ -443,24 +460,10 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
           aria-label={ariaLabel}
           aria-haspopup="listbox"
           aria-expanded={isOpen}
-          aria-controls={listboxId}
+          aria-controls={isOpen ? listboxId : undefined}
+          aria-activedescendant={activeOptionId}
           disabled={disabled}
-          onClick={() => {
-            if (!disabled) {
-              setIsOpen((prev) => {
-                const next = !prev;
-                if (next) {
-                  const selectedIdx = renderOptions.findIndex(
-                    (entry) => entry.type === 'item' && entry.option.value === value
-                  );
-                  setActiveIndex(selectedIdx >= 0 ? selectedIdx : 0);
-                } else {
-                  setActiveIndex(-1);
-                }
-                return next;
-              });
-            }
-          }}
+          onClick={isOpen ? closeMenu : openSelect}
           onKeyDown={handleKeyDown}
           className={`w-full px-3 py-2 border border-slate-300 bg-white rounded-lg text-sm text-left flex items-center justify-between gap-2 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none disabled:bg-slate-100 disabled:text-slate-500 ${buttonClassName}`}
         >
@@ -468,7 +471,7 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
             {icon && <span className="shrink-0 flex items-center">{icon}</span>}
             <span
               className={`truncate ${
-                selectedOption ? 'text-slate-900' : 'text-slate-400'
+                selectedOption ? 'text-slate-900' : 'text-slate-600'
               }`}
             >
               {selectedOption?.label ?? placeholder}
@@ -485,7 +488,7 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
               </span>
             )}
             <ChevronDown
-              className={`w-4 h-4 text-slate-400 transition-transform ${
+              className={`w-4 h-4 text-slate-400 transition-transform motion-reduce:transition-none ${
                 isOpen ? 'rotate-180' : ''
               }`}
             />
