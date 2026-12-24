@@ -14,14 +14,31 @@ describe('ItemEditorModal', () => {
 
   afterEach(() => { vi.restoreAllMocks(); });
 
+  it('keeps the opened listbox inside the accessible modal and closes it before the editor', async () => {
+    const onClose = vi.fn();
+    await act(async () => {
+      render(<ItemEditorModal isOpen onClose={onClose} onSaved={vi.fn()} />);
+    });
+
+    const dialog = screen.getByRole('dialog', { name: 'New Canonical Item' });
+    const brand = screen.getByRole('combobox', { name: 'Brand' });
+    fireEvent.focus(brand);
+    const list = screen.getByRole('listbox', { name: 'Brands' });
+    expect(dialog.contains(list)).toBe(true);
+    expect(brand.getAttribute('aria-controls')).toBe(list.id);
+    fireEvent.keyDown(brand, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('only closes for a click that starts and ends on the backdrop', async () => {
     const onClose = vi.fn();
     await act(async () => {
       render(<ItemEditorModal isOpen onClose={onClose} onSaved={vi.fn()} />);
     });
 
-    const backdrop = screen.getByRole('dialog');
-    const input = screen.getByPlaceholderText(/Fusilli Integrali Bio/);
+    const backdrop = screen.getByRole('dialog', { name: 'New Canonical Item' });
+    const input = screen.getByRole('textbox', { name: /Item Name/ });
 
     fireEvent.pointerDown(input);
     fireEvent.pointerUp(backdrop);

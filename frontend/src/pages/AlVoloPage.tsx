@@ -60,7 +60,7 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
               key={card.path}
               type="button"
               onClick={() => onNavigate?.(card.path)}
-              className="w-full min-h-[60px] text-left bg-white border border-slate-200 rounded-xl p-4 shadow-xs hover:border-blue-300 hover:bg-slate-50 transition flex items-center justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+              className="w-full min-h-[60px] text-left bg-white border border-slate-200 rounded-xl p-4 shadow-xs hover:border-blue-300 hover:bg-slate-50 transition motion-reduce:transition-none flex items-center justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
             >
               <div className="flex items-center gap-3 min-w-0">
                 <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${card.accent}`}>

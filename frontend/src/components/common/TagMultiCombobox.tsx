@@ -11,6 +11,7 @@ import {
 } from '../workbench/productUtils';
 
 interface TagMultiComboboxProps {
+  id?: string;
   tags: Tag[];
   implications: TagImplication[];
   selectedTagIds: number[];
@@ -20,6 +21,7 @@ interface TagMultiComboboxProps {
 }
 
 export const TagMultiCombobox: React.FC<TagMultiComboboxProps> = ({
+  id,
   tags,
   implications,
   selectedTagIds,
@@ -27,7 +29,8 @@ export const TagMultiCombobox: React.FC<TagMultiComboboxProps> = ({
   onTagCreated,
   placeholder = 'Search or create Firefly tags...',
 }) => {
-  const inputId = useId();
+  const generatedId = useId();
+  const inputId = id ?? generatedId;
   const listboxId = `${inputId}-listbox`;
 
   const [query, setQuery] = useState('');
@@ -372,7 +375,7 @@ export const TagMultiCombobox: React.FC<TagMultiComboboxProps> = ({
                 : 'Add more tags...'
             }
             autoComplete="off"
-            className="w-full py-0.5 text-xs text-slate-800 bg-transparent border-none outline-none focus:ring-0 placeholder:text-slate-400"
+            className="w-full min-h-6 py-0.5 text-xs text-slate-800 bg-transparent border-none outline-none focus:ring-0"
           />
         </div>
       </div>

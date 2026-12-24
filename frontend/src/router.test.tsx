@@ -271,9 +271,14 @@ describe('TanStack Router & React Query integration', () => {
     spyOn(storage, 'set').mockReturnValue(write.promise);
     const reload = spyOn(window.location, 'reload').mockImplementation(() => {});
     const { container } = render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />);
-    const notes = await screen.findByPlaceholderText('Optional slip note...');
+    const attach = await screen.findByRole('button', { name: /Attach Receipt Photo or PDF/ });
+    const notes = screen.getByRole('textbox', { name: 'Notes' });
+    const picker = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const openPicker = spyOn(picker, 'click').mockImplementation(() => {});
+    fireEvent.click(attach);
+    expect(openPicker).toHaveBeenCalledTimes(1);
     const file = new File(['receipt'], 'receipt.pdf', { type: 'application/pdf' });
-    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+    fireEvent.change(picker, { target: { files: [file] } });
     await screen.findByText(file.name);
     act(() => notifySessionExpired());
     const signIn = screen.getByRole<HTMLButtonElement>('button', { name: 'Sign in again' });

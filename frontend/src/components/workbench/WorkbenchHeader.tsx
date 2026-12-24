@@ -20,6 +20,7 @@ const formatEuro = (v: number): string =>
   `${v < 0 ? '-' : ''}€${Math.abs(v).toFixed(2)}`;
 
 export const WorkbenchHeader: React.FC = () => {
+  const id = React.useId();
   const {
     fireflyAccountId,
     setFireflyAccountId,
@@ -216,6 +217,7 @@ export const WorkbenchHeader: React.FC = () => {
           <div className="inline-flex rounded-lg bg-slate-100 p-1 border border-slate-200">
             <button
               type="button"
+              aria-pressed={activeMode === 'grid'}
               onClick={() => setActiveMode('grid')}
               className={`inline-flex items-center px-3 py-1.5 rounded-md text-xs font-semibold transition ${
                   activeMode === 'grid'
@@ -228,6 +230,7 @@ export const WorkbenchHeader: React.FC = () => {
             </button>
             <button
               type="button"
+              aria-pressed={activeMode === 'stream'}
               onClick={() => setActiveMode('stream')}
               className={`inline-flex items-center px-3 py-1.5 rounded-md text-xs font-semibold transition ${
                   activeMode === 'stream'
@@ -267,10 +270,11 @@ export const WorkbenchHeader: React.FC = () => {
       {/* Primary Receipt Metadata Controls */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
         <div className="md:col-span-3">
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
+          <label htmlFor={`${id}-store`} className="block text-xs font-semibold text-slate-700 mb-1">
             Store (Expense Account) *
           </label>
           <StoreCombobox
+            id={`${id}-store`}
             value={fireflyAccountId}
             accountNameHint={storeName}
             onChange={(id, name) => {
@@ -283,10 +287,11 @@ export const WorkbenchHeader: React.FC = () => {
 
         <div className="md:col-span-3 grid grid-cols-5 gap-2">
           <div className="col-span-3">
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label htmlFor={`${id}-date`} className="block text-xs font-semibold text-slate-700 mb-1">
               Purchase Date *
             </label>
             <input
+              id={`${id}-date`}
               type="date"
               required
               value={purchaseDate}
@@ -295,10 +300,11 @@ export const WorkbenchHeader: React.FC = () => {
             />
           </div>
           <div className="col-span-2">
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label htmlFor={`${id}-time`} className="block text-xs font-semibold text-slate-700 mb-1">
               Time *
             </label>
             <input
+              id={`${id}-time`}
               type="time"
               required
               value={purchaseTime}
@@ -309,22 +315,24 @@ export const WorkbenchHeader: React.FC = () => {
         </div>
 
         <div className="md:col-span-2">
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
+          <label htmlFor={`${id}-total`} className="block text-xs font-semibold text-slate-700 mb-1">
             Receipt Total (€)
           </label>
-          <div
-            aria-label="Computed receipt total"
-            className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-semibold bg-slate-50 text-slate-900 select-all"
+          <output
+            id={`${id}-total`}
+            className="block w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-semibold bg-slate-50 text-slate-900 select-all"
           >
             {formatEuro(calculatedSum)}
-          </div>
+          </output>
         </div>
 
         <div className="md:col-span-2">
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
+          <label htmlFor={`${id}-discount`} className="block text-xs font-semibold text-slate-700 mb-1">
             Basket Discount (€)
           </label>
           <input
+            id={`${id}-discount`}
+            inputMode="decimal"
             type="number"
             step="0.01"
             min="0"
@@ -341,8 +349,9 @@ export const WorkbenchHeader: React.FC = () => {
         </div>
 
         <div className="md:col-span-2">
-          <label className="block text-xs font-semibold text-slate-700 mb-1">Notes</label>
+          <label htmlFor={`${id}-notes`} className="block text-xs font-semibold text-slate-700 mb-1">Notes</label>
           <input
+            id={`${id}-notes`}
             type="text"
             placeholder="Optional slip note..."
             value={notes}
@@ -358,7 +367,7 @@ export const WorkbenchHeader: React.FC = () => {
         <div className="lg:col-span-7 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label htmlFor={`${id}-source`} className="block text-xs font-semibold text-slate-700 mb-1">
                 Primary Source Account (Card / Cash)
                 {paymentMode === 'split_vouchers' && cardRemainder <= 0 && (
                   <span className="ml-1 text-[11px] font-normal text-emerald-700">
@@ -367,6 +376,7 @@ export const WorkbenchHeader: React.FC = () => {
                 )}
               </label>
               <select
+                id={`${id}-source`}
                 value={sourceAccountId ?? ''}
                 onChange={e =>
                   setSourceAccountId(e.target.value ? Number(e.target.value) : null)
@@ -408,10 +418,11 @@ export const WorkbenchHeader: React.FC = () => {
             <div className="space-y-2.5 pt-2 border-t border-slate-200/80">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor={`${id}-vouchers`} className="block text-xs font-semibold text-slate-700 mb-1">
                     Voucher Asset Account
                   </label>
                   <select
+                    id={`${id}-vouchers`}
                     value={voucherAccountId ?? ''}
                     onChange={e =>
                       setVoucherAccountId(e.target.value ? Number(e.target.value) : null)
@@ -436,10 +447,12 @@ export const WorkbenchHeader: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor={`${id}-count`} className="block text-xs font-semibold text-slate-700 mb-1">
                     Voucher Count (0–{maxVouchers})
                   </label>
                   <input
+                    id={`${id}-count`}
+                    inputMode="numeric"
                     type="number"
                     min={0}
                     max={maxVouchers}
@@ -461,16 +474,18 @@ export const WorkbenchHeader: React.FC = () => {
                   )}
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor={`${id}-value`} className="block text-xs font-semibold text-slate-700 mb-1">
                     Voucher Unit Value (€)
                   </label>
                   {isSelectedVoucherFlagged ? (
-                    <div className="w-full px-3 py-2 border border-amber-200 rounded-lg text-xs bg-amber-50/70 text-amber-900 font-semibold flex items-center justify-between">
+                    <output id={`${id}-value`} className="w-full px-3 py-2 border border-amber-200 rounded-lg text-xs bg-amber-50/70 text-amber-900 font-semibold flex items-center justify-between">
                       <span>€{activeUnitValue.toFixed(2)}</span>
                       <span className="text-[10px] font-medium text-amber-700">Locked</span>
-                    </div>
+                    </output>
                   ) : (
                     <input
+                      id={`${id}-value`}
+                      inputMode="decimal"
                       type="number"
                       step="0.01"
                       min="0.01"
@@ -526,6 +541,7 @@ export const WorkbenchHeader: React.FC = () => {
           <input
             ref={fileInputRef}
             type="file"
+            aria-label="Receipt attachment"
             disabled={attachmentBusy}
             accept={ACCEPT_ATTR}
             onChange={e => handleSelectedFile(e.target.files?.[0])}
@@ -537,7 +553,9 @@ export const WorkbenchHeader: React.FC = () => {
           ) : attachmentStatus === 'loading' ? (
             <p role="status">Restoring receipt attachment...</p>
           ) : !attachedFile ? (
-            <div
+            <button
+              type="button"
+              disabled={attachmentBusy}
               onClick={() => fileInputRef.current?.click()}
               onDragOver={e => {
                 e.preventDefault();
@@ -549,20 +567,20 @@ export const WorkbenchHeader: React.FC = () => {
                 setIsDragging(false);
                 if (!attachmentBusy) handleSelectedFile(e.dataTransfer.files?.[0]);
               }}
-              className={`border-2 border-dashed rounded-xl p-3.5 text-center cursor-pointer transition ${
+              className={`block w-full border-2 border-dashed rounded-xl p-3.5 text-center transition focus-visible:outline-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed ${
                 isDragging
                   ? 'border-blue-500 bg-blue-50'
                   : 'border-slate-300 hover:border-blue-400 hover:bg-slate-50'
               }`}
             >
-              <Upload className="w-5 h-5 text-slate-400 mx-auto mb-1" />
-              <div className="text-xs font-semibold text-slate-700">
+              <Upload className="w-5 h-5 text-slate-600 mx-auto mb-1" aria-hidden="true" />
+              <span className="block text-xs font-semibold text-slate-700">
                 Attach Receipt Photo or PDF
-              </div>
-              <div className="text-[11px] text-slate-400">
+              </span>
+              <span className="block text-[11px] text-slate-600">
                 HEIC/HEIF (iPhone), JPEG, PNG, WebP, or PDF (max 15 MB)
-              </div>
-            </div>
+              </span>
+            </button>
           ) : (
             <div className="flex items-center justify-between p-3 rounded-xl bg-blue-50/60 border border-blue-200">
               <div className="flex items-center space-x-3 min-w-0">
@@ -610,7 +628,7 @@ export const WorkbenchHeader: React.FC = () => {
             <p role="alert">Could not save the attachment change on this device. Retry before reloading.</p>
           )}
           {fileError && (
-            <p className="mt-1.5 text-xs text-rose-600 font-medium">{fileError}</p>
+            <p role="alert" className="mt-1.5 text-xs text-rose-700 font-medium">{fileError}</p>
           )}
         </div>
       </div>
@@ -619,9 +637,9 @@ export const WorkbenchHeader: React.FC = () => {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-3 border-t border-slate-100">
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <div className="px-3 py-1.5 rounded-lg bg-slate-100">
-            <span className="text-slate-500 mr-1.5">Receipt Total:</span>
+            <span className="text-slate-600 mr-1.5">Receipt Total:</span>
             <strong className="text-slate-900">{formatEuro(calculatedSum)}</strong>
-            <span className="text-slate-400 ml-1">
+            <span className="text-slate-600 ml-1">
               (Items €{computedItemsSum.toFixed(2)}
               {basketDiscount > 0 ? ` - €${basketDiscount.toFixed(2)}` : ''})
             </span>

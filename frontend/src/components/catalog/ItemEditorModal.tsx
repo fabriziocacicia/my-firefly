@@ -324,6 +324,7 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
+      aria-labelledby="item-editor-title"
       {...backdropHandlers}
       className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4"
     >
@@ -334,14 +335,15 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center space-x-2">
             <Package className="w-5 h-5 text-blue-600" />
-            <h2 className="text-lg font-bold text-slate-900">
+            <h2 id="item-editor-title" className="text-lg font-bold text-slate-900">
               {editingProduct ? 'Edit Canonical Item' : 'New Canonical Item'}
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-600 text-lg font-bold"
+            aria-label="Close item editor"
+            className="min-w-8 min-h-8 text-slate-600 hover:text-slate-900 text-lg font-bold"
           >
             &times;
           </button>
@@ -403,10 +405,11 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <label htmlFor="item-name" className="block text-xs font-semibold text-slate-700 mb-1">
                 Item Name (without brand or size) *
               </label>
               <input
+                id="item-name"
                 type="text"
                 required
                 ref={nameInputRef}
@@ -423,7 +426,7 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 items-end gap-3">
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label
@@ -435,7 +438,7 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowNewBrand(v => !v)}
-                    className="text-[11px] font-semibold text-blue-600 hover:text-blue-700"
+                    className="min-h-6 text-[11px] font-semibold text-blue-700 hover:text-blue-800"
                   >
                     {showNewBrand ? 'Choose existing' : '+ New'}
                   </button>
@@ -443,6 +446,7 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
                 {showNewBrand ? (
                   <div className="flex space-x-1.5">
                     <input
+                      id="item-brand"
                       type="text"
                       value={newBrandName}
                       onChange={e => setNewBrandName(e.target.value)}
@@ -503,6 +507,7 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
                 <div className="inline-flex rounded-lg bg-slate-200/80 p-0.5 text-[11px] font-semibold">
                   <button
                     type="button"
+                    aria-pressed={saleMode === 'packaged'}
                     onClick={() => setSaleMode('packaged')}
                     className={`px-2.5 py-1 rounded-md transition ${
                       saleMode === 'packaged'
@@ -514,6 +519,7 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
                   </button>
                   <button
                     type="button"
+                    aria-pressed={saleMode === 'loose_weight'}
                     onClick={() => {
                       setSaleMode('loose_weight');
                       if (defaultUnit === 'pcs') setDefaultUnit('kg');
@@ -532,10 +538,12 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
               {saleMode === 'packaged' ? (
                 <div className="grid grid-cols-3 gap-2.5">
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    <label htmlFor="item-pack-count" className="block text-[11px] font-semibold text-slate-600 mb-1">
                       Units / Pack
                     </label>
                     <input
+                      id="item-pack-count"
+                      inputMode="numeric"
                       type="number"
                       min="1"
                       step="1"
@@ -546,10 +554,12 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    <label htmlFor="item-unit-size" className="block text-[11px] font-semibold text-slate-600 mb-1">
                       Size / Unit
                     </label>
                     <input
+                      id="item-unit-size"
+                      inputMode="decimal"
                       type="number"
                       step="any"
                       min="0.001"
@@ -595,8 +605,9 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
             </div>
 
             <div className="space-y-1.5">
-              <label className="block text-xs font-semibold text-slate-700">Firefly Tags</label>
+              <label htmlFor="item-tags" className="block text-xs font-semibold text-slate-700">Firefly Tags</label>
               <TagMultiCombobox
+                id="item-tags"
                 tags={tags}
                 implications={implications}
                 selectedTagIds={selectedTagIds}

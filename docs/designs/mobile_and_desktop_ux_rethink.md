@@ -114,7 +114,7 @@ cd frontend && bun --bun run dev
   }
   ```
   - Ensures `956 × 440` landscape iPhone 16 Pro Max **never** activates desktop sidebar/rail or `14px` inputs over the mobile shell.
-- **Anti-Auto-Zoom Inputs (iOS WebKit):** Apply `font-size: 16px` under `@media (pointer: coarse)` globally to `input`, `select`, and `textarea` (leaving crisp `12px–14px` sizing for dense desktop tables under `@media (hover: hover) and (pointer: fine)`). Use `inputMode="decimal"` on price/quantity numeric inputs.
+- **Anti-Auto-Zoom Inputs (iOS WebKit):** M2 applies `font-size: 16px` under `@media (pointer: coarse)` to text-entry fields, selects and textareas, keeping compact `12px–14px` desktop inputs. Use `inputMode="decimal"` for prices and weights and `inputMode="numeric"` for whole counts.
 - **Viewport Units & Safe Areas:** Use `dvh`/`svh` instead of `vh`, and apply `env(safe-area-inset-top)`, `env(safe-area-inset-bottom)`, `env(safe-area-inset-left)`, and `env(safe-area-inset-right)` across **both `prod` and `dev`** shells and drawers so Dynamic Island, home indicator, and landscape cutouts never clip UI.
 
 ### 4.2 Code-Based Route Tree, URL Search Params & Per-Section Memory

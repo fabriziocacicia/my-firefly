@@ -120,8 +120,9 @@ export const WorkflowsPage: React.FC = () => {
 
             <form onSubmit={handleExecuteMealVoucher} className="mt-5 space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Supermarket / Expense Account</label>
+                <label htmlFor="split-store" className="block text-xs font-semibold text-slate-700 mb-1">Supermarket / Expense Account</label>
                 <StoreCombobox
+                  id="split-store"
                   value={destAccountId ? Number(destAccountId) : null}
                   accountNameHint={destAccountName}
                   onChange={(id, name) => {
@@ -134,8 +135,10 @@ export const WorkflowsPage: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Total Cart Amount (€)</label>
+                  <label htmlFor="split-total" className="block text-xs font-semibold text-slate-700 mb-1">Total Cart Amount (€)</label>
                   <input
+                    id="split-total"
+                    inputMode="decimal"
                     type="number"
                     step="0.01"
                     required
@@ -145,8 +148,10 @@ export const WorkflowsPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Voucher Value (€)</label>
+                  <label htmlFor="split-value" className="block text-xs font-semibold text-slate-700 mb-1">Voucher Value (€)</label>
                   <input
+                    id="split-value"
+                    inputMode="decimal"
                     type="number"
                     step="0.01"
                     value={ticketValue}
@@ -158,8 +163,10 @@ export const WorkflowsPage: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Ticket Count (Quantity)</label>
+                  <label htmlFor="split-count" className="block text-xs font-semibold text-slate-700 mb-1">Ticket Count (Quantity)</label>
                   <input
+                    id="split-count"
+                    inputMode="numeric"
                     type="number"
                     min="1"
                     max="10"
