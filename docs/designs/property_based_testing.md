@@ -1,6 +1,6 @@
 # Spec: Property-Based Testing for Pure Backend and Frontend Logic — V1
 
-**Status:** Proposed (awaiting approval)  
+**Status:** Approved (2026-12-25)  
 **Issue:** [#87](https://github.com/fabriziocacicia/my-firefly/issues/87)  
 **Branch:** `test/property-based-testing`
 
@@ -218,7 +218,7 @@ describe('shiftBillingMonth properties', () => {
 - **Coexistence:** All property tests run alongside existing example-based tests inside the standard `pytest` and `bun test` commands (and therefore in `scripts/verify.py` and GitHub Actions CI).
 - **Example counts & runtime:** No artificial hard cap on runtime. Use standard or generous example counts (`@settings` only where needed, e.g., to keep brute-force oracles fast or widen fuzzing coverage) so suites remain naturally fast and deterministic.
 - **Reproducibility:** Rely on `hypothesis` and `fast-check` shrinking to isolate minimal counterexamples; include any discovered regression seed or explicit `@example(...)` when documenting a known bug.
-- **Strict PR Concern Segregation on discovered bugs:** If a property test uncovers a real bug in production code, do **not** fix the production code inside PR #87. Report the minimal counterexample and open a separate issue; depending on user preference, either merge a minimal prerequisite `fix(...)` PR first and rebase, or temporarily mark the failing property with `@pytest.mark.xfail(strict=True, reason="Issue #...")` / documented skip in `bun:test` linked to the follow-up issue.
+- **Strict PR Concern Segregation on discovered bugs:** If a property test uncovers a real bug in production code, do **not** fix the production code inside PR #87. Open a follow-up GitHub issue documenting the minimal counterexample and keep PR #87 moving with a linked `@pytest.mark.xfail(strict=True, reason="Issue #...")` (Python) or documented `test.todo` / `test.skip` (TypeScript) rather than bundling a `fix(...)` or pausing #87.
 
 ---
 
@@ -261,8 +261,8 @@ describe('shiftBillingMonth properties', () => {
 
 ---
 
-## 12. Open Questions
+## 12. Resolved Decisions
 
-1. **Test file naming:** Do you approve keeping property tests in separate files (`backend/tests/test_*_properties.py` and colocated `frontend/src/**/*.properties.test.ts`) rather than mixing them into existing example-based test files?
-2. **Scope of `scripts/release_changelog.py`:** Should `scripts/release_changelog.py` stay included in Tier 2, or be dropped to keep issue #87 strictly within `backend/app/` and `frontend/src/`?
-3. **Bug handling policy:** If a property test discovers a real production bug during implementation, what should be the default — pause and fix it in a prerequisite `fix(...)` PR first, or track it in a follow-up GitHub issue and keep moving with a linked `xfail`/`skip`?
+1. **Test file naming:** Approved — dedicated files (`backend/tests/test_<domain>_properties.py` and colocated `frontend/src/**/*.properties.test.ts`).
+2. **Scope of `scripts/release_changelog.py`:** Included in Tier 2.
+3. **Bug handling policy:** Track discovered production bugs in separate follow-up GitHub issues and keep PR #87 moving with linked `@pytest.mark.xfail(strict=True)` (Python) or documented `test.todo`/`test.skip` (TypeScript).
