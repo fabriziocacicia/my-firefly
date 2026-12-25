@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -31,11 +31,14 @@ export const LiveSplitPreview: React.FC<LiveSplitPreviewProps> = ({
   const autoExpandTxDetails = Boolean(
     preview && (preview.planned_transactions.length > 1 || preview.warnings.length > 0)
   );
+  const [prevAutoExpandTxDetails, setPrevAutoExpandTxDetails] =
+    useState(autoExpandTxDetails);
   const [txDetailsOpen, setTxDetailsOpen] = useState(autoExpandTxDetails);
 
-  useEffect(() => {
+  if (autoExpandTxDetails !== prevAutoExpandTxDetails) {
+    setPrevAutoExpandTxDetails(autoExpandTxDetails);
     setTxDetailsOpen(autoExpandTxDetails);
-  }, [autoExpandTxDetails]);
+  }
 
   if (error) {
     return (
