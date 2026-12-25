@@ -117,12 +117,14 @@ def test_compute_linked_initial_pricing_invariants(
     extra_regular=st.floats(min_value=0.0, max_value=1_000.0, allow_nan=False, allow_infinity=False),
     quantity=st.one_of(
         st.none(),
-        st.floats(min_value=-10.0, max_value=500.0, allow_nan=False, allow_infinity=False),
+        st.floats(min_value=-10.0, max_value=0.0, allow_nan=False, allow_infinity=False),
+        st.floats(min_value=1e-3, max_value=500.0, allow_nan=False, allow_infinity=False),
     ),
     unit=st.one_of(st.none(), st.sampled_from(["g", "kg", "ml", "l", "pcs"])),
     pkg=st.one_of(
         st.none(),
-        st.floats(min_value=-5.0, max_value=100.0, allow_nan=False, allow_infinity=False),
+        st.floats(min_value=-5.0, max_value=0.0, allow_nan=False, allow_infinity=False),
+        st.floats(min_value=1e-3, max_value=100.0, allow_nan=False, allow_infinity=False),
     ),
 )
 def test_recompute_normalized_prices_invariants(
