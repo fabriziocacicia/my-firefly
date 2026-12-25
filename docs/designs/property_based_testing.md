@@ -1,6 +1,6 @@
 # Spec: Property-Based Testing for Pure Backend and Frontend Logic — V1
 
-**Status:** Approved (2026-12-25)  
+**Status:** Implemented (2026-12-25). Approved 2026-12-25.  
 **Issue:** [#87](https://github.com/fabriziocacicia/my-firefly/issues/87)  
 **Branch:** `test/property-based-testing`
 
@@ -111,11 +111,11 @@ uv run --directory backend --locked pytest
 uv run --directory backend --locked pytest -k properties
 
 # Frontend full suite / property tests only
-bun --cwd frontend test
-bun --cwd frontend test properties
+bun test --cwd frontend
+bun test --cwd frontend properties
 
 # Frontend typecheck & production build
-bun --cwd frontend --bun run build
+bun run --cwd frontend --bun build
 ```
 
 ---
@@ -186,7 +186,7 @@ def test_voucher_balance_satisfies_euclidean_division(
 
 ```ts
 import { describe, expect, test } from 'bun:test';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { shiftBillingMonth } from './subscriptionUtils';
 
 describe('shiftBillingMonth properties', () => {
