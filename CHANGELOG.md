@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **iPhone Home Screen and Direct Links**: install the companion on your iPhone and return to your last sub-tab and filters when switching sections.
+- **Session Expiry Notice**: sign in again after an Authelia session expires without losing your saved receipt draft.
+
 ### Changed
 - **Startup**: the Receipt Workbench downloads less JavaScript up front by loading Accounts & Chains and Products & Prices only when you open them.
+- **Data refresh**: balances and meal vouchers update after receipt sync, and returning to the app refreshes outdated catalog and account data.
 
 ### Fixed
 - **Firefly Version Badge**: the top navigation bar now shows the connected Firefly III version instead of "unknown".

@@ -31,7 +31,8 @@ Use `--changed`, `--backend` or `--frontend` only during iteration; a partial ru
 - Keep `README.md`, `AGENTS.md`, and `docs/` in sync whenever workflows, scripts, CLI flags, or public interfaces change.
 
 ## Frontend UI Invariants
-Modals use [`useModalBackdropClose`](frontend/src/hooks/useModalBackdropClose.ts), [`useModalKeyboard`](frontend/src/hooks/useModalKeyboard.ts) and [`PortalSelect`](frontend/src/components/common/PortalSelect.tsx); [`modalInvariants.test.ts`](frontend/src/hooks/modalInvariants.test.ts) enforces the rules via `bun test`. An open dropdown that closes on Escape must call `preventDefault()` so the modal stays open.
+- **Accessible overlay primitives (`@base-ui/react`):** Use `@base-ui/react` (`Dialog`, `Drawer` with `<Drawer.VirtualKeyboardProvider>`, `Popover`, `Select`, `Combobox`) for all new overlays and surface-complete modal migrations. Gate busy overlays with `disablePointerDismissal={busy}` and cancel `'escape-key'` / `'outside-press'` in `onOpenChange` while busy. Inner controls that handle `Escape` themselves must call `preventDefault()` and `stopPropagation()` so parent overlays stay open. Never mix legacy raw `document.body` portals inside Base UI `Dialog` or `Drawer` surfaces.
+- **Legacy modals (until migrated surface-by-surface):** Existing modals use [`useModalBackdropClose`](frontend/src/hooks/useModalBackdropClose.ts), [`useModalKeyboard`](frontend/src/hooks/useModalKeyboard.ts) and [`PortalSelect`](frontend/src/components/common/PortalSelect.tsx) (now backed by `@base-ui/react/popover`); [`modalInvariants.test.ts`](frontend/src/hooks/modalInvariants.test.ts) enforces these rules via `bun test`. An open dropdown that closes on Escape must call `preventDefault()` so the modal stays open.
 
 ## Runtime & Live Verification
 - **Remote Docker:** `dev` and `prod` Docker stacks run on a separate host; Never run `docker`/`docker compose` commands here.

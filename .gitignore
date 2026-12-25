@@ -25,6 +25,7 @@ wheels/
 *.egg
 
 # Node / Frontend
+!frontend/src/lib/
 node_modules/
 frontend/dist/
 frontend/.vite/

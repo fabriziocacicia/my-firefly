@@ -8,6 +8,7 @@ export interface EnvironmentStatus {
 }
 
 export type AppTab =
+  | 'al-volo'
   | 'stores'
   | 'accounts-and-chains'
   | 'catalog'

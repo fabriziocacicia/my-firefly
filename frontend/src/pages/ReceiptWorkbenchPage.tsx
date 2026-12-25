@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   CheckCircle2,
@@ -17,9 +18,14 @@ import { TabularGridView } from '../components/workbench/TabularGridView';
 import { TransactionGroupTitleField } from '../components/workbench/TransactionGroupTitleField';
 import { WorkbenchHeader } from '../components/workbench/WorkbenchHeader';
 import { useReceiptWorkbench } from '../context/ReceiptWorkbenchContext';
+import { invalidateAfterReceiptMutation } from '../lib/queryKeys';
 import { ReceiptCreatePayload, ReceiptRecord } from '../types';
 
 export const ReceiptWorkbenchPage: React.FC = () => {
+  const queryClient = useQueryClient();
+  const refreshReceiptData = (receipt: ReceiptRecord) =>
+    invalidateAfterReceiptMutation(queryClient, receipt.items.map(item => item.product_id));
+
   const {
     fireflyAccountId,
     purchaseDate,
@@ -46,7 +52,6 @@ export const ReceiptWorkbenchPage: React.FC = () => {
     requiresSourceAccount,
     voucherLimitExceeded,
     maxVouchers,
-    refreshAssetAccounts,
   } = useReceiptWorkbench();
 
   const [submitting, setSubmitting] = useState(false);
@@ -126,12 +131,13 @@ export const ReceiptWorkbenchPage: React.FC = () => {
       items: draftItems.map(toReceiptItemPayload),
     };
 
+    let changedReceipt: ReceiptRecord | undefined;
     try {
       let receiptId = savedReceiptId;
       if (receiptId === null) {
-        const created = await api.receipts.create(payload);
-        receiptId = created.id;
-        setSavedReceiptId(created.id);
+        changedReceipt = await api.receipts.create(payload);
+        receiptId = changedReceipt.id;
+        setSavedReceiptId(receiptId);
       }
 
       if (attachedFile) {
@@ -140,28 +146,23 @@ export const ReceiptWorkbenchPage: React.FC = () => {
       }
 
       if (shouldPush) {
-        const pushed = await api.receipts.pushToFirefly(receiptId, false);
-        clearDraft();
-        await Promise.all([loadRecentReceipts(), refreshAssetAccounts()]);
-        setStatusMessage({
-          type: 'success',
-          text: `Receipt #${pushed.id} saved and synced to Firefly III!`,
-        });
-      } else {
-        clearDraft();
-        await loadRecentReceipts();
-        setStatusMessage({
-          type: 'success',
-          text: `Receipt #${receiptId} saved locally to companion database.`,
-        });
+        changedReceipt = await api.receipts.pushToFirefly(receiptId, false);
       }
+      clearDraft();
+      setStatusMessage({
+        type: 'success',
+        text: shouldPush
+          ? `Receipt #${receiptId} saved and synced to Firefly III!`
+          : `Receipt #${receiptId} saved locally to companion database.`,
+      });
     } catch (err) {
-      await loadRecentReceipts();
       setStatusMessage({
         type: 'error',
         text: err instanceof Error ? err.message : 'Operation failed',
       });
     } finally {
+      // A local create can succeed even when the subsequent upload or push fails.
+      await Promise.all([loadRecentReceipts(), changedReceipt && refreshReceiptData(changedReceipt)]);
       setSubmitting(false);
     }
   };
@@ -172,7 +173,7 @@ export const ReceiptWorkbenchPage: React.FC = () => {
     try {
       const updated = await api.receipts.pushToFirefly(receipt.id, force);
       setRecentReceipts(prev => prev.map(r => (r.id === updated.id ? updated : r)));
-      await refreshAssetAccounts();
+      await refreshReceiptData(updated);
       setStatusMessage({
         type: 'success',
         text: `Receipt #${updated.id} synced to Firefly III.`,

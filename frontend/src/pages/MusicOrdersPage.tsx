@@ -29,10 +29,14 @@ import type {
 } from '../types';
 
 interface MusicOrdersPageProps {
+  activeSubTab?: 'new' | 'history';
+  onSubTabChange?: (tab: 'new' | 'history') => void;
   onNavigateToAccounts?: () => void;
 }
 
 export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
+  activeSubTab,
+  onSubTabChange,
   onNavigateToAccounts,
 }) => {
   const [stores, setStores] = useState<MusicStoreInfo[]>([]);
@@ -40,7 +44,15 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [subTab, setSubTab] = useState<'new' | 'history'>('new');
+  const [localSubTab, setLocalSubTab] = useState<'new' | 'history'>('new');
+  const subTab = activeSubTab ?? localSubTab;
+  const setSubTab = (next: 'new' | 'history') => {
+    if (onSubTabChange) {
+      onSubTabChange(next);
+    } else {
+      setLocalSubTab(next);
+    }
+  };
   const [selectedStoreId, setSelectedStoreId] = useState<number | ''>('');
   const [draft, setDraft] = useState<MusicOrderDraft>(() => createInitialDraft());
   const [submitting, setSubmitting] = useState(false);

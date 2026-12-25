@@ -20,11 +20,93 @@ import {
 
 const BASE_URL = '/api/v1';
 
+export const READ_TIMEOUT_MS = 10_000;
+
+export class SessionExpiredError extends Error {
+  constructor(message: string = 'Session expired. Please sign in again.') {
+    super(message);
+    this.name = 'SessionExpiredError';
+  }
+}
+
+let sessionExpired = false;
+const sessionExpiredListeners = new Set<() => void>();
+
+export function isSessionExpired(): boolean {
+  return sessionExpired;
+}
+
+export function notifySessionExpired(): void {
+  if (sessionExpired) return;
+  sessionExpired = true;
+  for (const listener of sessionExpiredListeners) {
+    listener();
+  }
+}
+
+export function subscribeSessionExpired(listener: () => void): () => void {
+  sessionExpiredListeners.add(listener);
+  return () => {
+    sessionExpiredListeners.delete(listener);
+  };
+}
+
+export function resetSessionExpiredForTests(): void {
+  sessionExpired = false;
+  sessionExpiredListeners.clear();
+}
+
+function buildRequestSignal(method: string, callerSignal?: AbortSignal | null): AbortSignal | undefined {
+  if (method !== 'GET') {
+    return callerSignal ?? undefined;
+  }
+  if (typeof AbortSignal === 'undefined' || typeof AbortSignal.timeout !== 'function') {
+    return callerSignal ?? undefined;
+  }
+  const timeoutSignal = AbortSignal.timeout(READ_TIMEOUT_MS);
+  if (!callerSignal) {
+    return timeoutSignal;
+  }
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([callerSignal, timeoutSignal]);
+  }
+  return callerSignal;
+}
+
+export async function fetchAttachmentBlob(
+  receiptId: number,
+  attachmentId: number,
+  signal?: AbortSignal
+): Promise<Blob> {
+  const res = await fetch(`${BASE_URL}/receipts/${receiptId}/attachments/${attachmentId}`, {
+    method: 'GET',
+    redirect: 'manual',
+    signal: buildRequestSignal('GET', signal),
+  });
+
+  if (
+    res.type === 'opaqueredirect' ||
+    res.status === 401 ||
+    (res.status >= 300 && res.status < 400)
+  ) {
+    notifySessionExpired();
+    throw new SessionExpiredError('Session expired. Please sign in again.');
+  }
+
+  if (!res.ok) {
+    throw new Error(`HTTP Error ${res.status}`);
+  }
+
+  return res.blob();
+}
+
 async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
+  const method = (options?.method ?? 'GET').toUpperCase();
   const isFormData = typeof FormData !== 'undefined' && options?.body instanceof FormData;
-  const defaultHeaders: Record<string, string> = isFormData
-    ? {}
-    : { 'Content-Type': 'application/json' };
+  const defaultHeaders: Record<string, string> = {
+    Accept: 'application/json',
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+  };
 
   const res = await fetch(`${BASE_URL}${endpoint}`, {
     ...options,
@@ -32,7 +114,15 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
       ...defaultHeaders,
       ...(options?.headers as Record<string, string> | undefined),
     },
+    signal: buildRequestSignal(method, options?.signal),
   });
+
+  // Authelia responds to expired JSON requests (Accept: application/json) with same-origin 401 text/html.
+  // Check 401 before parsing JSON; do not blanket-match 403 (used by DEV FIREFLY_READ_ONLY JSON errors).
+  if (res.status === 401) {
+    notifySessionExpired();
+    throw new SessionExpiredError('Session expired. Please sign in again.');
+  }
 
   if (!res.ok) {
     const errorBody = await res.json().catch(() => ({ detail: res.statusText }));

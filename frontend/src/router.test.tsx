@@ -1,0 +1,422 @@
+import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { focusManager } from '@tanstack/react-query';
+import { createMemoryHistory } from '@tanstack/react-router';
+import * as storage from 'idb-keyval';
+import App from './App';
+import { createAppQueryClient, createTestQueryClient, DEFAULT_STALE_TIME_MS } from './lib/queryClient';
+import { queryKeys } from './lib/queryKeys';
+import { mockViewport } from './test/testUtils';
+
+afterEach(() => {
+  mock.restore();
+  window.localStorage.removeItem('firefly_receipt_draft');
+});
+
+function mockBaseApi(respond?: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined) {
+  const counts = new Map<string, number>();
+  spyOn(storage, 'get').mockResolvedValue(undefined);
+  spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input).split('?')[0];
+    counts.set(url, (counts.get(url) ?? 0) + 1);
+    const response = respond?.(String(input), init);
+    if (response) return response;
+    switch (url) {
+      case '/api/v1/environment':
+        return Response.json({ app_env: 'prod', firefly_writes_enabled: true });
+      case '/api/v1/firefly/status':
+        return Response.json({ connected: true, version: '6.1.0' });
+      case '/api/v1/firefly-sync/status':
+        return Response.json({ unassociated_count: 0 });
+      case '/api/v1/firefly-sync/backlog':
+        return Response.json({
+          groups: [],
+          total_groups: 0,
+          total_splits: 0,
+          available_categories: [],
+          available_companies: [],
+          available_accounts: [],
+        });
+      case '/api/v1/receipts/':
+      case '/api/v1/products/':
+      case '/api/v1/tags/':
+      case '/api/v1/tags/implications':
+      case '/api/v1/firefly-sync/jobs':
+      case '/api/v1/categories':
+      case '/api/v1/firefly/asset-accounts':
+      case '/api/v1/firefly/expense-accounts':
+      case '/api/v1/firefly/revenue-accounts':
+      case '/api/v1/firefly/liability-accounts':
+      case '/api/v1/companies/':
+      case '/api/v1/people':
+      case '/api/v1/accounts/refund-mappings':
+      case '/api/v1/shared-subscriptions':
+        return Response.json([]);
+      default:
+        return Response.json({});
+    }
+  });
+  return counts;
+}
+
+const pear = { id: 1, name: 'Pear', tags: [], package_size: 1, default_unit: 'kg' };
+
+describe('TanStack Router & React Query integration', () => {
+  it('starts a usable product request when returning to an interrupted catalog load', async () => {
+    const signals: AbortSignal[] = [];
+    mockBaseApi((url, init) => {
+      if (!url.startsWith('/api/v1/products/')) return;
+      const signal = init?.signal;
+      if (!signal) throw new Error('Missing signal');
+      signals.push(signal);
+      signal.throwIfAborted();
+      if (signals.length > 1) return Response.json([pear]);
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    const history = createMemoryHistory({ initialEntries: ['/catalog/items'] });
+    render(<App history={history} queryClient={createAppQueryClient()} disablePersistence />);
+    await waitFor(() => expect(signals.length).toBe(1));
+    const nav = within(screen.getByRole('navigation'));
+    fireEvent.click(nav.getByRole('button', { name: /Accounts & Chains/ }));
+    await screen.findByText('No accounts match the current search or filter.');
+    expect(signals[0].aborted).toBe(true);
+    fireEvent.click(nav.getByRole('button', { name: /Products & Prices/ }));
+    await screen.findByText('Pear', {}, { timeout: 2000 });
+    expect(signals[1].aborted).toBe(false);
+  });
+
+  it('refetches only stale active data when the app regains focus', async () => {
+    let name = 'Pear';
+    const counts = mockBaseApi(url =>
+      url.startsWith('/api/v1/products/') ? Response.json([{ ...pear, name }]) : undefined
+    );
+    const client = createAppQueryClient();
+    const history = createMemoryHistory({ initialEntries: ['/catalog/items'] });
+    render(<App history={history} queryClient={client} disablePersistence />);
+    await screen.findByText('Pear');
+    try {
+      focusManager.setFocused(false);
+      name = 'Apple';
+      const key = queryKeys.products.list();
+      act(() => {
+        client.setQueryData(key, client.getQueryData(key), { updatedAt: Date.now() - DEFAULT_STALE_TIME_MS - 1 });
+        focusManager.setFocused(true);
+      });
+      await screen.findByText('Apple');
+      expect(counts.get('/api/v1/products/')).toBe(2);
+      expect(counts.get('/api/v1/tags/')).toBe(1);
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it('distinguishes a failed catalog request from an empty result and allows retry', async () => {
+    let offline = true;
+    mockBaseApi(url => {
+      if (url.startsWith('/api/v1/products/')) {
+        return offline ? Response.json({ detail: 'Catalog unavailable' }, { status: 503 }) : Response.json([pear]);
+      }
+    });
+    const history = createMemoryHistory({ initialEntries: ['/catalog/items'] });
+    render(<App history={history} />);
+    await screen.findByText(/Catalog unavailable/);
+    expect(screen.queryByText(/No items match yet/)).toBeNull();
+    offline = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByText('Pear');
+  });
+
+  it.each(['new', 'recent'])('refreshes cached balances and voucher availability after pushing a %s receipt', async kind => {
+    spyOn(storage, 'del').mockResolvedValue(undefined);
+    const item = {
+      temp_id: '1', product_id: 42, product_name: 'Pear', unit: 'kg', quantity: 1,
+      package_size: 1, paid_price: 10, line_total: 10, is_discount: false,
+    };
+    window.localStorage.setItem('firefly_receipt_draft', JSON.stringify({
+      paymentMode: 'split_vouchers', voucherAccountId: 2, voucherCount: 1,
+      sourceAccountId: 1, fireflyAccountId: 3, storeName: 'Coop', draftItems: [item],
+    }));
+    const receipt = {
+      id: 1, payment_mode: 'split_vouchers', total_amount: 10, voucher_count: 1,
+      voucher_unit_value: 5, items: [item], attachments: [],
+    };
+    let pushed = false;
+    const counts = mockBaseApi((url, init) => {
+      if (url === '/api/v1/receipts/' && init?.method === 'POST') return Response.json(receipt);
+      if (url.startsWith('/api/v1/receipts/?')) return Response.json(kind === 'recent' ? [receipt] : []);
+      if (url === '/api/v1/receipts/1/push-to-firefly' && init?.method === 'POST') {
+        pushed = true;
+        return Response.json({ ...receipt, firefly_transaction_id: 10, firefly_voucher_transaction_id: 11 });
+      }
+      if (url === '/api/v1/firefly/asset-accounts') return Response.json([
+        { id: 1, name: 'Bank', current_balance: pushed ? '95.00' : '100.00' },
+        { id: 2, name: 'Vouchers', asset_type: 'meal_voucher', voucher_unit_value: 5, usable_vouchers: pushed ? 2 : 3 },
+      ]);
+    });
+    const client = createTestQueryClient();
+    client.setQueryData(queryKeys.prices.history(42), []);
+    const history = createMemoryHistory({ initialEntries: ['/workbench'] });
+    render(<App history={history} queryClient={client} />);
+    await screen.findByText('Bank (€100.00)');
+    await screen.findByText(/3 in Firefly/);
+    const name = kind === 'recent' ? 'Push to Firefly' : 'Save & Push Splits to Firefly';
+    fireEvent.click(await screen.findByRole('button', { name }));
+    await screen.findByText(/Receipt #1 .*synced to Firefly III/);
+    await screen.findByText('Bank (€95.00)');
+    if (kind === 'new') fireEvent.click(screen.getByRole('checkbox', { name: /Pay \/ Split with Meal Vouchers/ }));
+    await screen.findByText(/2 in Firefly/);
+    expect(counts.get('/api/v1/firefly/asset-accounts')).toBe(2);
+    expect(counts.get('/api/v1/receipts/1/push-to-firefly')).toBe(1);
+    expect(client.getQueryState(queryKeys.prices.history(42))?.isInvalidated).toBe(true);
+  });
+
+  it('reflects changes to the shared asset directory without remounting the workbench', async () => {
+    mockBaseApi();
+    const client = createTestQueryClient();
+    const history = createMemoryHistory({ initialEntries: ['/workbench'] });
+    render(<App history={history} queryClient={client} />);
+    await screen.findByText('No receipts persisted yet.');
+    act(() => {
+      client.setQueryData(queryKeys.assetAccounts.all, [{ id: 1, name: 'Bank', current_balance: '45.00' }]);
+    });
+    await screen.findByText('Bank (€45.00)');
+  });
+
+  it('removes a deleted chain and reloads the affected branch directory', async () => {
+    let deleted = false;
+    const counts = mockBaseApi((url, init) => {
+      if (url === '/api/v1/companies/') return Response.json(deleted ? [] : [{ id: 1, name: 'Coop' }]);
+      if (url === '/api/v1/companies/1' && init?.method === 'DELETE') {
+        deleted = true;
+        return new Response(null, { status: 204 });
+      }
+    });
+    spyOn(window, 'confirm').mockReturnValue(true);
+    const history = createMemoryHistory({ initialEntries: ['/accounts/chains'] });
+    render(<App history={history} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete Coop' }));
+    await screen.findByText(/No parent chains created yet/);
+    expect(screen.queryByText('Coop')).toBeNull();
+    expect(counts.get('/api/v1/firefly/expense-accounts')).toBe(2);
+  });
+
+  it.each([
+    ['/catalog/items', 'Search items by name...'],
+    ['/accounts/expenses', 'Search by name, chain, business type, or category...'],
+  ])('keeps focus across debounced searches and clears the active section on %s', async (path, placeholder) => {
+    mockBaseApi();
+    const history = createMemoryHistory({ initialEntries: [path] });
+    render(<App history={history} />);
+    const input = await screen.findByPlaceholderText(placeholder);
+    input.focus();
+    for (const value of ['Pe', 'Pear']) {
+      fireEvent.change(input, { target: { value } });
+      await waitFor(() => expect(history.location.search).toBe(`?q=${value}`));
+      expect(document.activeElement === input).toBe(true);
+    }
+    const nav = within(screen.getByRole('navigation'));
+    fireEvent.click(nav.getByRole('button', { name: path.startsWith('/catalog') ? /Products & Prices/ : /Accounts & Chains/ }));
+    await waitFor(() => expect(screen.getByPlaceholderText<HTMLInputElement>(placeholder).value).toBe(''));
+    expect(history.location.search).toBe('');
+  });
+
+  it.each(['/catalog/items', '/accounts/expenses'])('keeps numeric text from direct links on %s', async path => {
+    mockBaseApi();
+    const history = createMemoryHistory({ initialEntries: [`${path}?q=123`] });
+    render(<App history={history} />);
+    expect((await screen.findByPlaceholderText<HTMLInputElement>(/Search/)).value).toBe('123');
+  });
+
+  it.each(['/catalog/items', '/accounts/expenses'])('discards a pending search on active section reset on %s', async path => {
+    mockBaseApi();
+    const history = createMemoryHistory({ initialEntries: [path] });
+    render(<App history={history} />);
+    fireEvent.change(await screen.findByPlaceholderText(/Search/), { target: { value: 'pending' } });
+    const nav = within(screen.getByRole('navigation'));
+    fireEvent.click(nav.getByRole('button', { name: path.startsWith('/catalog') ? /Products & Prices/ : /Accounts & Chains/ }));
+    await waitFor(() => expect(screen.getByPlaceholderText<HTMLInputElement>(/Search/).value).toBe(''));
+    expect(history.location.search).toBe('');
+  });
+
+  it('restores catalog category and tag together and clears both on section reset', async () => {
+    mockBaseApi(url => {
+      if (url === '/api/v1/categories') return Response.json(['Food']);
+      if (url === '/api/v1/tags/') return Response.json([{ id: 4, name: 'Fruit' }]);
+      if (url.startsWith('/api/v1/products/')) {
+        const params = new URLSearchParams(url.split('?')[1]);
+        if (params.get('tag_id') === '4' && params.get('firefly_category_name') === 'Food') {
+          return Response.json([pear]);
+        }
+      }
+    });
+    const history = createMemoryHistory({ initialEntries: ['/catalog/items'] });
+    render(<App history={history} />);
+    fireEvent.change(await screen.findByRole('combobox'), { target: { value: 'Food' } });
+    await waitFor(() => expect(history.location.search).toContain('cat=Food'));
+    fireEvent.click(screen.getByText('#Fruit'));
+    await screen.findByText('Pear');
+    const nav = within(screen.getByRole('navigation'));
+    fireEvent.click(nav.getByRole('button', { name: /Receipt Workbench/ }));
+    await screen.findByText('No receipts persisted yet.');
+    fireEvent.click(nav.getByRole('button', { name: /Products & Prices/ }));
+    await screen.findByText('Pear');
+    expect(screen.getByRole<HTMLSelectElement>('combobox').value).toBe('Food');
+    fireEvent.click(nav.getByRole('button', { name: /Products & Prices/ }));
+    await screen.findByText(/No items match yet/);
+    expect(history.location.search).toBe('');
+    expect(screen.getByRole<HTMLSelectElement>('combobox').value).toBe('');
+  });
+
+  it('opens View Branches with both the company and the chains filter in one navigation', async () => {
+    mockBaseApi(url => url === '/api/v1/companies/' ? Response.json([{ id: 1, name: 'Coop' }]) : undefined);
+    const history = createMemoryHistory({ initialEntries: ['/accounts/chains'] });
+    render(<App history={history} />);
+    fireEvent.click(await screen.findByText(/View Branches/));
+    const input = await screen.findByPlaceholderText<HTMLInputElement>(/Search by name/);
+    expect(history.location.pathname).toBe('/accounts/expenses');
+    expect(input.value).toBe('Coop');
+    expect(new URLSearchParams(history.location.search).get('filter')).toBe('chains');
+    act(() => history.back());
+    await screen.findByText(/View Branches/);
+    expect(history.location.search).toBe('');
+  });
+
+  it('keeps an unsaved music order when visiting history and returning', async () => {
+    mockBaseApi(url => {
+      if (url === '/api/v1/music-orders/stores') {
+        return Response.json([{ id: 1, name: 'Qobuz', provider: 'qobuz', supports_bulk_import: false }]);
+      }
+      if (url.startsWith('/api/v1/music-orders')) return Response.json([]);
+    });
+    const history = createMemoryHistory({ initialEntries: ['/music/new'] });
+    render(<App history={history} />);
+    fireEvent.change(await screen.findByLabelText('External Order / Invoice ID'), { target: { value: 'ORD-123' } });
+    fireEvent.click(screen.getByText('Orders History'));
+    await screen.findByText(/No music orders recorded yet/);
+    expect(history.location.pathname).toBe('/music/history');
+    fireEvent.click(screen.getByText('New Order'));
+    expect((await screen.findByLabelText<HTMLInputElement>('External Order / Invoice ID')).value).toBe('ORD-123');
+  });
+
+  it('redirects / to /al-volo on mobile portrait and landscape-touch iPhone viewports', async () => {
+    mockBaseApi();
+    let restore = mockViewport({ width: 440, height: 956, coarsePointer: true });
+    try {
+      const history = createMemoryHistory({ initialEntries: ['/'] });
+      const { unmount } = render(<App history={history} queryClient={createTestQueryClient()} />);
+      await screen.findByRole('heading', { name: 'Al Volo' });
+      expect(history.location.pathname).toBe('/al-volo');
+      unmount();
+    } finally {
+      restore();
+    }
+
+    restore = mockViewport({ width: 956, height: 440, coarsePointer: true });
+    try {
+      const history = createMemoryHistory({ initialEntries: ['/'] });
+      render(<App history={history} queryClient={createTestQueryClient()} />);
+      await screen.findByRole('heading', { name: 'Al Volo' });
+      expect(history.location.pathname).toBe('/al-volo');
+    } finally {
+      restore();
+    }
+  });
+
+  it('redirects / to /workbench on desktop and never overrides explicit URLs or resize events', async () => {
+    mockBaseApi();
+    const restore = mockViewport({ width: 1440, height: 900, coarsePointer: false });
+    try {
+      const history = createMemoryHistory({ initialEntries: ['/'] });
+      const { unmount } = render(<App history={history} queryClient={createTestQueryClient()} />);
+      await screen.findByText('No receipts persisted yet.');
+      expect(history.location.pathname).toBe('/workbench');
+      unmount();
+
+      // Explicit URL /al-volo stays /al-volo on desktop
+      const explicitHistory = createMemoryHistory({ initialEntries: ['/al-volo'] });
+      render(<App history={explicitHistory} queryClient={createTestQueryClient()} />);
+      await screen.findByRole('heading', { name: 'Al Volo' });
+      expect(explicitHistory.location.pathname).toBe('/al-volo');
+
+      // Resizing window does not redirect away from current explicit URL
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(explicitHistory.location.pathname).toBe('/al-volo');
+    } finally {
+      restore();
+    }
+  });
+
+  it('falls back unknown paths to /al-volo on mobile-shell and /workbench on desktop', async () => {
+    mockBaseApi();
+    const restore = mockViewport({ width: 440, height: 956, coarsePointer: true });
+    try {
+      const history = createMemoryHistory({ initialEntries: ['/unknown/deep/link'] });
+      render(<App history={history} queryClient={createTestQueryClient()} />);
+      await screen.findByRole('heading', { name: 'Al Volo' });
+      expect(history.location.pathname).toBe('/al-volo');
+    } finally {
+      restore();
+    }
+  });
+
+  it('restores last sub-tab per section, resets on active tab click, and reuses React Query cache', async () => {
+    const counts = mockBaseApi();
+    const restore = mockViewport({ width: 1440, height: 900, coarsePointer: false });
+    try {
+      const history = createMemoryHistory({ initialEntries: ['/accounts/chains'] });
+      render(<App history={history} queryClient={createTestQueryClient()} />);
+
+      await screen.findByRole('heading', { name: 'Accounts & Chains' });
+      const nav = within(screen.getByRole('navigation', { name: 'Main navigation' }));
+      expect(history.location.pathname).toBe('/accounts/chains');
+      expect(counts.get('/api/v1/firefly/expense-accounts')).toBe(1);
+
+      // Switch to Products & Prices
+      fireEvent.click(nav.getByRole('button', { name: /Products & Prices/ }));
+      await screen.findByText(/No items match yet/);
+      expect(history.location.pathname).toBe('/catalog/items');
+
+      // Return to Accounts & Chains -> restores /accounts/chains without re-fetching expense accounts
+      fireEvent.click(nav.getByRole('button', { name: /Accounts & Chains/ }));
+      await screen.findByRole('heading', { name: 'Accounts & Chains' });
+      expect(history.location.pathname).toBe('/accounts/chains');
+      expect(counts.get('/api/v1/firefly/expense-accounts')).toBe(1);
+
+      // Clicking the already active section resets to /accounts/expenses
+      fireEvent.click(nav.getByRole('button', { name: /Accounts & Chains/ }));
+      await screen.findByText('No accounts match the current search or filter.');
+      expect(history.location.pathname).toBe('/accounts/expenses');
+    } finally {
+      restore();
+    }
+  });
+
+  it('cancels pending search debounce timer when switching sections before 200ms', async () => {
+    mockBaseApi();
+    const restore = mockViewport({ width: 1440, height: 900, coarsePointer: false });
+    try {
+      const history = createMemoryHistory({ initialEntries: ['/accounts/expenses'] });
+      render(<App history={history} queryClient={createTestQueryClient()} />);
+
+      await screen.findByText('No accounts match the current search or filter.');
+      const searchInput = screen.getByPlaceholderText(/Search/i);
+      fireEvent.change(searchInput, { target: { value: 'coop' } });
+
+      // Switch immediately before the 200ms debounce timer fires
+      const nav = within(screen.getByRole('navigation', { name: 'Main navigation' }));
+      fireEvent.click(nav.getByRole('button', { name: /Receipt Workbench/ }));
+      await screen.findByText('No receipts persisted yet.');
+
+      // Wait past 200ms and confirm the destination route was NOT clobbered by ?q=coop
+      await new Promise((r) => setTimeout(r, 260));
+      expect(history.location.pathname).toBe('/workbench');
+      expect(history.location.search).toBe('');
+    } finally {
+      restore();
+    }
+  });
+});
