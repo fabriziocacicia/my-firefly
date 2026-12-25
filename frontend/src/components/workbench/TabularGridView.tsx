@@ -54,8 +54,6 @@ const CommittedNumberInput: React.FC<CommittedNumberInputProps> = ({
       min={min}
       placeholder={placeholder}
       title={title}
-      aria-label={title}
-      inputMode={integerOnly ? 'numeric' : 'decimal'}
       value={draft}
       onFocus={() => setFocused(true)}
       onChange={e => {
@@ -308,7 +306,6 @@ export const TabularGridView: React.FC = () => {
                 <td className="px-2 py-2">
                   <div className="flex items-center space-x-1">
                     <CommittedNumberInput
-                      title={isLooseRow ? `Weight (${item.unit})` : 'Quantity (packs)'}
                       step={isLooseRow ? 'any' : '1'}
                       min={isLooseRow ? 0.001 : 1}
                       integerOnly={!isLooseRow}
@@ -360,7 +357,6 @@ export const TabularGridView: React.FC = () => {
                 <td className="px-2 py-2 text-center">
                   <input
                     type="checkbox"
-                    aria-label={`Discounted item ${idx + 1}`}
                     checked={item.is_discount}
                     onChange={e =>
                       updateItem(item.temp_id, { is_discount: e.target.checked })
@@ -452,8 +448,6 @@ export const TabularGridView: React.FC = () => {
                 <div className="flex items-center space-x-1">
                   <input
                     ref={qtyInputRef}
-                    aria-label={activeIsLoose ? `Weight (${selectedProduct?.default_unit})` : 'Quantity (packs)'}
-                    inputMode={activeIsLoose ? 'decimal' : 'numeric'}
                     type="number"
                     step={activeIsLoose ? 'any' : '1'}
                     min={activeIsLoose ? '0.001' : '1'}
@@ -473,8 +467,6 @@ export const TabularGridView: React.FC = () => {
                   <input
                     type="number"
                     step="0.01"
-                    aria-label={activeIsLoose || priceMode === 'total' ? 'Total price paid (€)' : 'Unit price (€)'}
-                    inputMode="decimal"
                     min="0"
                     placeholder="0.00"
                     value={priceValue}
@@ -487,9 +479,8 @@ export const TabularGridView: React.FC = () => {
                     <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden shrink-0 text-[10px] font-semibold">
                       <button
                         type="button"
-                        aria-pressed={priceMode === 'unit'}
                         onClick={() => setPriceMode('unit')}
-                        className={`min-h-6 px-1.5 py-1 ${
+                        className={`px-1.5 py-1 ${
                           priceMode === 'unit'
                             ? 'bg-blue-600 text-white'
                             : 'text-slate-600 hover:bg-slate-50'
@@ -500,9 +491,8 @@ export const TabularGridView: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        aria-pressed={priceMode === 'total'}
                         onClick={() => setPriceMode('total')}
-                        className={`min-h-6 px-1.5 py-1 ${
+                        className={`px-1.5 py-1 ${
                           priceMode === 'total'
                             ? 'bg-blue-600 text-white'
                             : 'text-slate-600 hover:bg-slate-50'
@@ -521,8 +511,6 @@ export const TabularGridView: React.FC = () => {
                   step="0.01"
                   min="0"
                   placeholder="Same"
-                  inputMode="decimal"
-                  aria-label={activeIsLoose ? 'Regular price for this weight (€)' : 'Regular unit price (€)'}
                   value={regularPrice}
                   onChange={e => setRegularPrice(e.target.value)}
                   onKeyDown={handlePriceKeyDown}
@@ -568,7 +556,7 @@ export const TabularGridView: React.FC = () => {
       {activeRowError && (
         <p className="text-xs text-rose-600 font-medium px-1">{activeRowError}</p>
       )}
-      <p className="text-[11px] text-slate-600 px-1">
+      <p className="text-[11px] text-slate-400 px-1">
         Keyboard tips: <kbd className="px-1 py-0.5 bg-slate-100 rounded border">Tab</kbd> across
         cells, toggle <kbd className="px-1 py-0.5 bg-slate-100 rounded border">Unit / Tot</kbd> as
         needed, press <kbd className="px-1 py-0.5 bg-slate-100 rounded border">Enter</kbd> in Price

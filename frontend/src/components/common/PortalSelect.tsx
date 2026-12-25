@@ -223,13 +223,18 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
       setActiveIndex(-1);
       return;
     }
-    if (e.key === 'Enter' || (!searchable && e.key === ' ')) {
+    if (!searchable && e.key === ' ' && !isOpen) {
+      e.preventDefault();
+      openSelect();
+      return;
+    }
+    if (e.key === 'Enter') {
       if (isOpen) {
         e.preventDefault();
         if (activeOption) commitEntry(activeOption);
       } else if (!searchable) {
         e.preventDefault();
-        openSelect();
+        setIsOpen(true);
       }
     }
   };

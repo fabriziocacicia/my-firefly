@@ -643,7 +643,6 @@ export const FireflyBacklogTab: React.FC<FireflyBacklogTabProps> = ({
         <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
         <input
           type="text"
-          aria-label="Search Firefly backlog"
           value={search}
           onChange={e => onSearchChange(e.target.value)}
           placeholder={
@@ -671,11 +670,11 @@ export const FireflyBacklogTab: React.FC<FireflyBacklogTabProps> = ({
       ) : (
         <div className="bg-white rounded-xl border border-slate-200 divide-y divide-slate-100">
           {loading ? (
-            <div className="py-12 text-center text-xs text-slate-600">
+            <div className="py-12 text-center text-xs text-slate-400">
               Loading Firefly backlog...
             </div>
           ) : !backlog || backlog.groups.length === 0 ? (
-            <div className="py-12 text-center text-xs text-slate-600">
+            <div className="py-12 text-center text-xs text-slate-400">
               {statusFilter === 'linked'
                 ? 'No associated Firefly entries match this filter.'
                 : statusFilter === 'ignored'

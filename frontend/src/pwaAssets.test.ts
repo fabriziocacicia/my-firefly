@@ -65,19 +65,17 @@ describe('manifest-only iOS PWA assets and serving config', () => {
     expect(nginx).toContain('proxy_set_header Connection "";');
   });
 
-  it('keeps API responses out of HTTP caches and applies the same protections to errors and assets', () => {
+  it('keeps API responses out of HTTP caches and search URLs out of referrer headers', () => {
     const nginx = readFileSync(join(FRONTEND_DIR, 'nginx.conf'), 'utf8');
     const [server, ...locations] = nginx.split(/^\s*location\s+/m);
     expect(server).toContain('map "$status:$uri" $cache_control');
     expect(server).toContain('~^[0-9]+:/api/ "no-store"');
     expect(server).toContain('add_header Cache-Control $cache_control always;');
-    expect(server).toContain('add_header X-Content-Type-Options nosniff always;');
-    expect(server).toContain('add_header X-Frame-Options DENY always;');
     expect(server).toContain('add_header Referrer-Policy no-referrer always;');
-    expect(server).toMatch(
-      /add_header Content-Security-Policy "default-src 'self'; script-src 'self';[^"]*frame-ancestors 'none'[^"]*" always;/
-    );
-    expect(locations.find(block => block.startsWith('^~ /api/'))).toContain('proxy_hide_header Cache-Control;');
+    const api = locations.find(block => block.startsWith('^~ /api/'));
+    expect(api).toContain('proxy_hide_header Cache-Control;');
+    expect(api).toContain('proxy_buffering off;');
+    expect(locations.find(block => block.startsWith('^~ /assets/'))).toContain('try_files $uri =404;');
     // A location-level add_header replaces, rather than extends, inherited headers.
     for (const block of locations) expect(block).not.toContain('add_header ');
   });

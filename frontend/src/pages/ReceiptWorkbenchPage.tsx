@@ -50,7 +50,6 @@ export const ReceiptWorkbenchPage: React.FC = () => {
     canPushToFirefly,
     submitting,
     setSubmitting,
-    persistDraft,
     clearDraft,
     requiresSourceAccount,
     voucherLimitExceeded,
@@ -112,7 +111,6 @@ export const ReceiptWorkbenchPage: React.FC = () => {
       });
       return;
     }
-    if (persistDraft()) return;
     setSubmitting(true);
     setStatusMessage(null);
 
@@ -264,12 +262,11 @@ export const ReceiptWorkbenchPage: React.FC = () => {
 
       {/* Collapsible Recent Receipts History */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="px-5 py-3.5 flex items-center justify-between gap-2 bg-slate-50 border-b border-slate-200">
+        <div className="px-5 py-3.5 flex items-center justify-between bg-slate-50 border-b border-slate-200">
           <button
             type="button"
-            aria-expanded={recentOpen}
             onClick={() => setRecentOpen(v => !v)}
-            className="flex items-center min-h-6 space-x-2 text-sm font-bold text-slate-900"
+            className="flex items-center space-x-2 text-sm font-bold text-slate-900"
           >
             <span>Recent Receipts ({recentReceipts.length})</span>
             {recentOpen ? (
@@ -282,7 +279,7 @@ export const ReceiptWorkbenchPage: React.FC = () => {
           <button
             type="button"
             onClick={loadRecentReceipts}
-            className="inline-flex items-center min-h-6 text-xs font-semibold text-slate-600 hover:text-slate-900"
+            className="inline-flex items-center text-xs font-semibold text-slate-600 hover:text-slate-900"
           >
             <RefreshCw className={`w-3.5 h-3.5 mr-1 ${loadingRecent ? 'animate-spin' : ''}`} />
             Refresh
@@ -292,7 +289,7 @@ export const ReceiptWorkbenchPage: React.FC = () => {
         {recentOpen && (
           <div className="divide-y divide-slate-100">
             {recentReceipts.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-600">
+              <div className="p-6 text-center text-xs text-slate-400">
                 No receipts persisted yet.
               </div>
             ) : (

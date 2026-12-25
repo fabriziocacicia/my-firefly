@@ -1,7 +1,7 @@
 import React, { useSyncExternalStore } from 'react';
 import { ShieldAlert, RotateCcw } from 'lucide-react';
 import { isSessionExpired, subscribeSessionExpired } from '../../api/client';
-import { confirmDraftReload, useReceiptWorkbench } from '../../context/ReceiptWorkbenchContext';
+import { useReceiptWorkbench } from '../../context/ReceiptWorkbenchContext';
 
 export interface SessionExpiredBannerProps {
   onReload?: () => void;
@@ -25,7 +25,10 @@ export const SessionExpiredBanner: React.FC<SessionExpiredBannerProps> = ({
   const handleSignIn = () => {
     const issue = persistDraft();
     if (issue === 'storage') return;
-    if (issue === 'conflict' && !confirmDraftReload()) return;
+    if (issue === 'conflict' &&
+        !window.confirm('Another tab changed the saved receipt. Reload that version and discard changes in this tab?')) {
+      return;
+    }
     if (attachmentStatus === 'write-error' &&
         !window.confirm('The receipt attachment change could not be saved. Sign in anyway and lose that change?')) {
       return;

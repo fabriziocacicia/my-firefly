@@ -7,7 +7,6 @@ import { Product } from '../../types';
 import { formatProductBadge } from './productUtils';
 
 interface ProductComboboxProps {
-  id?: string;
   selectedProductName: string;
   onSelect: (product: Product) => void;
   onClearSelection?: () => void;
@@ -20,7 +19,6 @@ interface ProductComboboxProps {
 }
 
 export const ProductCombobox: React.FC<ProductComboboxProps> = ({
-  id,
   selectedProductName,
   onSelect,
   onClearSelection,
@@ -31,8 +29,7 @@ export const ProductCombobox: React.FC<ProductComboboxProps> = ({
   onDropdownOpenChange,
   extraCreatedProduct = null,
 }) => {
-  const generatedId = useId();
-  const inputId = id ?? generatedId;
+  const inputId = useId();
   const listboxId = `${inputId}-listbox`;
 
   const [query, setQuery] = useState(selectedProductName);
@@ -263,7 +260,6 @@ export const ProductCombobox: React.FC<ProductComboboxProps> = ({
           id={inputId}
           type="text"
           role="combobox"
-          aria-label={id ? undefined : 'Item'}
           aria-autocomplete="list"
           aria-expanded={isOpen}
           aria-controls={listboxId}

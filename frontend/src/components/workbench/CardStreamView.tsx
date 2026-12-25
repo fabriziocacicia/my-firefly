@@ -16,7 +16,6 @@ import {
 } from './productUtils';
 
 export const CardStreamView: React.FC = () => {
-  const id = React.useId();
   const { draftItems, addItem, updateItem, removeItem } = useReceiptWorkbench();
 
   const [editingTempId, setEditingTempId] = useState<string | null>(null);
@@ -216,11 +215,10 @@ export const CardStreamView: React.FC = () => {
         </div>
 
         <div>
-          <label htmlFor={`${id}-item`} className="block text-xs font-semibold text-slate-700 mb-1">
+          <label className="block text-xs font-semibold text-slate-700 mb-1">
             Item *
           </label>
           <ProductCombobox
-            id={`${id}-item`}
             selectedProductName={productName}
             onSelect={applyProductSelection}
             onClearSelection={() => {
@@ -258,14 +256,12 @@ export const CardStreamView: React.FC = () => {
           )}
         </div>
 
-        <div className="grid grid-cols-2 items-end gap-3">
+        <div className="grid grid-cols-2 gap-3">
           <div>
-            <label htmlFor={`${id}-quantity`} className="block text-xs font-semibold text-slate-700 mb-1">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
               {isLoose ? `Weight (${unit})` : 'Quantity (packs)'}
             </label>
             <input
-              id={`${id}-quantity`}
-              inputMode={isLoose ? 'decimal' : 'numeric'}
               ref={qtyInputRef}
               type="number"
               step={isLoose ? 'any' : '1'}
@@ -276,8 +272,8 @@ export const CardStreamView: React.FC = () => {
             />
           </div>
           <div>
-            <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
-              <label htmlFor={`${id}-paid`} className="block text-xs font-semibold text-slate-700">
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-semibold text-slate-700">
                 {isLoose
                   ? 'Paid Price (€) *'
                   : priceMode === 'unit'
@@ -285,12 +281,11 @@ export const CardStreamView: React.FC = () => {
                     : 'Total Price (€) *'}
               </label>
               {!isLoose && (
-                <div className="inline-flex shrink-0 rounded-md border border-slate-300 bg-slate-50 overflow-hidden text-[10px] font-semibold">
+                <div className="inline-flex rounded-md border border-slate-300 bg-slate-50 overflow-hidden text-[10px] font-semibold">
                   <button
                     type="button"
-                    aria-pressed={priceMode === 'unit'}
                     onClick={() => setPriceMode('unit')}
-                    className={`min-h-6 px-1.5 py-0.5 ${
+                    className={`px-1.5 py-0.5 ${
                       priceMode === 'unit' ? 'bg-blue-600 text-white' : 'text-slate-600'
                     }`}
                   >
@@ -298,9 +293,8 @@ export const CardStreamView: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    aria-pressed={priceMode === 'total'}
                     onClick={() => setPriceMode('total')}
-                    className={`min-h-6 px-1.5 py-0.5 ${
+                    className={`px-1.5 py-0.5 ${
                       priceMode === 'total' ? 'bg-blue-600 text-white' : 'text-slate-600'
                     }`}
                   >
@@ -310,8 +304,6 @@ export const CardStreamView: React.FC = () => {
               )}
             </div>
             <input
-              id={`${id}-paid`}
-              inputMode="decimal"
               type="number"
               step="0.01"
               min="0"
@@ -325,12 +317,10 @@ export const CardStreamView: React.FC = () => {
         </div>
 
         <div>
-          <label htmlFor={`${id}-regular`} className="block text-xs font-semibold text-slate-700 mb-1">
+          <label className="block text-xs font-semibold text-slate-700 mb-1">
             {isLoose ? 'Regular Price for Weight (€)' : 'Regular Shelf Unit Price (€)'}
           </label>
           <input
-            id={`${id}-regular`}
-            inputMode="decimal"
             type="number"
             step="0.01"
             min="0"
@@ -395,11 +385,11 @@ export const CardStreamView: React.FC = () => {
               Register Tape ({draftItems.length} {draftItems.length === 1 ? 'item' : 'items'})
             </h2>
           </div>
-          <span className="text-[11px] text-slate-600">Newest on top • Click to edit</span>
+          <span className="text-[11px] text-slate-400">Newest on top • Click to edit</span>
         </div>
 
         {reversedTape.length === 0 ? (
-          <div className="py-12 text-center text-xs text-slate-600">
+          <div className="py-12 text-center text-xs text-slate-400">
             No items logged yet. Search an item on the active card and press{' '}
             <strong>Add Line</strong> or <strong>Enter</strong>.
           </div>

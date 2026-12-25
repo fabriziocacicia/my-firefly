@@ -343,7 +343,7 @@ export const StoreCombobox: React.FC<StoreComboboxProps> = ({
           className={`w-full pl-9 pr-8 py-2 text-sm bg-white border rounded-lg shadow-sm transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 ${
             error
               ? 'border-red-400 bg-red-50/20 text-red-900 focus:border-red-500 focus:ring-red-500/20'
-              : 'border-slate-300 text-slate-900'
+              : 'border-slate-300 text-slate-900 placeholder:text-slate-400'
           } ${disabled ? 'bg-slate-100 cursor-not-allowed opacity-60' : ''}`}
         />
 

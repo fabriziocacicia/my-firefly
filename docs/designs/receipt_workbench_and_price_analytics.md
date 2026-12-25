@@ -124,7 +124,7 @@ Mounted at the root application level (`App.tsx`) so tab navigation preserves ac
   - `voucher_account_id`: Selected Firefly asset account for meal vouchers.
   - `voucher_count`: Number of vouchers used (`0` to `8`).
   - `voucher_unit_value`: Fixed value per voucher (default `5.16`).
-* `receipt_file`: Attached `File` or `Blob` object (persisted in client `IndexedDB` under key `draft_receipt_file`). The structured draft includes an `attachmentRevision` so another tab can detect file-only changes. Saving and clearing wait for attachment recovery. An interrupted upload can be retried with the existing receipt ID.
+* `receipt_file`: Attached `File` or `Blob` object (persisted in client `IndexedDB` under key `draft_receipt_file`). Saving and clearing wait for attachment recovery. An interrupted upload can be retried with the existing receipt ID.
 * `items`: Array of `DraftReceiptItem` objects:
   - `temp_id`: Unique client UUID.
   - `product_id`: Number (linked to catalog `Product`).
@@ -557,7 +557,7 @@ File additions and modifications span infrastructure configuration, the Python b
 * **Scope**: Unified Draft State Context (`ReceiptWorkbenchProvider`) with `localStorage` & `IndexedDB` Autosave.
 * **Rationale**: Preserve draft state across Grid and Card Stream toggles, tab switches, and reloads (subject to a 300ms `localStorage` debounce).
 * **Changes**:
-  - Persist structured draft metadata and items under `localStorage` key `'firefly_receipt_draft'` (300ms debounce; flush before sign-in and persist assigned receipt IDs immediately). Check the last stored snapshot before overwriting changes from another tab and ask before reloading the saved copy. Track reads and writes of the binary attachment in `IndexedDB` under `'draft_receipt_file'` via `idb-keyval`.
+  - Persist structured draft metadata and items under `localStorage` key `'firefly_receipt_draft'` (300ms debounce; flush before sign-in and persist assigned receipt IDs immediately). Compare the last stored snapshot before writing so a pending save cannot replace a newer receipt ID. On sign-in, block reload on storage failure and ask before discarding conflicting edits. Track reads and writes of the binary attachment in `IndexedDB` under `'draft_receipt_file'` via `idb-keyval`.
   - State: `storeId`, `purchaseDate`, `targetTotal`, `basketDiscount`, `notes`, `sourceAccountId`, `paymentMode`, `voucherAccountId`, `voucherCount`, `voucherUnitValue`, `draftItems`, `savedReceiptId` (prevents re-calling `create()` on Firefly/upload retries), `activeMode` (`'grid' | 'stream'`, defaulting to `'stream'` below `768px` width and `'grid'` otherwise, user-toggleable at any width), `attachedFile`, and `stores` (loaded for `selectedStore` lookup).
   - Actions: `addItem(item: Omit<DraftReceiptItem, 'temp_id' | 'line_total'>)`, `updateItem(tempId, updates)`, `removeItem(tempId)`, `setAttachedFile(file | null)`, `setSavedReceiptId(id | null)`, `clearDraft()` (resets state, deletes `'firefly_receipt_draft'`, and runs `del('draft_receipt_file')`), `setActiveMode(mode)`.
   - Derived values (integer-cent rounded via `Math.round(v * 100) / 100`):

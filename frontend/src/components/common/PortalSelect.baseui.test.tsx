@@ -34,7 +34,7 @@ describe('Base UI Dialog / Drawer + PortalSelect verification spike', () => {
     }
   });
 
-  it('exposes the highlighted option and commits it with Space, skipping disabled options', () => {
+  it('tracks the active portal option across disabled choices and clears it on selection', () => {
     const change = mock(() => {});
     render(
       <PortalSelect
@@ -50,12 +50,12 @@ describe('Base UI Dialog / Drawer + PortalSelect verification spike', () => {
       />
     );
     const trigger = screen.getByRole('combobox', { name: 'Unit' });
-    fireEvent.keyDown(trigger, { key: 'Enter' });
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
     const active = () => document.getElementById(trigger.getAttribute('aria-activedescendant') ?? '');
     expect(active()?.textContent).toBe('Kilograms');
     fireEvent.keyDown(trigger, { key: 'ArrowDown' });
     expect(active()?.textContent).toBe('Litres');
-    fireEvent.keyDown(trigger, { key: ' ' });
+    fireEvent.keyDown(trigger, { key: 'Enter' });
     expect(change).toHaveBeenCalledWith('l');
     expect(screen.queryByRole('listbox')).toBeNull();
     expect(trigger.hasAttribute('aria-activedescendant')).toBe(false);

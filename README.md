@@ -9,7 +9,7 @@ A companion web application for **Firefly III** to track SKU-level product price
 1. **Receipt Workbench & Computed Totals**:
    - Dual-mode (spreadsheet-style tabular grid or card stream) receipt entry with real-time computed receipt total from line items and basket discount.
    - Portal-rendered type-ahead item lookup (`ProductCombobox`) with inline canonical item creation (`ItemEditorModal`), requiring only item, quantity/weight, and unit or total price per row.
-   - Built-in receipt image attachment preview and local draft autosave in browser storage. If another tab changes the stored draft, review your unsaved edits before choosing **Reload saved draft**; the app does not merge the two copies.
+   - Built-in receipt image attachment preview and local draft autosave in browser storage.
    - 1-click push to Firefly III expanding `N` packaged units into `N` uniform Firefly splits with canonical description, linear Firefly category, and expanded tags (plus optional meal voucher splits).
 
 2. **Accounts & Chains (Classification, Multi-Types, Sector Tagging & Asset Accounts)**:
@@ -47,6 +47,8 @@ A companion web application for **Firefly III** to track SKU-level product price
 ### Browser storage
 
 Only categories, tags and tag relationships are restored from the local query cache (snapshots up to 24 hours old). Accounts, balances, people and product searches need a network connection after a reload. Receipt drafts and their attachments are saved separately so they survive sign-in. Clearing site data also deletes unsaved drafts and attachments.
+
+**Sign in again** saves pending receipt edits before reloading. If storage fails, free up space and retry. If another tab changed the saved receipt, cancel the prompt to review your edits or confirm to reload the saved copy and discard this tab's changes.
 
 The bundled Nginx proxy sends `Cache-Control: no-store` for API responses and `Referrer-Policy: no-referrer` for all pages. Bookmarked filters and searches are still part of the URL and browser history.
 

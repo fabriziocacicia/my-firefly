@@ -130,7 +130,6 @@ export const ExpenseAccountsTab: React.FC<ExpenseAccountsTabProps> = ({
           <Search className="absolute left-3 top-2.5 w-4 h-4 text-slate-400" />
           <input
             type="text"
-            aria-label="Search expense accounts"
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Search by name, chain, business type, or category..."
@@ -144,7 +143,6 @@ export const ExpenseAccountsTab: React.FC<ExpenseAccountsTabProps> = ({
             {FILTER_OPTIONS.map((opt) => (
               <button
                 key={opt.key}
-                aria-pressed={filter === opt.key}
                 onClick={() => onFilterChange(opt.key)}
                 className={`px-2.5 py-1.5 rounded-md transition ${
                   filter === opt.key
@@ -186,11 +184,11 @@ export const ExpenseAccountsTab: React.FC<ExpenseAccountsTabProps> = ({
       </div>
 
       {loading ? (
-        <div className="py-16 text-center text-slate-600 text-sm">
+        <div className="py-16 text-center text-slate-400 text-sm">
           Loading expense accounts from Firefly III...
         </div>
       ) : filteredAccounts.length === 0 ? (
-        <div className="py-16 text-center text-slate-600 text-sm bg-white border border-slate-200 rounded-xl mt-6">
+        <div className="py-16 text-center text-slate-400 text-sm bg-white border border-slate-200 rounded-xl mt-6">
           No accounts match the current search or filter.
         </div>
       ) : viewMode === 'grid' ? (

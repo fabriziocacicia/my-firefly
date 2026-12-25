@@ -176,6 +176,33 @@ describe('TanStack Router & React Query integration', () => {
     expect(uploads).toEqual(['/api/v1/receipts/12/attachments', '/api/v1/receipts/12/attachments']);
   });
 
+  it('keeps pending edits on a failed sign-in flush and retries before reloading', async () => {
+    mockBaseApi();
+    spyOn(console, 'error').mockImplementation(() => {});
+    const reload = spyOn(window.location, 'reload').mockImplementation(() => {});
+    render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />);
+    const notes = await screen.findByPlaceholderText<HTMLInputElement>('Optional slip note...');
+    act(() => notifySessionExpired());
+    const signIn = screen.getByRole('button', { name: 'Sign in again' });
+    const original = window.localStorage.setItem;
+    Object.defineProperty(window.localStorage, 'setItem', {
+      configurable: true,
+      value: () => { throw new DOMException('Storage full', 'QuotaExceededError'); },
+    });
+    try {
+      fireEvent.change(notes, { target: { value: 'Pending edit' } });
+      fireEvent.click(signIn);
+      expect(reload).not.toHaveBeenCalled();
+      expect(notes.value).toBe('Pending edit');
+      expect(screen.getByRole('alert').textContent).toContain('Could not save your receipt draft');
+    } finally {
+      Object.defineProperty(window.localStorage, 'setItem', { configurable: true, value: original });
+    }
+    fireEvent.click(signIn);
+    expect(window.localStorage.getItem('firefly_receipt_draft')).toContain('Pending edit');
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
   it('does not overwrite a receipt ID from another tab during autosave or sign-in', async () => {
     mockBaseApi();
     const key = 'firefly_receipt_draft';
@@ -200,58 +227,6 @@ describe('TanStack Router & React Query integration', () => {
     expect(JSON.parse(window.localStorage.getItem(key)!).savedReceiptId).toBe(12);
   });
 
-  it('reports a failed autosave until the next successful draft write', async () => {
-    mockBaseApi();
-    spyOn(console, 'error').mockImplementation(() => {});
-    render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />);
-    const notes = await screen.findByPlaceholderText('Optional slip note...');
-    const original = window.localStorage.setItem;
-    const store = mock(() => {
-      throw new DOMException('Storage full', 'QuotaExceededError');
-    });
-    Object.defineProperty(window.localStorage, 'setItem', { configurable: true, value: store });
-    try {
-      fireEvent.change(notes, { target: { value: 'Unsaved' } });
-      await waitFor(() => expect(store).toHaveBeenCalled());
-      expect(screen.queryByText(/autosaved locally/)).toBeNull();
-      expect(screen.getByText(/Could not save your receipt draft/)).toBeTruthy();
-    } finally {
-      Object.defineProperty(window.localStorage, 'setItem', { configurable: true, value: original });
-    }
-    fireEvent.change(notes, { target: { value: 'Saved' } });
-    await screen.findByText(/autosaved locally/);
-    expect(window.localStorage.getItem('firefly_receipt_draft')).toContain('Saved');
-  });
-
-  it('protects a replacement attachment even if another tab changed no receipt fields', async () => {
-    window.localStorage.setItem('firefly_receipt_draft', JSON.stringify({
-      fireflyAccountId: 3, storeName: 'Coop', draftItems: [receiptItem],
-    }));
-    const posts: string[] = [];
-    mockBaseApi((url, init) => {
-      if (init?.method === 'POST') {
-        posts.push(url);
-        return Response.json({ id: 12, items: [receiptItem] });
-      }
-    });
-    const first = new File(['A'], 'slip.pdf', { type: 'application/pdf' });
-    const next = new File(['B'], 'slip.pdf', { type: 'application/pdf' });
-    spyOn(storage, 'get').mockResolvedValue(first);
-    spyOn(storage, 'del').mockResolvedValue(undefined);
-    const write = spyOn(storage, 'set').mockResolvedValue(undefined);
-    const open = () => render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />).container;
-    const older = within(open());
-    const newer = open();
-    await older.findByText(first.name);
-    fireEvent.click(await within(newer).findByTitle('Remove attachment'));
-    await waitFor(() => expect(newer.querySelector<HTMLInputElement>('input[type="file"]')?.disabled).toBe(false));
-    fireEvent.change(newer.querySelector('input[type="file"]')!, { target: { files: [next] } });
-    await waitFor(() => expect(write).toHaveBeenCalledWith('draft_receipt_file', next));
-    fireEvent.click(older.getByRole('button', { name: 'Save Receipt Locally' }));
-    expect(posts).toEqual([]);
-    expect(older.getByRole('button', { name: 'Reload saved draft' })).toBeTruthy();
-  });
-
   it('does not discard an attachment if IndexedDB fails to open during recovery', async () => {
     mockBaseApi();
     spyOn(console, 'error').mockImplementation(() => {});
@@ -271,14 +246,9 @@ describe('TanStack Router & React Query integration', () => {
     spyOn(storage, 'set').mockReturnValue(write.promise);
     const reload = spyOn(window.location, 'reload').mockImplementation(() => {});
     const { container } = render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />);
-    const attach = await screen.findByRole('button', { name: /Attach Receipt Photo or PDF/ });
-    const notes = screen.getByRole('textbox', { name: 'Notes' });
-    const picker = container.querySelector<HTMLInputElement>('input[type="file"]')!;
-    const openPicker = spyOn(picker, 'click').mockImplementation(() => {});
-    fireEvent.click(attach);
-    expect(openPicker).toHaveBeenCalledTimes(1);
+    const notes = await screen.findByPlaceholderText('Optional slip note...');
     const file = new File(['receipt'], 'receipt.pdf', { type: 'application/pdf' });
-    fireEvent.change(picker, { target: { files: [file] } });
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
     await screen.findByText(file.name);
     act(() => notifySessionExpired());
     const signIn = screen.getByRole<HTMLButtonElement>('button', { name: 'Sign in again' });

@@ -114,7 +114,7 @@ cd frontend && bun --bun run dev
   }
   ```
   - Ensures `956 × 440` landscape iPhone 16 Pro Max **never** activates desktop sidebar/rail or `14px` inputs over the mobile shell.
-- **Anti-Auto-Zoom Inputs (iOS WebKit):** M2 applies `font-size: 16px` under `@media (pointer: coarse)` to text-entry fields, selects and textareas, keeping compact `12px–14px` desktop inputs. Use `inputMode="decimal"` for prices and weights and `inputMode="numeric"` for whole counts.
+- **Anti-Auto-Zoom Inputs (iOS WebKit):** Apply `font-size: 16px` under `@media (pointer: coarse)` globally to `input`, `select`, and `textarea` (leaving crisp `12px–14px` sizing for dense desktop tables under `@media (hover: hover) and (pointer: fine)`). Use `inputMode="decimal"` on price/quantity numeric inputs.
 - **Viewport Units & Safe Areas:** Use `dvh`/`svh` instead of `vh`, and apply `env(safe-area-inset-top)`, `env(safe-area-inset-bottom)`, `env(safe-area-inset-left)`, and `env(safe-area-inset-right)` across **both `prod` and `dev`** shells and drawers so Dynamic Island, home indicator, and landscape cutouts never clip UI.
 
 ### 4.2 Code-Based Route Tree, URL Search Params & Per-Section Memory
@@ -184,7 +184,7 @@ Grounded in the live `prod` probe recorded in [#123](https://github.com/fabrizio
   - In `m2`: add `COPY public ./public` to the builder stage so PNG icons and `manifest.webmanifest` ship inside the GHCR `linux/arm64` image.
 - **`frontend/nginx.conf`:**
   - Include MIME mapping for `.webmanifest` → `application/manifest+json`.
-  - Set all response headers at server scope with `always` so child locations and error pages inherit them. CSP restricts scripts to the same origin, permits `data:` icons and `blob:` receipt previews, and blocks framing. Send `nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer` to keep search terms out of referrer headers.
+  - Set response headers at server scope with `always` so child locations and error pages inherit them. Send `Referrer-Policy: no-referrer` to keep search terms out of referrer headers.
   - Map status and URI to `Cache-Control`. Default to `no-cache` (including HTML, the manifest and missing assets). Use `public, max-age=31536000, immutable` only for `/assets/` responses with status 200, 206 or 304.
   - `location ~* \.(png|svg|ico)$`: `try_files $uri =404;`.
   - `location ^~ /api/`: send `Cache-Control: no-store` instead of any upstream cache policy, including on errors and attachment requests. Preserve `proxy_http_version 1.1; proxy_set_header Connection ""; proxy_buffering off;` for SSE streaming.

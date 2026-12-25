@@ -471,7 +471,6 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
               <input
                 type="text"
-                aria-label="Search items by name"
                 value={search}
                 onChange={e => handleSearchChange(e.target.value)}
                 placeholder="Search items by name..."
@@ -480,7 +479,6 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
             </div>
             {allItemCategories.length > 0 && (
               <select
-                aria-label="Filter items by category"
                 value={selectedCategory || ''}
                 onChange={e => updateFilters({ cat: e.target.value || undefined })}
                 className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm"
@@ -499,7 +497,6 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
           <div className="flex items-center space-x-2 overflow-x-auto pb-1">
             <button
               type="button"
-              aria-pressed={selectedTagId === null}
               onClick={() => updateFilters({ tagIds: undefined })}
               className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition ${
                 selectedTagId === null
@@ -513,7 +510,6 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
               <button
                 key={tag.id}
                 type="button"
-                aria-pressed={selectedTagId === tag.id}
                 onClick={() =>
                   updateFilters({ tagIds: selectedTagId === tag.id ? undefined : [tag.id] })
                 }
@@ -531,12 +527,12 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
           {/* Product Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {items.isPending && (
-              <div className="col-span-full py-12 text-center text-slate-600">
+              <div className="col-span-full py-12 text-center text-slate-400">
                 Loading catalog...
               </div>
             )}
             {items.data?.length === 0 && (
-              <div className="col-span-full py-12 text-center text-slate-600 text-sm">
+              <div className="col-span-full py-12 text-center text-slate-400 text-sm">
                 No items match yet. Click &quot;New Item&quot; or link historical entries from{' '}
                 <button
                   type="button"
