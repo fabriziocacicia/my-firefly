@@ -20,6 +20,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "httpx2>=2.0.0,<3.0.0",
+    "hypothesis>=6.179.0",
     "pytest>=8.0.0,<10.0.0",
 ]
 
