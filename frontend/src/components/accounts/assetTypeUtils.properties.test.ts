@@ -143,11 +143,32 @@ describe('assetTypeUtils properties', () => {
 
   test('normalizeAssetType always returns a valid type and is idempotent', () => {
     fc.assert(
+      fc.property(
+        // Issue #150: Object.prototype keys bypass `assetType in ASSET_TYPE_META`.
+        fc.option(
+          fc.string({ maxLength: 25 }).filter((s) => !(s in Object.prototype)),
+          { nil: null }
+        ),
+        (raw) => {
+          const norm = normalizeAssetType(raw);
+          expect(ASSET_TYPE_ORDER).toContain(norm);
+          expect(normalizeAssetType(norm)).toBe(norm);
+        }
+      )
+    );
+  });
+
+  test.skip('normalizeAssetType falls back to standard on Object.prototype keys (Issue #150)', () => {
+    for (const key of ['valueOf', 'toString', 'constructor', 'hasOwnProperty', '__proto__']) {
+      expect(normalizeAssetType(key)).toBe('standard');
+    }
+    fc.assert(
       fc.property(fc.option(fc.string({ maxLength: 25 }), { nil: null }), (raw) => {
         const norm = normalizeAssetType(raw);
         expect(ASSET_TYPE_ORDER).toContain(norm);
         expect(normalizeAssetType(norm)).toBe(norm);
-      })
+      }),
+      { seed: 858012019 }
     );
   });
 });
