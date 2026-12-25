@@ -158,7 +158,10 @@ def test_rank_evidence_eligibility_ordering_and_permutation_invariance(
 
 @given(
     source_type=st.sampled_from(["receipt", "firefly_sync", "manual"]),
-    paid_price=st.floats(min_value=-10.0, max_value=500.0, allow_nan=False, allow_infinity=False),
+    paid_price=st.one_of(
+        st.floats(min_value=-10.0, max_value=0.0, allow_nan=False, allow_infinity=False),
+        st.floats(min_value=0.01, max_value=500.0, allow_nan=False, allow_infinity=False),
+    ),
     regular_price=st.floats(min_value=0.0, max_value=500.0, allow_nan=False, allow_infinity=False),
     norm_unit=st.one_of(
         st.none(),

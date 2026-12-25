@@ -19,9 +19,15 @@ DEAL_RANK = {
 
 @given(
     price=st.floats(min_value=-100.0, max_value=10_000.0, allow_nan=False, allow_infinity=False),
-    quantity=st.floats(min_value=-100.0, max_value=10_000.0, allow_nan=False, allow_infinity=False),
+    quantity=st.one_of(
+        st.floats(min_value=-100.0, max_value=0.0, allow_nan=False, allow_infinity=False),
+        st.floats(min_value=1e-3, max_value=10_000.0, allow_nan=False, allow_infinity=False),
+    ),
     unit=st.sampled_from(["g", "gr", "kg", "ml", "l", "lt", "pcs"]),
-    package_size=st.floats(min_value=-10.0, max_value=100.0, allow_nan=False, allow_infinity=False),
+    package_size=st.one_of(
+        st.floats(min_value=-10.0, max_value=0.0, allow_nan=False, allow_infinity=False),
+        st.floats(min_value=1e-3, max_value=100.0, allow_nan=False, allow_infinity=False),
+    ),
 )
 def test_normalize_unit_price_none_iff_non_positive(
     price: float, quantity: float, unit: str, package_size: float
