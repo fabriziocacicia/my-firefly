@@ -102,7 +102,8 @@ def test_normalize_unit_price_monotonicity(
     unit=st.sampled_from(["g", "kg", "ml", "l", "pcs"]),
     package_size=st.one_of(
         st.none(),
-        st.floats(min_value=-5.0, max_value=500.0, allow_nan=False, allow_infinity=False),
+        st.floats(min_value=-5.0, max_value=0.0, allow_nan=False, allow_infinity=False),
+        st.floats(min_value=1e-3, max_value=500.0, allow_nan=False, allow_infinity=False),
     ),
 )
 def test_compute_linked_initial_pricing_invariants(

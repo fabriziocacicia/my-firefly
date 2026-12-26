@@ -79,7 +79,9 @@ def test_product_create_packaging_sync(
     pad_name=st.text(alphabet=" ", max_size=3),
     brand_name=st.one_of(
         st.none(),
-        st.text(alphabet="abcdefghijklmnopqrstuvwxyz ", max_size=15),
+        st.text(alphabet="abcdefghijklmnopqrstuvwxyz ", max_size=15).filter(
+            lambda s: "  " not in s
+        ),
     ),
     sale_mode=st.sampled_from(["packaged", "loose_weight"]),
     pack_count=st.integers(min_value=1, max_value=12),

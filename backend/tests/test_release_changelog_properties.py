@@ -23,7 +23,7 @@ _SAFE_LINE = st.text(
     alphabet="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -.,:()/`",
     min_size=1,
     max_size=40,
-).filter(lambda s: not s.startswith("## ["))
+)
 
 
 @given(

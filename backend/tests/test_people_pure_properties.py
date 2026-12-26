@@ -1,3 +1,5 @@
+import re
+
 from fastapi import HTTPException
 from hypothesis import given, strategies as st
 import pytest
@@ -72,12 +74,12 @@ def test_extract_person_candidate_name_never_returns_blank(
     if candidate is not None:
         assert candidate != ""
         assert candidate == candidate.strip(" :-")
-    if account_type == PersonAccountType.LIABILITY and not raw.strip().lower().startswith(
-        ("iou:", "iou ")
+    if account_type == PersonAccountType.LIABILITY and not re.match(
+        r"^iou(?::|\s)", raw.strip(), re.IGNORECASE
     ):
         assert candidate is None
-    if account_type == PersonAccountType.REVENUE and not raw.strip().lower().startswith(
-        ("margins:", "margins ")
+    if account_type == PersonAccountType.REVENUE and not re.match(
+        r"^margins(?::|\s)", raw.strip(), re.IGNORECASE
     ):
         assert candidate is None
 

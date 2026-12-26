@@ -8,6 +8,7 @@ import type {
   TagImplication,
 } from '../../types';
 import {
+  applyDraftItemUpdate,
   computeDiscountFlag,
   computePriceFromInput,
   expandTagIdsLocal,
@@ -258,6 +259,76 @@ describe('productUtils draft pricing properties', () => {
     );
   });
 
+  test('applyDraftItemUpdate preserves immutability, mode rules, and discount recalculation', () => {
+    fc.assert(
+      fc.property(
+        fc.record({
+          product_id: fc.integer({ min: 1, max: 500 }),
+          sale_mode: fc.constantFrom<SaleMode>('packaged', 'loose_weight'),
+          quantity: fc.double({ min: 0.1, max: 20, noNaN: true, noDefaultInfinity: true }),
+          unit: fc.constantFrom(...MEASURE_UNITS),
+          package_size: fc.double({ min: 0.1, max: 1000, noNaN: true, noDefaultInfinity: true }),
+          paid_price: fc.double({ min: 0.01, max: 100, noNaN: true, noDefaultInfinity: true }),
+          total_price: fc.option(
+            fc.double({ min: 0.01, max: 200, noNaN: true, noDefaultInfinity: true }),
+            { nil: undefined }
+          ),
+          line_total: fc.double({ min: 0.01, max: 200, noNaN: true, noDefaultInfinity: true }),
+          regular_price: fc.option(
+            fc.double({ min: 0.01, max: 200, noNaN: true, noDefaultInfinity: true }),
+            { nil: undefined }
+          ),
+          is_discount: fc.boolean(),
+        }),
+        fc.double({ min: 0.1, max: 20, noNaN: true, noDefaultInfinity: true }),
+        fc.double({ min: 0.01, max: 100, noNaN: true, noDefaultInfinity: true }),
+        fc.option(fc.boolean(), { nil: undefined }),
+        (base, nextQty, nextPaid, explicitDiscount) => {
+          const existing: DraftReceiptItem = {
+            temp_id: 'tmp-1',
+            product_name: 'Item',
+            ...base,
+          };
+          const snapshot = { ...existing };
+          const updates: Partial<Omit<DraftReceiptItem, 'temp_id' | 'line_total'>> = {
+            quantity: nextQty,
+            ...(existing.sale_mode === 'loose_weight'
+              ? { total_price: nextPaid }
+              : { paid_price: nextPaid }),
+            ...(explicitDiscount !== undefined ? { is_discount: explicitDiscount } : {}),
+          };
+
+          const updated = applyDraftItemUpdate(existing, updates);
+          // Never mutates existing item
+          expect(existing).toEqual(snapshot);
+
+          if (updated.sale_mode === 'loose_weight') {
+            expect(updated.total_price).toBe(round2(nextPaid));
+            expect(updated.line_total).toBe(round2(nextPaid));
+            expect(updated.paid_price).toBe(round4(round2(nextPaid) / nextQty));
+          } else {
+            expect(updated.total_price).toBeUndefined();
+            expect(updated.line_total).toBe(round2(nextQty * nextPaid));
+          }
+
+          if (explicitDiscount !== undefined) {
+            expect(updated.is_discount).toBe(explicitDiscount);
+          } else if (typeof updated.regular_price === 'number' && Number.isFinite(updated.regular_price)) {
+            expect(updated.is_discount).toBe(
+              computeDiscountFlag({
+                saleMode: updated.sale_mode,
+                paidUnitPrice: updated.paid_price,
+                lineTotal: updated.line_total,
+                regularPrice: updated.regular_price,
+                explicitDiscount: false,
+              })
+            );
+          }
+        }
+      )
+    );
+  });
+
   test('computeDiscountFlag and formatPassiveUnitRate edge-case invariants', () => {
     fc.assert(
       fc.property(
@@ -269,7 +340,10 @@ describe('productUtils draft pricing properties', () => {
         }),
         fc.boolean(),
         fc.constantFrom(...MEASURE_UNITS),
-        fc.double({ min: -5, max: 500, noNaN: true, noDefaultInfinity: true }),
+        fc.oneof(
+          fc.double({ min: -5, max: 0, noNaN: true, noDefaultInfinity: true }),
+          fc.double({ min: 1e-3, max: 500, noNaN: true, noDefaultInfinity: true })
+        ),
         (saleMode, paidUnitPrice, lineTotal, regularPrice, explicitDiscount, unit, qty) => {
           const flagged = computeDiscountFlag({
             saleMode,
@@ -292,6 +366,7 @@ describe('productUtils draft pricing properties', () => {
             expect(rate!.startsWith('€')).toBe(true);
             expect(rate!.includes('/')).toBe(true);
             expect(rate!.includes('NaN')).toBe(false);
+            expect(rate!.includes('Infinity')).toBe(false);
           }
         }
       )

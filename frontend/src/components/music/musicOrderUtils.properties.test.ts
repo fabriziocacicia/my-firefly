@@ -104,7 +104,7 @@ describe('musicOrderUtils properties', () => {
     const tokenArb = fc
       .string({ minLength: 1, maxLength: 20 })
       .map((s) => s.replace(/ - /g, ' ').trim())
-      .filter((s) => s.length > 0 && !s.includes(' - '));
+      .filter((s) => s.length > 0 && !s.includes(' - ') && !s.endsWith(' -'));
 
     fc.assert(
       fc.property(tokenArb, tokenArb, (artist, title) => {

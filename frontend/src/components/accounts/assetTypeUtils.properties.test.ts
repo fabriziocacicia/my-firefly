@@ -118,6 +118,32 @@ describe('assetTypeUtils properties', () => {
     );
   });
 
+  test('computeAssetBalanceSummary isolates include_net_worth: false from grandTotals while updating categorized buckets', () => {
+    fc.assert(
+      fc.property(
+        fc.array(accountArb(), { maxLength: 15 }),
+        fc.array(
+          accountArb({ active: true, includeNetWorth: false, categorizedOnly: true }),
+          { minLength: 1, maxLength: 8 }
+        ),
+        (baseAccounts, excludedExtras) => {
+          const base = computeAssetBalanceSummary(baseAccounts);
+          const combined = computeAssetBalanceSummary([...baseAccounts, ...excludedExtras]);
+
+          expect(combined.totalActiveCount).toBe(base.totalActiveCount);
+          expect(combined.grandTotals).toEqual(base.grandTotals);
+
+          const baseTotalCatCount = base.categorized.reduce((sum, b) => sum + b.activeCount, 0);
+          const combinedTotalCatCount = combined.categorized.reduce(
+            (sum, b) => sum + b.activeCount,
+            0
+          );
+          expect(combinedTotalCatCount).toBe(baseTotalCatCount + excludedExtras.length);
+        }
+      )
+    );
+  });
+
   test('formatAssetMoney and formatCents never produce NaN, Infinity, or negative zero', () => {
     fc.assert(
       fc.property(

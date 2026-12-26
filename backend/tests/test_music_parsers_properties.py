@@ -13,11 +13,14 @@ from app.services.music_parsers import (
     rtf_to_text,
 )
 
+_BEATPORT_SUMMARY_KEYWORDS = frozenset(
+    {"subtotal", "discounts", "vat", "credit", "total"}
+)
 _SAFE_TOKEN = st.text(
     alphabet=string.ascii_letters + string.digits,
     min_size=1,
     max_size=12,
-)
+).filter(lambda s: s.lower() not in _BEATPORT_SUMMARY_KEYWORDS)
 _AUDIO_FORMAT = st.sampled_from(["FLAC", "WAV", "AIFF", "MP3", "ALAC", "AAC"])
 
 

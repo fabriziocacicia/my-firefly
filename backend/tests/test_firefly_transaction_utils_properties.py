@@ -64,8 +64,8 @@ def test_parse_transaction_date_and_time_fuzz_safe(raw: str) -> None:
 
     parsed_time = parse_transaction_time(raw)
     if parsed_time is not None:
-        parsed = time.fromisoformat(parsed_time)
-        assert parsed.isoformat() == parsed_time
+        assert len(parsed_time) == 8
+        assert isinstance(time.fromisoformat(parsed_time), time)
 
 
 @given(cents=st.integers(min_value=-10_000_000, max_value=10_000_000))
