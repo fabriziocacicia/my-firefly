@@ -68,6 +68,33 @@ const receiptItem = {
 };
 
 describe('TanStack Router & React Query integration', () => {
+  it.each([
+    ['Tabular Data Grid', 'Type item name...'],
+    ['Card Stream', 'Search or create item...'],
+  ])('can cancel opening the item editor and reuse the typed name in %s', async (mode, placeholder) => {
+    mockBaseApi(url => {
+      if (url === '/api/v1/products/brands' || url === '/api/v1/firefly/categories') return Response.json([]);
+    });
+    render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />);
+    fireEvent.click(await screen.findByRole('button', { name: mode }));
+    const input = screen.getByPlaceholderText(placeholder);
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: 'Pear' } });
+    fireEvent.mouseDown(screen.getByRole('option', { name: /New Item: "Pear"/ }));
+    expect(screen.getByRole('status').textContent).toContain('Loading item editor');
+    fireEvent.keyDown(input, { key: 'Escape' });
+    await act(async () => { await import('./components/catalog/ItemEditorModal'); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    fireEvent.mouseDown(screen.getByRole('option', { name: /New Item: "Pear"/ }));
+    const dialog = await screen.findByRole('dialog');
+    const name = await within(dialog).findByDisplayValue('Pear');
+    expect(document.activeElement).toBe(name);
+    fireEvent.keyDown(name, { key: 'Escape' });
+    expect(document.activeElement).toBe(input);
+  });
+
   it('starts a usable product request when returning to an interrupted catalog load', async () => {
     const signals: AbortSignal[] = [];
     mockBaseApi((url, init) => {

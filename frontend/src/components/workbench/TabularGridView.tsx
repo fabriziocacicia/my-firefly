@@ -2,8 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Plus, Tag, Trash2 } from 'lucide-react';
 import { DraftItemInput, useReceiptWorkbench } from '../../context/ReceiptWorkbenchContext';
 import { DraftReceiptItem, MeasureUnit, Product } from '../../types';
-import { ItemEditorModal } from '../catalog/ItemEditorModal';
-import { ProductCombobox } from './ProductCombobox';
+import { ProductCombobox, type NewItemEditor } from './ProductCombobox';
 import {
   PriceInputMode,
   computeDiscountFlag,
@@ -104,8 +103,7 @@ export const TabularGridView: React.FC = () => {
   const [isDiscount, setIsDiscount] = useState(false);
 
   const [comboboxOpen, setComboboxOpen] = useState(false);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [modalInitialName, setModalInitialName] = useState('');
+  const [editor, setEditor] = useState<NewItemEditor | null>(null);
   const [lastCreatedProduct, setLastCreatedProduct] = useState<Product | null>(null);
   const [activeRowError, setActiveRowError] = useState<string | null>(null);
 
@@ -408,10 +406,7 @@ export const TabularGridView: React.FC = () => {
                   onClearSelection={() => {
                     setSelectedProduct(null);
                   }}
-                  onRequestCreate={initialName => {
-                    setModalInitialName(initialName);
-                    setModalOpen(true);
-                  }}
+                  onRequestCreate={setEditor}
                   inputRef={productInputRef}
                   placeholder="Type item name..."
                   onDropdownOpenChange={setComboboxOpen}
@@ -563,15 +558,17 @@ export const TabularGridView: React.FC = () => {
         to commit the row.
       </p>
 
-      <ItemEditorModal
-        isOpen={modalOpen}
-        initialName={modalInitialName}
-        onClose={() => setModalOpen(false)}
-        onSaved={created => {
-          setLastCreatedProduct(created);
-          applyProductToActiveRow(created);
-        }}
-      />
+      {editor && (
+        <editor.ItemEditorModal
+          isOpen
+          initialName={editor.initialName}
+          onClose={() => setEditor(null)}
+          onSaved={created => {
+            setLastCreatedProduct(created);
+            applyProductToActiveRow(created);
+          }}
+        />
+      )}
     </div>
   );
 };

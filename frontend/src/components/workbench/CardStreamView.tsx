@@ -2,8 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Check, Pencil, Plus, ReceiptText, Trash2, X } from 'lucide-react';
 import { DraftItemInput, useReceiptWorkbench } from '../../context/ReceiptWorkbenchContext';
 import { DraftReceiptItem, MeasureUnit, Product, SaleMode } from '../../types';
-import { ItemEditorModal } from '../catalog/ItemEditorModal';
-import { ProductCombobox } from './ProductCombobox';
+import { ProductCombobox, type NewItemEditor } from './ProductCombobox';
 import {
   PriceInputMode,
   computeDiscountFlag,
@@ -37,8 +36,7 @@ export const CardStreamView: React.FC = () => {
   const [isDiscount, setIsDiscount] = useState(false);
 
   const [comboboxOpen, setComboboxOpen] = useState(false);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [modalInitialName, setModalInitialName] = useState('');
+  const [editor, setEditor] = useState<NewItemEditor | null>(null);
   const [lastCreatedProduct, setLastCreatedProduct] = useState<Product | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -227,10 +225,7 @@ export const CardStreamView: React.FC = () => {
               setCategoryName(undefined);
               setEffectiveTagNames([]);
             }}
-            onRequestCreate={initialName => {
-              setModalInitialName(initialName);
-              setModalOpen(true);
-            }}
+            onRequestCreate={setEditor}
             inputRef={productInputRef}
             placeholder="Search or create item..."
             inputClassName="min-h-[44px]"
@@ -487,15 +482,17 @@ export const CardStreamView: React.FC = () => {
         )}
       </div>
 
-      <ItemEditorModal
-        isOpen={modalOpen}
-        initialName={modalInitialName}
-        onClose={() => setModalOpen(false)}
-        onSaved={created => {
-          setLastCreatedProduct(created);
-          applyProductSelection(created);
-        }}
-      />
+      {editor && (
+        <editor.ItemEditorModal
+          isOpen
+          initialName={editor.initialName}
+          onClose={() => setEditor(null)}
+          onSaved={created => {
+            setLastCreatedProduct(created);
+            applyProductSelection(created);
+          }}
+        />
+      )}
     </div>
   );
 };

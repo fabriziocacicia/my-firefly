@@ -3,6 +3,7 @@ import {
   Outlet,
   RouterProvider,
   createBrowserHistory,
+  createLazyRoute,
   createMemoryHistory,
   createRootRoute,
   createRoute,
@@ -23,9 +24,7 @@ import type {
 } from './pages/AccountsAndChainsPage';
 import { AlVoloPage } from './pages/AlVoloPage';
 import type { CatalogRouteSearch, CatalogTab } from './pages/CatalogPage';
-import { MusicOrdersPage } from './pages/MusicOrdersPage';
 import { ReceiptWorkbenchPage } from './pages/ReceiptWorkbenchPage';
-import { WorkflowsPage } from './pages/WorkflowsPage';
 import { isMobileShellViewport } from './lib/viewport';
 import {
   getSectionFromPathname,
@@ -253,20 +252,24 @@ function AccountsRouteView({ tab }: { tab: AccountsRouteTab }) {
   );
 }
 
-function MusicRouteView() {
-  const router = useRouter();
-  const tab = useLocation({ select: location => location.pathname.startsWith('/music/history') ? 'history' : 'new' });
-  return (
-    <MusicOrdersPage
-      activeSubTab={tab}
-      onSubTabChange={(nextTab) => {
-        router.navigate({ to: `/music/${nextTab}` });
-      }}
-      onNavigateToAccounts={() => {
-        router.navigate({ from: '/', to: '/accounts/expenses' });
-      }}
-    />
-  );
+async function loadMusicRoute() {
+  const { MusicOrdersPage } = await import('./pages/MusicOrdersPage');
+  function MusicRouteView() {
+    const router = useRouter();
+    const tab = useLocation({ select: location => location.pathname.startsWith('/music/history') ? 'history' : 'new' });
+    return (
+      <MusicOrdersPage
+        activeSubTab={tab}
+        onSubTabChange={(nextTab) => {
+          router.navigate({ to: `/music/${nextTab}` });
+        }}
+        onNavigateToAccounts={() => {
+          router.navigate({ from: '/', to: '/accounts/expenses' });
+        }}
+      />
+    );
+  }
+  return createLazyRoute('/music')({ component: MusicRouteView });
 }
 
 function AlVoloRouteView() {
@@ -315,10 +318,14 @@ export function createAppRouter(history?: RouterHistory) {
     component: ReceiptWorkbenchPage,
   });
 
+  // Don't hold the loading indicator for the router's default 500 ms once a chunk is ready.
   const workflowsRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/workflows',
-    component: WorkflowsPage,
+    pendingMinMs: 0,
+  }).lazy(async () => {
+    const { WorkflowsPage } = await import('./pages/WorkflowsPage');
+    return createLazyRoute('/workflows')({ component: WorkflowsPage });
   });
 
   const catalogIndexRoute = createRoute({
@@ -412,8 +419,8 @@ export function createAppRouter(history?: RouterHistory) {
   const musicRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/music',
-    component: MusicRouteView,
-  });
+    pendingMinMs: 0,
+  }).lazy(loadMusicRoute);
 
   const musicIndexRoute = createRoute({
     getParentRoute: () => musicRoute,

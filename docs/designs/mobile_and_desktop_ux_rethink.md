@@ -128,6 +128,7 @@ cd frontend && bun --bun run dev
   - `/workflows` — Full Quick Workflows (`Shared Subscriptions` + `Meal Voucher Splitter`).
   - `/music` (redirects `replace: true` → `/music/new`), `/music/new`, `/music/history`.
   - Unknown paths fall back cleanly to `/al-volo` (mobile-shell) or `/workbench` (desktop) with `replace: true`.
+- **Startup:** Keep both landing pages in the initial bundle to avoid a second request on desktop. Load Accounts, Catalog, Workflows and Music on first visit. Music owns the order draft above its two sub-tabs. In both Workbench entry modes, load the item editor only when the user chooses **New Item**; closing the list or editing the search cancels the pending opening.
 - **Search Input Debouncing:** Local controlled input state drives typing immediately; URL `navigate({ search, replace: true })` is debounced (`200ms`) and **cancelled** on route transition/unmount so a pending timer never clobbers the destination route or floods browser Back history.
 - **Per-Section Last-Location Memory:** The shell records the last visited `{ pathname, search }` per top-level section. Clicking an inactive section restores its last location; clicking the **currently active** section resets it to the section root.
 
