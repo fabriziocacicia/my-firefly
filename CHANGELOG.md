@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Firefly Version Badge**: the top navigation bar now shows the connected Firefly III version instead of "unknown".
 - **Refund Reviews**: when the database is busy, saving a refund-review answer or deleting orphan prices now asks you to retry instead of failing with a server error.
 - **Firefly Sync**: a sync that mirrored deleted receipts now reports success even when leftover attachment files cannot be cleaned up afterwards.
+- **Shared Subscriptions Preview**: multi-transaction and warning previews expand their planned Firefly transactions on first render without a collapsed flash.
 
 ## [v0.3.2] - 2026-12-20
 
