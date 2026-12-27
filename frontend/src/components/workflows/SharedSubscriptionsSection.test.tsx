@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, spyOn } from 'bun:test';
+import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import {
   cleanup,
   fireEvent,
@@ -522,6 +522,7 @@ function buildPreviewFromRequest(
 
 describe('SharedSubscriptionsSection', () => {
   it('renders unconfigured cards, enforces EUR IOU member eligibility, and saves config via PUT', async () => {
+    const onMutation = mock(() => {});
     let subs: SharedSubscription[] = [
       makeUnconfiguredSub('spotify'),
       makeUnconfiguredSub('icloud'),
@@ -567,7 +568,7 @@ describe('SharedSubscriptionsSection', () => {
       return jsonResponse({ detail: `Unhandled ${req.method} ${req.url}` }, 404);
     });
 
-    render(<SharedSubscriptionsSection assetAccounts={sampleAssetAccounts} />);
+    render(<SharedSubscriptionsSection assetAccounts={sampleAssetAccounts} onMutation={onMutation} />);
 
     const configButtons = await screen.findAllByRole('button', {
       name: 'Configure iCloud+',
@@ -779,6 +780,7 @@ describe('SharedSubscriptionsSection', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(screen.getByText(/Live balance: €5\.50/)).toBeTruthy();
+      expect(onMutation).toHaveBeenCalledTimes(1);
       expect(screen.getByRole('button', { name: 'Log iCloud+ Payment' })).toBeTruthy();
     });
     expect(
@@ -1013,7 +1015,8 @@ describe('SharedSubscriptionsSection', () => {
       return jsonResponse({ detail: 'not found' }, 404);
     });
 
-    render(<SharedSubscriptionsSection assetAccounts={sampleAssetAccounts} />);
+    const onMutation = mock(() => {});
+    render(<SharedSubscriptionsSection assetAccounts={sampleAssetAccounts} onMutation={onMutation} />);
 
     // Open iCloud+ Log Payment modal
     fireEvent.click(
@@ -1068,6 +1071,7 @@ describe('SharedSubscriptionsSection', () => {
     fireEvent.click(submitBtn);
 
     await modal.findByText(/Credit transaction #7101 succeeded in Firefly/i);
+    expect(onMutation).toHaveBeenCalledTimes(1);
 
     // Now succeed on retry
     const previewCallsBeforeSuccess = recorded.filter(
@@ -1093,6 +1097,7 @@ describe('SharedSubscriptionsSection', () => {
     expect(successModal.getByText('Abbonamento iCloud+ Gennaio 2027')).toBeTruthy();
     expect(successModal.getByText('#7001')).toBeTruthy();
     expect(successModal.getByText('#7002')).toBeTruthy();
+    expect(onMutation).toHaveBeenCalledTimes(2);
 
     const executeCall = [...recorded]
       .reverse()

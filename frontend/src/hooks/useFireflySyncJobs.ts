@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/client';
+import { FireflySyncJobsContext } from '../context/FireflySyncJobsContext';
 import { FireflySyncJob } from '../types';
 import {
   countUnacknowledgedErrors,
@@ -36,7 +37,23 @@ interface UseFireflySyncJobsOptions {
   onJobsChanged?: (isFinalUpdate: boolean) => void | Promise<void>;
 }
 
-export function useFireflySyncJobs(options?: UseFireflySyncJobsOptions) {
+export interface UseFireflySyncJobsResult {
+  jobs: FireflySyncJob[];
+  activeJobs: FireflySyncJob[];
+  jobsByProductId: Record<number, FireflySyncJob>;
+  hasActiveJobs: boolean;
+  unacknowledgedErrorCount: number;
+  isDismissingAll: boolean;
+  refreshJobs: () => Promise<void>;
+  registerJob: (job: FireflySyncJob) => void;
+  dismissJob: (jobId: number) => Promise<void>;
+  dismissAllJobs: () => Promise<void>;
+}
+
+export function useFireflySyncJobsState(
+  options?: UseFireflySyncJobsOptions,
+  enabled: boolean = true
+): UseFireflySyncJobsResult {
   const [jobs, setJobs] = useState<FireflySyncJob[]>([]);
   const [isDismissingAll, setIsDismissingAll] = useState(false);
   const onJobsChangedRef = useRef(options?.onJobsChanged);
@@ -80,6 +97,7 @@ export function useFireflySyncJobs(options?: UseFireflySyncJobsOptions) {
   }, []);
 
   const refreshJobs = useCallback(async () => {
+    if (!enabled) return;
     const startedAt = Date.now();
     try {
       const list = await api.fireflySync.listJobs(false);
@@ -87,14 +105,16 @@ export function useFireflySyncJobs(options?: UseFireflySyncJobsOptions) {
     } catch (err) {
       console.error('Failed to load Firefly sync jobs', err);
     }
-  }, [applyJobList]);
+  }, [enabled, applyJobList]);
 
   useEffect(() => {
+    if (!enabled) return;
     refreshJobs();
-  }, [refreshJobs]);
+  }, [enabled, refreshJobs]);
 
   // Automatically clear completed inline banners once their 5-minute TTL elapses.
   useEffect(() => {
+    if (!enabled) return;
     const delayMs = getNextBannerExpiryDelayMs(jobs);
     if (delayMs === null) {
       return;
@@ -106,7 +126,7 @@ export function useFireflySyncJobs(options?: UseFireflySyncJobsOptions) {
     return () => {
       window.clearTimeout(timerId);
     };
-  }, [jobs]);
+  }, [enabled, jobs]);
 
   const registerJob = useCallback((job: FireflySyncJob) => {
     registeredAtRef.current = Date.now();
@@ -158,7 +178,7 @@ export function useFireflySyncJobs(options?: UseFireflySyncJobsOptions) {
   const hasActiveJobs = useMemo(() => jobs.some(isSyncJobActive), [jobs]);
 
   useEffect(() => {
-    if (!hasActiveJobs || typeof EventSource === 'undefined') {
+    if (!enabled || !hasActiveJobs || typeof EventSource === 'undefined') {
       return;
     }
 
@@ -178,14 +198,17 @@ export function useFireflySyncJobs(options?: UseFireflySyncJobsOptions) {
     es.addEventListener('snapshot', handleEvent as EventListener);
     es.addEventListener('jobs', handleEvent as EventListener);
     es.onerror = () => {
-      // Re-sync snapshot cleanly if SSE connection drops temporarily
+      // Stop reconnecting cleanly once closed (e.g., expired Authelia session) and let refreshJobs() surface 401.
+      if (es.readyState === 2) {
+        es.close();
+      }
       refreshJobs();
     };
 
     return () => {
       es.close();
     };
-  }, [hasActiveJobs, applyJobList, refreshJobs]);
+  }, [enabled, hasActiveJobs, applyJobList, refreshJobs]);
 
   const jobsByProductId = useMemo(() => {
     const map: Record<number, FireflySyncJob> = {};
@@ -215,4 +238,18 @@ export function useFireflySyncJobs(options?: UseFireflySyncJobsOptions) {
     dismissJob,
     dismissAllJobs,
   };
+}
+
+export function useFireflySyncJobs(options?: UseFireflySyncJobsOptions): UseFireflySyncJobsResult {
+  const context = useContext(FireflySyncJobsContext);
+  const onJobsChangedRef = useRef(options?.onJobsChanged);
+  onJobsChangedRef.current = options?.onJobsChanged;
+
+  useEffect(() => {
+    if (!context) return;
+    return context.subscribe((isFinalUpdate) => onJobsChangedRef.current?.(isFinalUpdate));
+  }, [context]);
+
+  const local = useFireflySyncJobsState(options, context === null);
+  return context ?? local;
 }

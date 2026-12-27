@@ -46,6 +46,9 @@ export const WorkbenchHeader: React.FC = () => {
     activeMode,
     setActiveMode,
     attachedFile,
+    attachmentStatus,
+    draftIssue,
+    submitting,
     setAttachedFile,
     savedReceiptId,
     clearDraft,
@@ -67,6 +70,8 @@ export const WorkbenchHeader: React.FC = () => {
   const [fileError, setFileError] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const attachmentBusy = submitting || attachmentStatus === 'loading' || attachmentStatus === 'saving' ||
+    attachmentStatus === 'read-error' || draftIssue === 'conflict';
 
   const [discountText, setDiscountText] = useState(
     basketDiscount > 0 ? String(basketDiscount) : ''
@@ -184,9 +189,15 @@ export const WorkbenchHeader: React.FC = () => {
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Synchronized draft autosaved locally in browser storage
-          </p>
+          {draftIssue === 'conflict' ? (
+            <p role="alert" className="text-xs text-rose-700 mt-0.5">
+              The saved receipt changed. This copy was not saved. Review your edits before reloading.
+            </p>
+          ) : (
+            <p className="text-xs text-slate-500 mt-0.5">
+              Draft autosave uses this browser's local storage.
+            </p>
+          )}
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
@@ -220,6 +231,7 @@ export const WorkbenchHeader: React.FC = () => {
           <button
             type="button"
             onClick={clearDraft}
+            disabled={attachmentBusy}
             title="Clear current draft"
             className="inline-flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-rose-700 hover:bg-rose-50 border border-slate-200 transition"
           >
@@ -502,12 +514,17 @@ export const WorkbenchHeader: React.FC = () => {
           <input
             ref={fileInputRef}
             type="file"
+            disabled={attachmentBusy}
             accept={ACCEPT_ATTR}
             onChange={e => handleSelectedFile(e.target.files?.[0])}
             className="hidden"
           />
 
-          {!attachedFile ? (
+          {attachmentStatus === 'read-error' ? (
+            <p role="alert" className="text-xs text-rose-600 font-medium">Could not restore the receipt attachment. Reload to try again before saving.</p>
+          ) : attachmentStatus === 'loading' ? (
+            <p role="status" className="text-xs text-slate-500">Restoring receipt attachment...</p>
+          ) : !attachedFile ? (
             <div
               onClick={() => fileInputRef.current?.click()}
               onDragOver={e => {
@@ -518,7 +535,7 @@ export const WorkbenchHeader: React.FC = () => {
               onDrop={e => {
                 e.preventDefault();
                 setIsDragging(false);
-                handleSelectedFile(e.dataTransfer.files?.[0]);
+                if (!attachmentBusy) handleSelectedFile(e.dataTransfer.files?.[0]);
               }}
               className={`border-2 border-dashed rounded-xl p-3.5 text-center cursor-pointer transition ${
                 isDragging
@@ -570,12 +587,16 @@ export const WorkbenchHeader: React.FC = () => {
                 }}
                 className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-white transition"
                 title="Remove attachment"
+                disabled={attachmentBusy}
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
           )}
 
+          {attachmentStatus === 'write-error' && (
+            <p role="alert" className="mt-1.5 text-xs text-rose-600 font-medium">Could not save the attachment change on this device. Retry before reloading.</p>
+          )}
           {fileError && (
             <p className="mt-1.5 text-xs text-rose-600 font-medium">{fileError}</p>
           )}

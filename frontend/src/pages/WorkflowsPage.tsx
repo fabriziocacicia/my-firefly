@@ -1,16 +1,20 @@
 import React, { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
-import { FireflyAssetAccount } from '../types';
+import { invalidateAfterAssetOrSubscriptionMutation, queryKeys } from '../lib/queryKeys';
+import type { FireflyAssetAccount } from '../types';
 import { Ticket, Send, CheckCircle2, Calculator } from 'lucide-react';
 import { StoreCombobox } from '../components/common/StoreCombobox';
 import { SharedSubscriptionsSection } from '../components/workflows/SharedSubscriptionsSection';
 
-import { getErrorMessage } from '../components/workflows/subscriptionUtils';
-
 export const WorkflowsPage: React.FC = () => {
-  const [assetAccounts, setAssetAccounts] = useState<FireflyAssetAccount[]>([]);
-  const [assetAccountsLoading, setAssetAccountsLoading] = useState<boolean>(true);
-  const [assetAccountsError, setAssetAccountsError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const assets = useQuery({
+    queryKey: queryKeys.assetAccounts.all,
+    queryFn: api.firefly.getAssetAccounts,
+  });
+  const assetAccounts = assets.data ?? [];
+  const refreshBalances = () => invalidateAfterAssetOrSubscriptionMutation(queryClient);
 
   // Buoni Pasto State
   const [destAccountId, setDestAccountId] = useState<number | ''>('');
@@ -24,30 +28,10 @@ export const WorkflowsPage: React.FC = () => {
   const [voucherSuccess, setVoucherSuccess] = useState<string | null>(null);
 
   useEffect(() => {
-    let active = true;
-    setAssetAccountsLoading(true);
-    setAssetAccountsError(null);
-    api.firefly.getAssetAccounts()
-      .then(ass => {
-        if (!active) return;
-        setAssetAccounts(ass);
-        if (ass.length > 0) {
-          setTicketAccountId(ass[0].id);
-          setCardAccountId(ass[ass.length > 1 ? 1 : 0].id);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!active) return;
-        console.error(err);
-        setAssetAccountsError(getErrorMessage(err, 'Failed to load payment asset accounts.'));
-      })
-      .finally(() => {
-        if (active) setAssetAccountsLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+    if (!assetAccounts.length) return;
+    setTicketAccountId(current => current || assetAccounts[0].id);
+    setCardAccountId(current => current || (assetAccounts[1] ?? assetAccounts[0]).id);
+  }, [assetAccounts]);
 
   // Compute live breakdown for Buoni Pasto
   const numericTotal = parseFloat(totalAmount) || 0;
@@ -55,10 +39,22 @@ export const WorkflowsPage: React.FC = () => {
   const singleValue = parseFloat(ticketValue) || 5.16;
   const calculatedTicketTotal = Math.min(numericTotal, Math.round(count * singleValue * 100) / 100);
   const calculatedCardRemainder = Math.max(0, Math.round((numericTotal - calculatedTicketTotal) * 100) / 100);
+  const hasTicketAccount = assetAccounts.some(account => account.id === ticketAccountId);
+  const hasCardAccount = assetAccounts.some(account => account.id === cardAccountId);
+  const canSubmit = !voucherSubmitting && Boolean(destAccountId) && hasTicketAccount && hasCardAccount && numericTotal > 0;
 
   const handleExecuteMealVoucher = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!destAccountId || !ticketAccountId || !cardAccountId || numericTotal <= 0) return;
+    if (!canSubmit) return;
+    // Query notifications can reach React after the cache has already changed.
+    const latest = queryClient.getQueryData<FireflyAssetAccount[]>(queryKeys.assetAccounts.all);
+    if (
+      !latest?.some(account => account.id === ticketAccountId) ||
+      !latest.some(account => account.id === cardAccountId)
+    ) {
+      alert('Payment accounts changed. Check both accounts before submitting again.');
+      return;
+    }
 
     setVoucherSubmitting(true);
     setVoucherSuccess(null);
@@ -78,6 +74,7 @@ export const WorkflowsPage: React.FC = () => {
     } catch (err: any) {
       alert(`Error: ${err.message}`);
     } finally {
+      await refreshBalances();
       setVoucherSubmitting(false);
     }
   };
@@ -96,8 +93,9 @@ export const WorkflowsPage: React.FC = () => {
         {/* WORKFLOW 1: SHARED SUBSCRIPTIONS */}
         <SharedSubscriptionsSection
           assetAccounts={assetAccounts}
-          assetAccountsLoading={assetAccountsLoading}
-          assetAccountsError={assetAccountsError}
+          assetAccountsLoading={assets.isPending}
+          assetAccountsError={assets.error?.message ?? null}
+          onMutation={refreshBalances}
         />
 
         {/* WORKFLOW 2: BUONI PASTO SPLITTER */}
@@ -171,12 +169,14 @@ export const WorkflowsPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Ticket Asset Account</label>
+                  <label htmlFor="split-ticket" className="block text-xs font-semibold text-slate-700 mb-1">Ticket Asset Account</label>
                   <select
-                    value={ticketAccountId}
+                    id="split-ticket"
+                    value={hasTicketAccount ? ticketAccountId : ''}
                     onChange={e => setTicketAccountId(Number(e.target.value))}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
                   >
+                    {!hasTicketAccount && <option value="" disabled>Select a ticket account</option>}
                     {assetAccounts.map(a => (
                       <option key={a.id} value={a.id}>{a.name}</option>
                     ))}
@@ -185,12 +185,14 @@ export const WorkflowsPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Remaining Balance Card / Cash Account</label>
+                <label htmlFor="split-card" className="block text-xs font-semibold text-slate-700 mb-1">Remaining Balance Card / Cash Account</label>
                 <select
-                  value={cardAccountId}
+                  id="split-card"
+                  value={hasCardAccount ? cardAccountId : ''}
                   onChange={e => setCardAccountId(Number(e.target.value))}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
                 >
+                  {!hasCardAccount && <option value="" disabled>Select a card or cash account</option>}
                   {assetAccounts.map(a => (
                     <option key={a.id} value={a.id}>{a.name}</option>
                   ))}
@@ -218,7 +220,7 @@ export const WorkflowsPage: React.FC = () => {
 
               <button
                 type="submit"
-                disabled={voucherSubmitting || !destAccountId}
+                disabled={!canSubmit}
                 className="w-full py-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center justify-center space-x-1.5"
               >
                 <Send className="w-4 h-4" />

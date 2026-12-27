@@ -1,0 +1,24 @@
+{
+  "name": "Firefly Companion Hub",
+  "short_name": "Firefly Hub",
+  "description": "Personal finance companion, price tracker, and receipt workbench for Firefly III.",
+  "start_url": "/al-volo",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

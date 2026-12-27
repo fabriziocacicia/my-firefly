@@ -152,6 +152,7 @@ describe('receipt reviews in the catalog', () => {
     });
     vi.spyOn(api.fireflySync, 'getRefundReviews').mockResolvedValue({ total: 0, items: [] });
     render(<FireflyBacklogTab products={[]} jobs={[]} jobsByProductId={{}} onJobStarted={vi.fn()}
+      filters={{}} onFiltersChange={vi.fn()} search="" onSearchChange={vi.fn()}
       onDismissJob={vi.fn()} onDataChanged={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Receipt reviews (1)' }));
     await screen.findByText(/nothing to review/i);

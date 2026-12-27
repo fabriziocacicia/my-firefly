@@ -1,6 +1,8 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { del, get, set } from 'idb-keyval';
 import { api } from '../api/client';
+import { queryKeys } from '../lib/queryKeys';
 import {
   applyDraftItemUpdate,
   normalizeDraftItem,
@@ -15,6 +17,18 @@ import { DraftReceiptItem, EntryMode, FireflyAssetAccount, PaymentMode } from '.
 
 const DRAFT_STORAGE_KEY = 'firefly_receipt_draft';
 const FILE_STORAGE_KEY = 'draft_receipt_file';
+type AttachmentStatus = 'loading' | 'ready' | 'saving' | 'read-error' | 'write-error';
+type DraftIssue = 'conflict' | 'storage' | null;
+
+function readStoredDraft() {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(DRAFT_STORAGE_KEY);
+  } catch (err) {
+    console.error('Failed to read draft receipt:', err);
+    return undefined;
+  }
+}
 
 const todayIso = (): string => new Date().toISOString().split('T')[0];
 
@@ -50,7 +64,7 @@ interface PersistedDraft {
   activeMode: EntryMode;
 }
 
-const loadInitialDraft = (): PersistedDraft => {
+const loadInitialDraft = (raw: string | null | undefined): PersistedDraft => {
   const fallback: PersistedDraft = {
     fireflyAccountId: null,
     storeName: '',
@@ -70,10 +84,8 @@ const loadInitialDraft = (): PersistedDraft => {
     activeMode: defaultEntryMode(),
   };
 
-  if (typeof window === 'undefined') return fallback;
+  if (!raw) return fallback;
   try {
-    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
-    if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<PersistedDraft>;
     const resolvedAccountId = typeof parsed.fireflyAccountId === 'number' ? parsed.fireflyAccountId : null;
     return {
@@ -98,7 +110,8 @@ const loadInitialDraft = (): PersistedDraft => {
         ? parsed.activeMode
         : defaultEntryMode(),
     };
-  } catch {
+  } catch (err) {
+    console.error('Failed to parse draft receipt:', err);
     return fallback;
   }
 };
@@ -141,7 +154,11 @@ interface ReceiptWorkbenchContextValue {
   setActiveMode: (mode: EntryMode) => void;
   attachedFile: File | null;
   setAttachedFile: (file: File | null) => void;
-  isHydrated: boolean;
+  attachmentStatus: AttachmentStatus;
+  draftIssue: DraftIssue;
+  persistDraft: () => DraftIssue;
+  submitting: boolean;
+  setSubmitting: (busy: boolean) => void;
 
   addItem: (item: DraftItemInput) => void;
   updateItem: (tempId: string, updates: Partial<DraftItemInput>) => void;
@@ -155,7 +172,6 @@ interface ReceiptWorkbenchContextValue {
 
   assetAccounts: FireflyAssetAccount[];
   assetAccountsError: string | null;
-  refreshAssetAccounts: () => Promise<void>;
   mealVoucherAccounts: FireflyAssetAccount[];
   selectedSourceAccount: FireflyAssetAccount | undefined;
   selectedVoucherAccount: FireflyAssetAccount | undefined;
@@ -171,7 +187,10 @@ interface ReceiptWorkbenchContextValue {
 const ReceiptWorkbenchContext = createContext<ReceiptWorkbenchContextValue | undefined>(undefined);
 
 export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const initial = useMemo(loadInitialDraft, []);
+  const [raw] = useState(readStoredDraft);
+  const [initial] = useState(() => loadInitialDraft(raw));
+  const lastStored = useRef(raw);
+  const [draftIssue, setDraftIssue] = useState<DraftIssue>(raw === undefined ? 'storage' : null);
 
   const [fireflyAccountId, setFireflyAccountId] = useState<number | null>(initial.fireflyAccountId);
   const [storeName, setStoreName] = useState<string>(initial.storeName);
@@ -189,27 +208,13 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
   const [savedReceiptId, setSavedReceiptId] = useState<number | null>(initial.savedReceiptId);
   const [activeMode, setActiveMode] = useState<EntryMode>(initial.activeMode);
   const [attachedFile, setAttachedFileState] = useState<File | null>(null);
-  const [isHydrated, setIsHydrated] = useState<boolean>(false);
-  const [assetAccounts, setAssetAccounts] = useState<FireflyAssetAccount[]>([]);
-  const [assetAccountsError, setAssetAccountsError] = useState<string | null>(null);
-
-  const refreshAssetAccounts = useCallback(async () => {
-    try {
-      const accounts = await api.firefly.getAssetAccounts();
-      setAssetAccounts(accounts);
-      setAssetAccountsError(null);
-    } catch (err) {
-      setAssetAccountsError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to fetch Firefly III asset accounts'
-      );
-    }
-  }, []);
-
-  useEffect(() => {
-    refreshAssetAccounts();
-  }, [refreshAssetAccounts]);
+  const [attachmentStatus, setAttachmentStatus] = useState<AttachmentStatus>('loading');
+  const [submitting, setSubmitting] = useState(false);
+  const { data: assetAccounts = [], error: assetError } = useQuery({
+    queryKey: queryKeys.assetAccounts.all,
+    queryFn: api.firefly.getAssetAccounts,
+  });
+  const assetAccountsError = assetError?.message ?? null;
 
   // Hydrate binary attachment from IndexedDB before allowing writes/deletions
   useEffect(() => {
@@ -226,12 +231,10 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
                 });
           setAttachedFileState(normalized);
         }
+        if (!cancelled) setAttachmentStatus('ready');
       } catch (err) {
         console.error('Failed to hydrate attachment from IndexedDB:', err);
-      } finally {
-        if (!cancelled) {
-          setIsHydrated(true);
-        }
+        if (!cancelled) setAttachmentStatus('read-error');
       }
     })();
 
@@ -255,10 +258,9 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
     setCustomGroupTitle(null);
   }, []);
 
-  // Persist structured draft to localStorage with 300ms debounce
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      const payload: PersistedDraft = {
+  const draftSnapshot = useMemo(
+    () =>
+      JSON.stringify({
         fireflyAccountId,
         storeName,
         storeId: fireflyAccountId,
@@ -275,49 +277,79 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
         draftItems,
         savedReceiptId,
         activeMode,
-      };
-      try {
-        window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
-      } catch (err) {
-        console.error('Failed to persist draft receipt:', err);
-      }
-    }, 300);
-
-    return () => window.clearTimeout(timer);
-  }, [
-    fireflyAccountId,
-    storeName,
-    purchaseDate,
-    purchaseTime,
-    basketDiscount,
-    customGroupTitle,
-    notes,
-    sourceAccountId,
-    paymentMode,
-    voucherAccountId,
-    voucherCount,
-    voucherUnitValue,
-    draftItems,
-    savedReceiptId,
-    activeMode,
-  ]);
-
-  const setAttachedFile = useCallback(
-    (file: File | null) => {
-      setAttachedFileState(file);
-      if (!isHydrated) return;
-      if (file) {
-        set(FILE_STORAGE_KEY, file).catch(err =>
-          console.error('Failed to save draft attachment to IndexedDB:', err)
-        );
-      } else {
-        del(FILE_STORAGE_KEY).catch(err =>
-          console.error('Failed to delete draft attachment from IndexedDB:', err)
-        );
-      }
-    },
-    [isHydrated]
+      } satisfies PersistedDraft),
+    [
+      fireflyAccountId,
+      storeName,
+      purchaseDate,
+      purchaseTime,
+      basketDiscount,
+      customGroupTitle,
+      notes,
+      sourceAccountId,
+      paymentMode,
+      voucherAccountId,
+      voucherCount,
+      voucherUnitValue,
+      draftItems,
+      savedReceiptId,
+      activeMode,
+    ]
   );
+  const lastSavedSnapshot = useRef(draftSnapshot);
+  const clearedRef = useRef(false);
+  const [clearCount, setClearCount] = useState(0);
+
+  const persistDraft = useCallback((): DraftIssue => {
+    if (draftSnapshot === lastSavedSnapshot.current) return null;
+    // A pending autosave must not overwrite a receipt ID assigned before sign-in.
+    const stored = readStoredDraft();
+    if (stored === undefined || stored !== lastStored.current) {
+      const issue = stored === undefined ? 'storage' : 'conflict';
+      setDraftIssue(issue);
+      return issue;
+    }
+    try {
+      window.localStorage.setItem(DRAFT_STORAGE_KEY, draftSnapshot);
+      lastStored.current = draftSnapshot;
+      lastSavedSnapshot.current = draftSnapshot;
+      setDraftIssue(null);
+      return null;
+    } catch (err) {
+      console.error('Failed to persist draft receipt:', err);
+      setDraftIssue('storage');
+      return 'storage';
+    }
+  }, [draftSnapshot]);
+
+  useEffect(() => {
+    if (clearedRef.current) {
+      clearedRef.current = false;
+      lastSavedSnapshot.current = draftSnapshot;
+      return;
+    }
+    if (draftSnapshot === lastSavedSnapshot.current) return;
+    // A retry must reuse the assigned ID even if the upload fails immediately.
+    if (savedReceiptId !== null) {
+      persistDraft();
+      return;
+    }
+    const timer = window.setTimeout(persistDraft, 300);
+    return () => window.clearTimeout(timer);
+  }, [draftSnapshot, persistDraft, savedReceiptId, clearCount]);
+
+  const setAttachedFile = useCallback((file: File | null) => {
+    setAttachedFileState(file);
+    setAttachmentStatus('saving');
+    const write = file ? set(FILE_STORAGE_KEY, file) : del(FILE_STORAGE_KEY);
+    write.then(
+      () => setAttachmentStatus('ready'),
+      err => {
+        console.error('Failed to persist draft attachment to IndexedDB:', err);
+        setAttachmentStatus('write-error');
+      }
+    );
+  }, []);
 
   const addItem = useCallback((item: DraftItemInput) => {
     const lineTotal =
@@ -359,14 +391,18 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
     setVoucherUnitValue(5.16);
     setDraftItems([]);
     setSavedReceiptId(null);
-    setAttachedFileState(null);
+    if (attachedFile || attachmentStatus === 'write-error') setAttachedFile(null);
+    clearedRef.current = true;
+    setClearCount(c => c + 1);
     try {
       window.localStorage.removeItem(DRAFT_STORAGE_KEY);
-    } catch {
-      // ignore storage quota errors
+      lastStored.current = null;
+      setDraftIssue(null);
+    } catch (err) {
+      console.error('Failed to remove draft receipt:', err);
+      setDraftIssue('storage');
     }
-    del(FILE_STORAGE_KEY).catch(() => undefined);
-  }, []);
+  }, [attachedFile, attachmentStatus, setAttachedFile]);
 
   const computedItemsSum = useMemo(
     () => round2(draftItems.reduce((sum, item) => sum + item.line_total, 0)),
@@ -441,6 +477,8 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
   );
 
   const canSaveLocally =
+    draftIssue !== 'conflict' &&
+    (attachmentStatus === 'ready' || attachmentStatus === 'write-error') &&
     Boolean(fireflyAccountId) &&
     Boolean(purchaseTime.trim()) &&
     draftItems.length > 0 &&
@@ -493,7 +531,11 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       setActiveMode,
       attachedFile,
       setAttachedFile,
-      isHydrated,
+      attachmentStatus,
+      draftIssue,
+      persistDraft,
+      submitting,
+      setSubmitting,
       addItem,
       updateItem,
       removeItem,
@@ -504,7 +546,6 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       canPushToFirefly,
       assetAccounts,
       assetAccountsError,
-      refreshAssetAccounts,
       mealVoucherAccounts,
       selectedSourceAccount,
       selectedVoucherAccount,
@@ -538,7 +579,10 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       savedReceiptId,
       activeMode,
       attachedFile,
-      isHydrated,
+      attachmentStatus,
+      draftIssue,
+      persistDraft,
+      submitting,
       addItem,
       updateItem,
       removeItem,
@@ -549,7 +593,6 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       canPushToFirefly,
       assetAccounts,
       assetAccountsError,
-      refreshAssetAccounts,
       mealVoucherAccounts,
       selectedSourceAccount,
       selectedVoucherAccount,

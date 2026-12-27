@@ -75,3 +75,7 @@ Live browser inspection and multi-cycle adversarial review (including an indepen
 - **Clean Authelia & iOS PWA behavior:** Expired sessions produce an actionable re-authentication prompt without losing `localStorage` or IndexedDB drafts, and hashed asset bundles stay cached in WebKit without Service Worker risk.
 - **Rule update required at foundation step:** `AGENTS.md` modal-hook rules will be updated alongside Module `m2` once `@base-ui/react` passes its `happy-dom` spike and replaces the first overlay surface.
 - **Docker build contract update:** `frontend/Dockerfile` drops `postcss.config.js`/`tailwind.config.js` in `m1` and adds `COPY public ./public` in `m2`.
+
+## M2 implementation note
+
+The [M2 foundation](../designs/mobile_and_desktop_ux_rethink.md#43-react-query-persistence--invalidation-matrix) limits persisted queries to categories, the full tag list and tag implications. Product results can contain transaction descriptions and notes, so they stay in memory alongside account data. Receipt drafts and attachments use separate storage. The [Query client](../../frontend/src/lib/queryClient.tsx) retries eligible queries once, never `SessionExpiredError` or mutations. `createTestQueryClient()` takes no arguments and disables retries.

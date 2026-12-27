@@ -7,10 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **iPhone Home Screen and Direct Links**: install the companion on your iPhone and return to your last sub-tab and filters when switching sections.
+- **Session Expiry Notice**: sign in again without losing your receipt draft or attachment, and retry interrupted uploads without creating a second receipt.
+
 ### Changed
-- **Startup**: the Receipt Workbench downloads less JavaScript up front by loading Accounts & Chains and Products & Prices only when you open them.
+- **Browser privacy**: balances, account lists and people now reload from the server instead of being saved in the browser's query cache.
+- **Startup**: Al Volo and Receipt Workbench open faster by downloading other sections and the item editor only when needed.
+- **Data refresh**: balances and meal vouchers update after receipt sync and Quick Workflows payments, and returning to the app refreshes outdated catalog and account data.
 
 ### Fixed
+- **Dropdowns**: highlighted choices stay visible when navigating by keyboard, even inside a dialog.
+- **Voucher splits**: if a selected payment account disappears, choose a replacement before submitting the split.
 - **Firefly Version Badge**: the top navigation bar now shows the connected Firefly III version instead of "unknown".
 - **Refund Reviews**: when the database is busy, saving a refund-review answer or deleting orphan prices now asks you to retry instead of failing with a server error.
 - **Firefly Sync**: a sync that mirrored deleted receipts now reports success even when leftover attachment files cannot be cleaned up afterwards.

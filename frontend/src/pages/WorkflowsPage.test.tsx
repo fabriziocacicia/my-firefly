@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -7,6 +8,8 @@ import {
   waitFor,
 } from '@testing-library/react';
 import type { FireflyAssetAccount } from '../types';
+import { AppQueryProvider, createTestQueryClient } from '../lib/queryClient';
+import { queryKeys } from '../lib/queryKeys';
 import { WorkflowsPage } from './WorkflowsPage';
 
 afterEach(() => {
@@ -25,6 +28,48 @@ function jsonResponse(payload: unknown, status = 200): Response {
 }
 
 describe('WorkflowsPage', () => {
+  it('requires an explicit replacement when a selected payment account disappears on refresh', async () => {
+    const client = createTestQueryClient();
+    const tickets = { id: 10, name: 'Tickets' };
+    client.setQueryData(queryKeys.assetAccounts.all, [tickets, { id: 11, name: 'Old card' }]);
+    const payments: number[] = [];
+    spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input).includes('expense-accounts/search')) return jsonResponse([{ id: 301, name: 'Coop' }]);
+      if (String(input).endsWith('/meal-voucher-split')) {
+        payments.push(JSON.parse(String(init?.body)).card_account_id);
+        return jsonResponse({ ticket_amount: 5.16, card_remainder: 9.84 });
+      }
+      return jsonResponse([]);
+    });
+    render(<AppQueryProvider client={client} disablePersistence><WorkflowsPage /></AppQueryProvider>);
+    const input = screen.getByPlaceholderText('Search store / expense account...');
+    fireEvent.change(input, { target: { value: 'Coop' } });
+    fireEvent.mouseDown(await screen.findByRole('option', { name: /Coop/ }));
+    const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'Create Both Transactions in Firefly' });
+    expect(submit.disabled).toBe(false);
+    const warning = spyOn(window, 'alert').mockImplementation(() => {});
+    try {
+      act(() => {
+        client.setQueryData(queryKeys.assetAccounts.all, [{ id: 12, name: 'New card' }, tickets]);
+        fireEvent.submit(submit.form!);
+      });
+      expect(warning).toHaveBeenCalledTimes(1);
+    } finally {
+      warning.mockRestore();
+    }
+    expect(payments).toEqual([]);
+    await screen.findAllByRole('option', { name: 'New card' });
+    fireEvent.submit(submit.form!);
+    expect(payments).toEqual([]);
+    expect(submit.disabled).toBe(true);
+    const card = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Remaining Balance Card / Cash Account' });
+    expect(card.value).toBe('');
+    fireEvent.change(card, { target: { value: '12' } });
+    fireEvent.submit(submit.form!);
+    await screen.findByText(/Successfully created 2 split transactions/);
+    expect(payments).toEqual([12]);
+  });
+
   it('renders SharedSubscriptionsSection alongside Buoni Pasto splitter and submits meal vouchers', async () => {
     const assetAccounts: FireflyAssetAccount[] = [
       {
@@ -76,7 +121,11 @@ describe('WorkflowsPage', () => {
       }
     );
 
-    render(<WorkflowsPage />);
+    render(
+      <AppQueryProvider client={createTestQueryClient()} disablePersistence>
+        <WorkflowsPage />
+      </AppQueryProvider>
+    );
 
     expect(
       await screen.findByRole('heading', { name: 'Shared Subscriptions' })

@@ -14,6 +14,25 @@ describe('ItemEditorModal', () => {
 
   afterEach(() => { vi.restoreAllMocks(); });
 
+  it('keeps the opened listbox inside the modal and closes it before the editor', async () => {
+    const onClose = vi.fn();
+    await act(async () => {
+      render(<ItemEditorModal isOpen onClose={onClose} onSaved={vi.fn()} />);
+    });
+
+    const dialog = screen.getByRole('dialog');
+    const brand = screen.getByRole('combobox', { name: 'Brand' });
+    fireEvent.focus(brand);
+    const list = screen.getByRole('listbox', { name: 'Brands' });
+    expect(dialog.contains(list)).toBe(true);
+    expect(brand.getAttribute('aria-controls')).toBe(list.id);
+    fireEvent.keyDown(brand, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(brand, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('only closes for a click that starts and ends on the backdrop', async () => {
     const onClose = vi.fn();
     await act(async () => {

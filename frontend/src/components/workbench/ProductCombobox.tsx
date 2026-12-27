@@ -4,13 +4,19 @@ import { Plus, Search } from 'lucide-react';
 import { api } from '../../api/client';
 import { usePortalDropdown } from '../../hooks/usePortalDropdown';
 import { Product } from '../../types';
+import type { ItemEditorModal } from '../catalog/ItemEditorModal';
 import { formatProductBadge } from './productUtils';
+
+export interface NewItemEditor {
+  ItemEditorModal: typeof ItemEditorModal;
+  initialName: string;
+}
 
 interface ProductComboboxProps {
   selectedProductName: string;
   onSelect: (product: Product) => void;
   onClearSelection?: () => void;
-  onRequestCreate: (initialName: string) => void;
+  onRequestCreate: (editor: NewItemEditor) => void;
   inputRef?: React.RefObject<HTMLInputElement | null>;
   placeholder?: string;
   inputClassName?: string;
@@ -39,6 +45,7 @@ export const ProductCombobox: React.FC<ProductComboboxProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [highlightIndex, setHighlightIndex] = useState(0);
+  const [editorState, setEditorState] = useState<'idle' | 'loading' | 'failed'>('idle');
 
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const prevSelectedPropRef = useRef(selectedProductName);
@@ -63,7 +70,25 @@ export const ProductCombobox: React.FC<ProductComboboxProps> = ({
 
   useEffect(() => {
     onDropdownOpenChange?.(isOpen);
+    if (!isOpen) setEditorState('idle');
   }, [isOpen, onDropdownOpenChange]);
+
+  useEffect(() => {
+    if (!isOpen || editorState !== 'loading') return;
+    // Closing the list or changing the search cancels a pending editor request.
+    let active = true;
+    import('../catalog/ItemEditorModal').then(
+      ({ ItemEditorModal }) => {
+        if (!active) return;
+        setIsOpen(false);
+        onRequestCreate({ ItemEditorModal, initialName: query.trim() });
+      },
+      () => {
+        if (active) setEditorState('failed');
+      }
+    );
+    return () => { active = false; };
+  }, [isOpen, editorState, query, onRequestCreate]);
 
   useEffect(() => {
     if (!extraCreatedProduct) return;
@@ -151,8 +176,7 @@ export const ProductCombobox: React.FC<ProductComboboxProps> = ({
       if (highlightIndex < results.length && results[highlightIndex]) {
         handleSelectProduct(results[highlightIndex]);
       } else {
-        setIsOpen(false);
-        onRequestCreate(query.trim());
+        setEditorState('loading');
       }
     }
   };
@@ -234,17 +258,22 @@ export const ProductCombobox: React.FC<ProductComboboxProps> = ({
               type="button"
               onMouseDown={e => {
                 e.preventDefault();
-                setIsOpen(false);
-                onRequestCreate(query.trim());
+                setEditorState('loading');
               }}
               className={`w-full text-left px-3 py-2.5 text-xs font-semibold border-t border-slate-100 flex items-center text-blue-600 hover:bg-blue-50 sticky bottom-0 bg-white ${
                 highlightIndex >= results.length ? 'bg-blue-50' : ''
               }`}
             >
               <Plus className="w-3.5 h-3.5 mr-1.5 shrink-0" />
-              <span className="truncate">
-                New Item{query.trim() ? `: "${query.trim()}"` : ''}
-              </span>
+              {editorState === 'loading' ? (
+                <span role="status">Loading item editor...</span>
+              ) : editorState === 'failed' ? (
+                <span role="alert">Could not load the item editor. Try again or reload the app.</span>
+              ) : (
+                <span className="truncate">
+                  New Item{query.trim() ? `: "${query.trim()}"` : ''}
+                </span>
+              )}
             </button>
           </div>,
           document.body
@@ -271,6 +300,7 @@ export const ProductCombobox: React.FC<ProductComboboxProps> = ({
           }}
           onChange={e => {
             const nextVal = e.target.value;
+            setEditorState('idle');
             setQuery(nextVal);
             if (selectedProductName && nextVal !== selectedProductName) {
               onClearSelection?.();

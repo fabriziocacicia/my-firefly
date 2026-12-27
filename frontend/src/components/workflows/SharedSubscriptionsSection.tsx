@@ -18,12 +18,14 @@ export interface SharedSubscriptionsSectionProps {
   assetAccounts: FireflyAssetAccount[];
   assetAccountsLoading?: boolean;
   assetAccountsError?: string | null;
+  onMutation?: () => void;
 }
 
 export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProps> = ({
   assetAccounts,
   assetAccountsLoading = false,
   assetAccountsError = null,
+  onMutation,
 }) => {
   const [subscriptions, setSubscriptions] = useState<SharedSubscription[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
@@ -127,6 +129,7 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
   }, [loadData]);
 
   const handleSavedConfig = (updated: SharedSubscription) => {
+    onMutation?.();
     setSubscriptions((prev) =>
       prev.map((item) => (item.slug === updated.slug ? updated : item))
     );
@@ -228,6 +231,7 @@ export const SharedSubscriptionsSection: React.FC<SharedSubscriptionsSectionProp
           assetAccountsLoading={assetAccountsLoading}
           assetAccountsError={assetAccountsError}
           onClose={() => setLoggingSlug(null)}
+          onExecutionSettled={onMutation}
           onConfigure={() => {
             setLoggingSlug(null);
             setEditingSlug(loggingSub.slug);

@@ -58,10 +58,7 @@ export const BacklogFiltersBar: React.FC<BacklogFiltersBarProps> = ({
         <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1 text-xs font-semibold">
           <button
             type="button"
-            onClick={() => {
-              onStatusFilterChange('unassociated');
-              onCategoryChange(null);
-            }}
+            onClick={() => onStatusFilterChange('unassociated')}
             className={`px-3 py-1.5 rounded-lg transition ${
               statusFilter === 'unassociated'
                 ? 'bg-white text-slate-900 shadow-xs'
@@ -72,10 +69,7 @@ export const BacklogFiltersBar: React.FC<BacklogFiltersBarProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => {
-              onStatusFilterChange('needs_attention');
-              onCategoryChange(null);
-            }}
+            onClick={() => onStatusFilterChange('needs_attention')}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition ${
               statusFilter === 'needs_attention'
                 ? 'bg-white text-amber-900 shadow-xs'
@@ -91,10 +85,7 @@ export const BacklogFiltersBar: React.FC<BacklogFiltersBarProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => {
-              onStatusFilterChange('linked');
-              onCategoryChange(null);
-            }}
+            onClick={() => onStatusFilterChange('linked')}
             className={`px-3 py-1.5 rounded-lg transition ${
               statusFilter === 'linked'
                 ? 'bg-white text-slate-900 shadow-xs'
@@ -105,10 +96,7 @@ export const BacklogFiltersBar: React.FC<BacklogFiltersBarProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => {
-              onStatusFilterChange('ignored');
-              onCategoryChange(null);
-            }}
+            onClick={() => onStatusFilterChange('ignored')}
             className={`px-3 py-1.5 rounded-lg transition ${
               statusFilter === 'ignored'
                 ? 'bg-white text-slate-900 shadow-xs'
