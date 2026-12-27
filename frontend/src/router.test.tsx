@@ -203,6 +203,51 @@ describe('TanStack Router & React Query integration', () => {
     expect(uploads).toEqual(['/api/v1/receipts/12/attachments', '/api/v1/receipts/12/attachments']);
   });
 
+  it('does not write a draft or block sign-in when the receipt draft is unchanged', async () => {
+    mockBaseApi();
+    const reload = spyOn(window.location, 'reload').mockImplementation(() => {});
+    const setItem = spyOn(window.localStorage, 'setItem');
+    render(<App history={createMemoryHistory({ initialEntries: ['/catalog/items'] })} />);
+    await screen.findByText(/No items match yet/);
+    act(() => notifySessionExpired());
+    const signIn = screen.getByRole('button', { name: 'Sign in again' });
+    fireEvent.click(signIn);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(setItem).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem('firefly_receipt_draft')).toBeNull();
+
+    reload.mockClear();
+    const original = window.localStorage.setItem;
+    Object.defineProperty(window.localStorage, 'setItem', {
+      configurable: true,
+      value: () => { throw new DOMException('Storage full', 'QuotaExceededError'); },
+    });
+    try {
+      fireEvent.click(signIn);
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(window.localStorage.getItem('firefly_receipt_draft')).toBeNull();
+    } finally {
+      Object.defineProperty(window.localStorage, 'setItem', { configurable: true, value: original });
+    }
+  });
+
+  it('retries IndexedDB attachment removal when clearing a draft after a write error', async () => {
+    mockBaseApi();
+    spyOn(console, 'error').mockImplementation(() => {});
+    const file = new File(['receipt'], 'receipt.pdf', { type: 'application/pdf' });
+    spyOn(storage, 'get').mockResolvedValueOnce(file);
+    const delSpy = spyOn(storage, 'del')
+      .mockRejectedValueOnce(new Error('IDB busy'))
+      .mockResolvedValueOnce(undefined);
+    render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />);
+    await screen.findByText(file.name);
+    fireEvent.click(screen.getByTitle('Remove attachment'));
+    await screen.findByText(/Could not save the attachment change on this device/);
+    fireEvent.click(screen.getByTitle('Clear current draft'));
+    await waitFor(() => expect(delSpy).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(/Could not save the attachment change/)).toBeNull();
+  });
+
   it('keeps pending edits on a failed sign-in flush and retries before reloading', async () => {
     mockBaseApi();
     spyOn(console, 'error').mockImplementation(() => {});

@@ -521,9 +521,9 @@ export const WorkbenchHeader: React.FC = () => {
           />
 
           {attachmentStatus === 'read-error' ? (
-            <p role="alert">Could not restore the receipt attachment. Reload to try again before saving.</p>
+            <p role="alert" className="text-xs text-rose-600 font-medium">Could not restore the receipt attachment. Reload to try again before saving.</p>
           ) : attachmentStatus === 'loading' ? (
-            <p role="status">Restoring receipt attachment...</p>
+            <p role="status" className="text-xs text-slate-500">Restoring receipt attachment...</p>
           ) : !attachedFile ? (
             <div
               onClick={() => fileInputRef.current?.click()}
@@ -595,7 +595,7 @@ export const WorkbenchHeader: React.FC = () => {
           )}
 
           {attachmentStatus === 'write-error' && (
-            <p role="alert">Could not save the attachment change on this device. Retry before reloading.</p>
+            <p role="alert" className="mt-1.5 text-xs text-rose-600 font-medium">Could not save the attachment change on this device. Retry before reloading.</p>
           )}
           {fileError && (
             <p className="mt-1.5 text-xs text-rose-600 font-medium">{fileError}</p>

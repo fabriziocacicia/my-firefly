@@ -258,18 +258,29 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
     setCustomGroupTitle(null);
   }, []);
 
-  const persistDraft = useCallback((): DraftIssue => {
-    // A pending autosave must not overwrite a receipt ID assigned before sign-in.
-    const stored = readStoredDraft();
-    if (stored === undefined || stored !== lastStored.current) {
-      const issue = stored === undefined ? 'storage' : 'conflict';
-      setDraftIssue(issue);
-      return issue;
-    }
-    const draft: PersistedDraft = {
+  const draftSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        fireflyAccountId,
+        storeName,
+        storeId: fireflyAccountId,
+        purchaseDate,
+        purchaseTime,
+        basketDiscount,
+        customGroupTitle,
+        notes,
+        sourceAccountId,
+        paymentMode,
+        voucherAccountId,
+        voucherCount,
+        voucherUnitValue,
+        draftItems,
+        savedReceiptId,
+        activeMode,
+      } satisfies PersistedDraft),
+    [
       fireflyAccountId,
       storeName,
-      storeId: fireflyAccountId,
       purchaseDate,
       purchaseTime,
       basketDiscount,
@@ -283,11 +294,25 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       draftItems,
       savedReceiptId,
       activeMode,
-    };
+    ]
+  );
+  const lastSavedSnapshot = useRef(draftSnapshot);
+  const clearedRef = useRef(false);
+  const [clearCount, setClearCount] = useState(0);
+
+  const persistDraft = useCallback((): DraftIssue => {
+    if (draftSnapshot === lastSavedSnapshot.current) return null;
+    // A pending autosave must not overwrite a receipt ID assigned before sign-in.
+    const stored = readStoredDraft();
+    if (stored === undefined || stored !== lastStored.current) {
+      const issue = stored === undefined ? 'storage' : 'conflict';
+      setDraftIssue(issue);
+      return issue;
+    }
     try {
-      const serialized = JSON.stringify(draft);
-      window.localStorage.setItem(DRAFT_STORAGE_KEY, serialized);
-      lastStored.current = serialized;
+      window.localStorage.setItem(DRAFT_STORAGE_KEY, draftSnapshot);
+      lastStored.current = draftSnapshot;
+      lastSavedSnapshot.current = draftSnapshot;
       setDraftIssue(null);
       return null;
     } catch (err) {
@@ -295,27 +320,15 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       setDraftIssue('storage');
       return 'storage';
     }
-  }, [
-    fireflyAccountId,
-    storeName,
-    purchaseDate,
-    purchaseTime,
-    basketDiscount,
-    customGroupTitle,
-    notes,
-    sourceAccountId,
-    paymentMode,
-    voucherAccountId,
-    voucherCount,
-    voucherUnitValue,
-    draftItems,
-    savedReceiptId,
-    activeMode,
-  ]);
+  }, [draftSnapshot]);
 
-  const initialPersist = useRef(persistDraft);
   useEffect(() => {
-    if (persistDraft === initialPersist.current) return;
+    if (clearedRef.current) {
+      clearedRef.current = false;
+      lastSavedSnapshot.current = draftSnapshot;
+      return;
+    }
+    if (draftSnapshot === lastSavedSnapshot.current) return;
     // A retry must reuse the assigned ID even if the upload fails immediately.
     if (savedReceiptId !== null) {
       persistDraft();
@@ -323,7 +336,7 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
     }
     const timer = window.setTimeout(persistDraft, 300);
     return () => window.clearTimeout(timer);
-  }, [persistDraft, savedReceiptId]);
+  }, [draftSnapshot, persistDraft, savedReceiptId, clearCount]);
 
   const setAttachedFile = useCallback((file: File | null) => {
     setAttachedFileState(file);
@@ -378,7 +391,9 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
     setVoucherUnitValue(5.16);
     setDraftItems([]);
     setSavedReceiptId(null);
-    if (attachedFile) setAttachedFile(null);
+    if (attachedFile || attachmentStatus === 'write-error') setAttachedFile(null);
+    clearedRef.current = true;
+    setClearCount(c => c + 1);
     try {
       window.localStorage.removeItem(DRAFT_STORAGE_KEY);
       lastStored.current = null;
@@ -387,7 +402,7 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       console.error('Failed to remove draft receipt:', err);
       setDraftIssue('storage');
     }
-  }, [attachedFile, setAttachedFile]);
+  }, [attachedFile, attachmentStatus, setAttachedFile]);
 
   const computedItemsSum = useMemo(
     () => round2(draftItems.reduce((sum, item) => sum + item.line_total, 0)),
