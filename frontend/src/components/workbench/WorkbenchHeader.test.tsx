@@ -28,6 +28,7 @@ const waitForDebounce = () =>
 afterEach(() => {
   mock.restore();
   window.localStorage.removeItem(DRAFT_KEY);
+  window.localStorage.removeItem('firefly_receipt_attachment_version');
 });
 
 describe('WorkbenchHeader local draft autosave status', () => {
