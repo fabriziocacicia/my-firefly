@@ -3,15 +3,15 @@
 - **Issue:** [#123](https://github.com/fabriziocacicia/my-firefly/issues/123)
 - **Idea One-Pager:** [`docs/ideas/issue-123-ux-and-ui-stack-rethink.md`](../ideas/issue-123-ux-and-ui-stack-rethink.md)
 - **Architecture Decision Record:** [`docs/decisions/ADR-003-frontend-ui-stack-and-pwa-architecture.md`](../decisions/ADR-003-frontend-ui-stack-and-pwa-architecture.md)
-- **Draft PR (Docs):** [#132](https://github.com/fabriziocacicia/my-firefly/pull/132)
+- **Design PR:** [#132](https://github.com/fabriziocacicia/my-firefly/pull/132)
 - **Deferred Backlog Issues:** [#129](https://github.com/fabriziocacicia/my-firefly/issues/129) (`Omnibox ⌘K`), [#130](https://github.com/fabriziocacicia/my-firefly/issues/130) (`Quick Snap Draft`), [#131](https://github.com/fabriziocacicia/my-firefly/issues/131) (`OLED Dark Mode`)
-- **Status:** Proposed
+- **Status:** In progress. M1 merged in [#135](https://github.com/fabriziocacicia/my-firefly/pull/135). Sections 4.1–4.5 describe the M2 foundation in [#136](https://github.com/fabriziocacicia/my-firefly/pull/136); M3–M6 are planned work, not features of M2.
 
 ---
 
 ## 1. Objective & Scope
 
-### Problem & Measured Baseline (Real Dataset Scale)
+### Problem & Measured Baseline (Before M1)
 Auditing `my-firefly` live across real dataset scale (`68` catalog items, `2,867` Firefly backlog splits, `285+` tags, `298` expense accounts, `27` chains, `61` people, `30` asset accounts, `2` shared subscriptions, items with `100+` historical prices) exposed structural UX failures across every viewport:
 
 - **iPhone 16 Pro Max (`440 × 956` portrait / `956 × 440` landscape):**
@@ -64,7 +64,7 @@ Because this initiative spans toolchain upgrades, foundation libraries, shell/na
 - **Core:** `react@^19.2`, `react-dom@^19.2`, `typescript@^5.9`, `lucide-react` (React 19 compatible release), `clsx`, `idb-keyval@^6.2.1`
 - **Build & CSS:** `vite@^8` (fallback `vite@^7`), `@vitejs/plugin-react`, `tailwindcss@^4`, `@tailwindcss/vite`
 - **UI Primitives:** `@base-ui/react@^1` (`Dialog`, `Drawer`, `Combobox`, `Select`, `Popover`, `Tabs`)
-- **Routing, State & Virtualization:** `@tanstack/react-router`, `@tanstack/react-query@^5`, `@tanstack/react-query-persist-client@^5`, `@tanstack/query-async-storage-persister@^5`, `@tanstack/react-virtual@^3`
+- **Routing, State & Virtualization:** `@tanstack/react-router`, `@tanstack/react-query@^5`, `@tanstack/react-query-persist-client@^5` with a custom `idb-keyval` persister, `@tanstack/react-virtual@^3` (M2 verification spike; tag picker in M5)
 - **Testing:** `bun test` (`bun 1.4.5`), `@happy-dom/global-registrator@^21.0.4`, `@testing-library/dom@^10.4.2`, `@testing-library/react@^16.3.3`
 
 ### Backend Stack (Unchanged)
@@ -83,6 +83,7 @@ python3 scripts/verify.py --changed --keep-going
 # Version lockstep check
 python3 scripts/check_version_sync.py
 
+# Run each direct check or dev server from the repository root in a fresh shell.
 # Backend direct checks
 cd backend && uv lock --check && uv sync --frozen && uv run pytest
 
@@ -99,9 +100,9 @@ cd frontend && bun --bun run dev
 ## 4. Architecture & Technical Contracts
 
 ### 4.1 Viewport, Pointer & Safe-Area Rules
-- **Canonical `mobile-shell` condition (single source of truth shared by CSS and JS):**
+- **M2:** Keep the variants in [`index.css`](../../frontend/src/index.css) aligned with [`viewport.ts`](../../frontend/src/lib/viewport.ts). The router uses `mobile-shell` to choose the landing page. Without `matchMedia`, it falls back to `window.innerWidth < 768`.
   ```css
-  /* Match portrait phones (<768px) AND landscape phones such as iPhone 16 Pro Max (956x440) */
+  /* Match narrow screens or short coarse-pointer screens (e.g. 956x440). */
   @custom-variant mobile-shell {
     @media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
       @slot;
@@ -113,66 +114,64 @@ cd frontend && bun --bun run dev
     }
   }
   ```
-  - Ensures `956 × 440` landscape iPhone 16 Pro Max **never** activates desktop sidebar/rail or `14px` inputs over the mobile shell.
+
+**M3 targets:** Use these variants for the bottom bar, rail and sidebar so a `956 × 440` landscape phone keeps the mobile shell. M2 retains the horizontal navbar.
+
 - **Anti-Auto-Zoom Inputs (iOS WebKit):** Apply `font-size: 16px` under `@media (pointer: coarse)` globally to `input`, `select`, and `textarea` (leaving crisp `12px–14px` sizing for dense desktop tables under `@media (hover: hover) and (pointer: fine)`). Use `inputMode="decimal"` on price/quantity numeric inputs.
 - **Viewport Units & Safe Areas:** Use `dvh`/`svh` instead of `vh`, and apply `env(safe-area-inset-top)`, `env(safe-area-inset-bottom)`, `env(safe-area-inset-left)`, and `env(safe-area-inset-right)` across **both `prod` and `dev`** shells and drawers so Dynamic Island, home indicator, and landscape cutouts never clip UI.
 
 ### 4.2 Code-Based Route Tree, URL Search Params & Per-Section Memory
-- Implemented via `@tanstack/react-router` **code-based** routes (`frontend/src/router.tsx`) — zero Vite codegen plugin, zero `routeTree.gen.ts`.
+- [`router.tsx`](../../frontend/src/router.tsx) defines `@tanstack/react-router` routes without a Vite codegen plugin or `routeTree.gen.ts`. [`App.tsx`](../../frontend/src/App.tsx) mounts the Query, environment, sync-job and receipt providers above the router so navigation does not recreate them.
 - Routes:
-  - `/` → client-side redirect (`replace: true`) on initial entry only: `/al-volo` when `mobile-shell` matches (aligned with PWA `start_url: "/al-volo"`), `/workbench` otherwise. Direct navigation to explicit URLs and subsequent viewport resizes **never** trigger a redirect.
-  - `/al-volo` — Supermarket Quick Hub (price search + compact meal-voucher helper).
-  - `/workbench` — Receipt Workbench (reuses `CardStreamView` automatically when `mobile-shell` matches).
-  - `/catalog` (redirects `replace: true` → `/catalog/items`), `/catalog/items`, `/catalog/backlog`, `/catalog/tags`, `/catalog/analytics` (typed `validateSearch` for `q`, `tagIds`, `cat`, `status`, `start`, `end`, `productId` drawer param).
-  - `/accounts` (redirects `replace: true` → `/accounts/expenses`), `/accounts/expenses`, `/accounts/chains`, `/accounts/people`, `/accounts/assets`, `/accounts/refunds` (legacy `'stores'` alias maps to `/accounts/expenses`).
+  - `/` and unknown paths → `/al-volo` when `mobile-shell` matches, `/workbench` otherwise (`replace: true`). The viewport rule never overrides an explicit page URL or redirects on resize.
+  - `/al-volo` — [three shortcuts](../../frontend/src/pages/AlVoloPage.tsx) to `/catalog/items`, `/workflows` and `/workbench`. Inline price lookup and the compact voucher helper are M4 targets.
+  - `/workbench` — restores the draft's entry mode. Without a saved mode, start in Card Stream below `768px` wide and Grid otherwise. Both modes remain selectable; automatic `mobile-shell` switching is planned for M6.
+  - `/catalog` → `/catalog/items` (`replace: true`). Items uses `q`, `cat` and the first valid `tagIds` entry. `/catalog/backlog` uses `q`, `cat` and `status` (`unassociated`, `linked`, `ignored`, `needs_attention`) without filtering the products available for linking. `/catalog/tags` and `/catalog/analytics` have their own paths. The shared validator accepts `start`, `end` and `productId`, but they do not set dates or open a drawer in M2.
+  - `/accounts` and legacy `/stores` → `/accounts/expenses` (`replace: true`). Expenses uses `q` and a validated role `filter`, e.g. `/accounts/expenses?q=Market&filter=chains`. Other tabs: `/accounts/chains`, `/accounts/people`, `/accounts/assets`, `/accounts/refunds`.
   - `/workflows` — Full Quick Workflows (`Shared Subscriptions` + `Meal Voucher Splitter`).
   - `/music` (redirects `replace: true` → `/music/new`), `/music/new`, `/music/history`.
-  - Unknown paths fall back cleanly to `/al-volo` (mobile-shell) or `/workbench` (desktop) with `replace: true`.
-- **Startup:** Keep both landing pages in the initial bundle to avoid a second request on desktop. Load Accounts, Catalog, Workflows and Music on first visit. Music owns the order draft above its two sub-tabs. In both Workbench entry modes, load the item editor only when the user chooses **New Item**; closing the list or editing the search cancels the pending opening.
-- **Search Input Debouncing:** Local controlled input state drives typing immediately; URL `navigate({ search, replace: true })` is debounced (`200ms`) and **cancelled** on route transition/unmount so a pending timer never clobbers the destination route or floods browser Back history.
-- **Per-Section Last-Location Memory:** The shell records the last visited `{ pathname, search }` per top-level section. Clicking an inactive section restores its last location; clicking the **currently active** section resets it to the section root.
+- **Startup:** Keep both landing pages in the initial bundle to avoid a second request on desktop. Load Accounts, Catalog, Workflows and Music on first visit. Music and Workflows show loading feedback without delaying a ready page (`pendingMinMs: 0`). Music owns the order draft above its two sub-tabs. In both Workbench entry modes, load the item editor only when the user chooses **New Item**; closing the list or editing the search cancels the pending opening.
+- **Search:** [`useRouteSearchInput`](../../frontend/src/hooks/useRouteSearchInput.ts) updates the input immediately, then replaces the URL after `200ms` without adding a history entry per keystroke. Changing tabs, navigating Back/Forward to different filters or unmounting cancels the pending update.
+- **Section memory:** The navbar restores the last `{ pathname, search }` for an inactive section. Selecting the active section returns to its [default tab](../../frontend/src/lib/sectionMemory.ts) with empty search parameters. Al Volo shortcuts go directly to their destinations. Memory lives in the root layout, not browser storage: after a reload only the current URL remains.
 
 ### 4.3 React Query Persistence & Invalidation Matrix
-- **Persister:** `@tanstack/react-query-persist-client` + `idb-keyval` using a **dedicated store** (`createStore('firefly-companion-query-cache', 'queries')`), completely isolated from `ReceiptWorkbenchContext`'s `'draft_receipt_file'`. Guarded cleanly when `typeof indexedDB === 'undefined'` (such as `happy-dom` tests). `buster` includes `APP_VERSION`.
+- **Persister:** `@tanstack/react-query-persist-client` uses a dedicated `idb-keyval` store (`createStore('firefly-companion-query-cache', 'queries')`) separate from the `draft_receipt_file` attachment. `buster: APP_VERSION` prevents restoration across versions. Without IndexedDB, queries use memory only.
 - **Storage policy:** Only successful reads of categories, the full tag list and tag implications go to IndexedDB. Product results can include transaction descriptions and notes, so they stay in memory, as do account directories, balances, people and all mutations. Discard older snapshots containing any other entries before hydration, even on the same app version. The 24-hour limit applies to snapshot restoration, not automatic deletion while the app is closed.
-- **QueryClient Defaults:**
-  - `staleTime: 60_000`, `gcTime: 1000 * 60 * 60 * 24` (24h persisted reads).
-  - `refetchOnWindowFocus: true` **only when stale** (so returning to the iOS PWA refreshes stale store data without unnecessary bursts on fresh cache).
-  - `retry: 1` for read-only GETs; **`retry: 0` for all mutations** (preventing duplicate Firefly III transactions on weak cellular timeouts).
-  - Read-only GET timeout (`10_000ms`) composed with React Query's `signal` via `AbortSignal.any`; **never** applied to `FormData` receipt uploads (up to 15 MB HEIC), `POST /firefly-sync/transactions?mode=full`, or non-idempotent write mutations.
-  - Export `createTestQueryClient()` (`retry: false`, no persister) for `bun test`.
-- **Centralized `queryKeys.ts` & Invalidation Matrix:**
+- **[Query client defaults](../../frontend/src/lib/queryClient.tsx):** Data stays fresh for `60s`. On focus, active stale queries refetch. Inactive queries remain in memory for up to `24h` (`gcTime`), independent of the snapshot age limit (`maxAge`). Failed queries retry once except on `SessionExpiredError`. Mutations never retry automatically; the API client itself does not retry requests.
+- **GET deadline:** The API client uses `AbortSignal.timeout(10_000)` when available, including for attachment reads. With a caller signal it combines both via `AbortSignal.any` where supported; otherwise it preserves caller cancellation. No automatic deadline applies to receipt uploads (up to 15 MB), full syncs or other writes.
+- **[Invalidation helpers](../../frontend/src/lib/queryKeys.ts):** The table lists targets, not a network request per key. M2 observes Catalog lists and sync status, Accounts directories and the shared asset balance query (also used by Workbench and Workflows). Other reads, including price history and backlog rows, still use direct API calls. Cancel in-flight asset reads before invalidation so a first load cannot overwrite a newer balance.
 
-| Mutation / Event | Invalidated Query Keys |
+| Mutation / Event | Invalidation targets (`queryKeys`, omitting `.all`) |
 |---|---|
-| Receipt create / push (`pushToFirefly`) | `receipts`, `assetAccounts`, `priceSummaries`, `priceHistory(productIds)`, `backlog`, `tagAnalytics` |
-| Price record / patch / delete / merge / unmerge | `priceSummaries`, `priceHistory(productId)`, `tagAnalytics`, `backlog` |
-| Product create / update / delete / propagate | `products`, `priceSummaries`, `tags`, `backlog` |
-| Tag / implication create / update / delete | `tags`, `implications`, `products`, `tagAnalytics`, `backlog` |
-| Backlog link / unlink / ignore / refund review | `backlog`, `priceSummaries`, `priceHistory(productId)`, `tagAnalytics`, `refundReviews` |
-| Asset config / voucher recharge / voucher split | `assetAccounts`, `sharedSubscriptions` |
-| Shared subscription execute / config / override | `assetAccounts`, `sharedSubscriptions` |
-| Account / chain / person / refund-mapping mutation | `expenseAccounts`, `companies`, `categories`, `people`, `liabilityAccounts`, `refundMappings`, `backlog` |
-| Root `<FireflySyncJobsProvider>` SSE job completion | `products`, `backlog`, `priceSummaries`, `tagAnalytics`, `syncJobs` |
+| Receipt create / push | `receipts`, `assetAccounts`, `prices.summaries`, `prices.history(id)` for each supplied product, `backlog`, `analytics.tagAnalytics` |
+| Price change | `prices.summaries`, `prices.history(id)` or `prices.historyAll` without an ID, `analytics.tagAnalytics`, `backlog` |
+| Catalog product change | `products`, `prices.summaries`, `tags`, `backlog` |
+| Tag / implication change | `tags`, `implications`, `products`, `analytics.tagAnalytics`, `backlog` |
+| Backlog change | `backlog`, `syncStatus`, `prices.summaries`, `prices.history(id)` or `prices.historyAll` without an ID, `analytics.tagAnalytics`, `refundReviews` |
+| Voucher split / shared subscription change | `assetAccounts`, `sharedSubscriptions` |
+| Asset configuration / voucher recharge in Accounts | `assetAccounts`, `sharedSubscriptions`, `revenueAccounts` |
+| Account / chain / person directory refresh | `expenseAccounts`, `companies`, `categories`, `assetAccounts`, `revenueAccounts`, `people`, `liabilityAccounts`, `refundMappings`, `backlog` |
+| Refund mapping change | `liabilityAccounts`, `refundMappings` |
+| Root `<FireflySyncJobsProvider>` final job update | `products`, `backlog`, `syncStatus`, `prices.summaries`, `analytics.tagAnalytics`, `syncJobs` |
 
 ### 4.4 Authelia Expired-Session Guard & Re-Authentication UX
 Grounded in the live `prod` probe recorded in [#123](https://github.com/fabriziocacicia/my-firefly/issues/123#issuecomment-7955962141):
-1. **`frontend/src/api/client.ts` (`request()`):**
-   - Always send `Accept: application/json` by default (including `FormData` uploads — only omit `Content-Type` for `FormData`). With `Accept: application/json`, Authelia answers expired sessions with same-origin **`401` (`text/html`)** instead of cross-origin `302`/`303` redirects that fail CORS (`TypeError: Load failed`).
+1. **[`request()`](../../frontend/src/api/client.ts):**
+   - Send `Accept: application/json` by default, including on `FormData` uploads (let the browser set their `Content-Type`). In the live GET probe, Authelia returned same-origin **`401` (`text/html`)** instead of a cross-origin `302`/`303` redirect that failed CORS. Verify POST separately.
    - Check `res.status === 401` **before** calling `res.json()`. Emit a typed `SessionExpiredError` and notify a lightweight root auth-state listener.
    - Do **not** blanket-match `res.status === 403`: FastAPI legitimately returns JSON `403` with `code: "FIREFLY_READ_ONLY"` for the `[DEV]` write guard.
-   - Reserve `redirect: 'manual'` (treating `res.type === 'opaqueredirect'` as `SessionExpiredError`) strictly for non-JSON `fetch` calls (e.g., Blob attachment viewer fetches) so FastAPI `307` trailing-slash redirects on JSON endpoints continue working normally.
-2. **`useFireflySyncJobs.ts` (hoisted to `<FireflySyncJobsProvider>`):**
-   - On `EventSource` `onerror`, close the stream cleanly when `readyState === EventSource.CLOSED` (`2`); let `refreshJobs()` hit `401` and trigger the shared expired-session flow.
-3. **`<SessionExpiredBanner>` (non-destructive UI):**
-   - Displays a prominent top banner/modal overlay: *"Your session has expired — sign in again to continue. Local receipt drafts and attachments are preserved."*
-   - Clicking **Sign in again** runs `window.location.reload()`, letting Traefik/Authelia perform the standard login redirect and return directly to the current URL with `localStorage` and IndexedDB drafts intact.
-4. **Implementation Verification Note:** Confirm on `prod` during `m2` that `POST` with `Accept: application/json` also returns `401` from Authelia (matching the verified `GET` behavior).
+   - Only `fetchAttachmentBlob()` uses `redirect: 'manual'` and treats `opaqueredirect`, HTTP `3xx` or `401` as session expiry. This keeps FastAPI `307` trailing-slash redirects working for JSON requests. The in-app attachment viewer is planned for M6.
+2. **[Sync jobs](../../frontend/src/hooks/useFireflySyncJobs.ts):** The root provider opens an `EventSource` while jobs are active. On error, close the stream if `readyState === 2` (`CLOSED`) and call `refreshJobs()` on every stream error. A `401` from that HTTP request triggers the banner; a closed stream alone does not.
+3. **[SessionExpiredBanner](../../frontend/src/components/shell/SessionExpiredBanner.tsx):** The sticky `role="alert"` banner leaves the current page mounted. **Sign in again** is disabled during receipt submission or an attachment write.
+   - Flush the [receipt draft](../../frontend/src/context/ReceiptWorkbenchContext.tsx) to `localStorage` before reloading. A storage failure blocks reload. If the stored snapshot changed in another tab, require confirmation to discard this tab's edits. A failed IndexedDB attachment write requires separate confirmation to lose that change.
+   - `window.location.reload()` requests the current URL through Traefik/Authelia. Do not replay failed writes. The draft stores an assigned receipt ID immediately so a manual retry after an interrupted upload or push can reuse it instead of creating another receipt.
 
 ### 4.5 PWA Manifest, Assets, `Dockerfile` & `nginx.conf`
+M2 uses a [Home Screen manifest](../../frontend/public/manifest.webmanifest), not a service worker. Installation does not provide offline access. See the [iPhone instructions](../../README.md#navigation-and-iphone-home-screen).
+
 - **Assets under `frontend/public/`:**
   - `manifest.webmanifest` (`name: "Firefly Companion Hub"`, `short_name: "Firefly Hub"`, `start_url: "/al-volo"`, `scope: "/"`, `display: "standalone"`, `background_color: "#f8fafc"`, `theme_color: "#2563eb"`, icons referencing `/icon-192.png` and `/icon-512.png`).
-  - `apple-touch-icon.png` (`180×180`), `icon-192.png` (`192×192`), `icon-512.png` (`512×512`) — raster PNGs required by iOS.
+  - `apple-touch-icon.png` (`180×180`) for iOS and `icon-192.png` (`192×192`), `icon-512.png` (`512×512`) for the manifest.
 - **`frontend/index.html`:**
   - `<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />`
   - `<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />`
@@ -180,28 +179,28 @@ Grounded in the live `prod` probe recorded in [#123](https://github.com/fabrizio
   - `<meta name="apple-mobile-web-app-capable" content="yes" />`
   - `<meta name="apple-mobile-web-app-title" content="Firefly Hub" />`
   - `<meta name="apple-mobile-web-app-status-bar-style" content="default" />`
-- **`frontend/Dockerfile`:**
-  - In `m1`: drop `postcss.config.js` and `tailwind.config.js` from `COPY` once Tailwind CSS 4 uses `@tailwindcss/vite`.
-  - In `m2`: add `COPY public ./public` to the builder stage so PNG icons and `manifest.webmanifest` ship inside the GHCR `linux/arm64` image.
-- **`frontend/nginx.conf`:**
+- **[Dockerfile](../../frontend/Dockerfile):** The builder no longer copies the Tailwind v3 configs (M1). It copies `public/` before the Vite build so the manifest and PNGs reach the Nginx image (M2).
+- **[Nginx](../../frontend/nginx.conf):**
   - Include MIME mapping for `.webmanifest` → `application/manifest+json`.
   - Set response headers at server scope with `always` so child locations and error pages inherit them. Send `Referrer-Policy: no-referrer` to keep search terms out of referrer headers.
   - Map status and URI to `Cache-Control`. Default to `no-cache` (including HTML, the manifest and missing assets). Use `public, max-age=31536000, immutable` only for `/assets/` responses with status 200, 206 or 304.
-  - `location ~* \.(png|svg|ico)$`: `try_files $uri =404;`.
+  - Fall back to `/index.html` for SPA deep links. Missing `/assets/` files, manifest and icons return `404`, not HTML with a success status. The `^~ /assets/` and `^~ /api/` prefixes take precedence over the image extension rule, so API attachments still reach the backend.
   - `location ^~ /api/`: send `Cache-Control: no-store` instead of any upstream cache policy, including on errors and attachment requests. Preserve `proxy_http_version 1.1; proxy_set_header Connection ""; proxy_buffering off;` for SSE streaming.
 
-### 4.6 Backend Price Summary Endpoint (`GET /api/v1/prices/summary`)
-- Added to `backend/app/api/v1/prices.py` (minimal read-only additive endpoint; **zero** DB migrations, **zero** live `firefly_client` calls).
+### 4.6 Backend Price Summary Endpoint (`GET /api/v1/prices/summary`) — planned for M4
+- Add to `backend/app/api/v1/prices.py` (minimal read-only additive endpoint; **zero** DB migrations, **zero** live `firefly_client` calls). M2 does not expose this endpoint.
 - Reuses exact existing Python domain logic: `receipt_refunds(session)`, `is_visible_purchase_price(refunds)`, `refund_adjusted_price(r, refunds)`, `_resolve_normalized_regular_price`, and `compute_deal_analysis(...)` (`statistics.median` baselines).
 - Returns `list[ProductPriceSummary]` (each entry containing `product_id`, `record_count`, `latest_recorded_date`, `latest_paid_price`, `latest_normalized_unit_price`, `normalized_unit_label`, `analysis: DealAnalysis | null`) so `/al-volo` renders accurate prices and deal badges across all products in one local request matching `GET /api/v1/prices/history/{product_id}` exactly.
 
 ### 4.7 UX Surface Contracts
+These are targets for M3–M6. M2 upgrades `PortalSelect` to Base UI `Popover` and tests nested overlays; it does not migrate the other modal surfaces.
+
 - **Adaptive Shell & `[DEV]` Chrome:**
   - *Mobile / Landscape-touch (`mobile-shell`):* Fixed 4-tab bottom bar (`Al Volo`, `Catalogo`, `Conti`, `Altro`), `>=44px` touch targets, `padding-bottom: env(safe-area-inset-bottom)`. Automatically hidden while an input opens the software keyboard (detected via `visualViewport` checking `viewport.height * viewport.scale < window.innerHeight * 0.8` so pinch-zoom never misfires). `Altro` opens a `@base-ui/react` `Drawer` containing `Receipt Workbench`, `Abbonamenti & Workflows`, `Music Orders`, `Sync History`, and Firefly status. When `APP_ENV=dev`, a compact sticky top bar (`padding-top: env(safe-area-inset-top)`) keeps `[DEV]` and `DevFireflyControl` unmistakable.
   - *Narrow Desktop (`768–1023px`, `desktop-shell`):* `64px` fixed left Icon Rail with tooltips and bottom-pinned Firefly/`[DEV]` control (`<main>` retains `>=704px`).
   - *Wide Desktop (`>=1024px`, `desktop-shell`):* Collapsible `220px` left Sidebar (persisted preference in `localStorage`) with section labels, active badges (e.g., backlog count, active sync jobs), and bottom-pinned Firefly/`[DEV]` control using collision-aware Base UI `Popover` anchoring (replacing `absolute right-0`).
 - **`/al-volo` Supermarket View:**
-  - Instant search box at top (reads cached `products` + `priceSummaries` immediately on mount; `<50 ms` local filtering).
+  - Instant search box at top (reuse `products` and `prices.summaries` from memory when available; `<50 ms` local filtering). A cold start needs a network read under the M2 storage policy.
   - Compact product rows showing brand/name, packaging badge, latest paid price, normalized unit rate (`€/kg`, `€/L`, `€/pc`), all-time low, Deal Score pill, and 1-tap `+ Log Price` & `History` triggers.
   - Below the list when search is empty (or compact header toggle): shared `<MealVoucherSplitterCard>` showing available usable vouchers and quick split math (`Vouchers × €unit + Card remainder`), **without** monthly Spotify/iCloud+ cards.
 - **`PriceHistoryDrawer` & `SmartTagFilterBar`:**
@@ -219,70 +218,61 @@ Grounded in the live `prod` probe recorded in [#123](https://github.com/fabrizio
 
 ## 5. Project Structure (Key Additions & Touches)
 
+M1–M2:
+
 ```text
 docs/decisions/
   ADR-003-frontend-ui-stack-and-pwa-architecture.md   # Accepted stack & PWA ADR
 docs/designs/
   mobile_and_desktop_ux_rethink.md                    # This specification
-backend/app/api/v1/prices.py                          # Additive GET /api/v1/prices/summary
-backend/tests/test_price_summary.py                   # Parity tests vs /prices/history/{id}
 frontend/
   public/                                             # manifest.webmanifest + PNG icons
   index.html                                          # viewport-fit=cover, manifest & Apple meta
   nginx.conf                                          # MIME, immutable /assets/, no-cache, SSE HTTP/1.1
   Dockerfile                                          # Drop v3 configs (m1), COPY public ./public (m2)
   src/
-    index.css                                         # Tailwind v4 @import, @theme, @custom-variant
+    App.tsx                                           # Root provider composition
+    index.css                                         # Tailwind v4 @import and @custom-variant
     router.tsx                                        # @tanstack/react-router code-based tree
+    hooks/useRouteSearchInput.ts                      # Cancellable URL search debounce
     lib/
-      queryClient.ts                                  # QueryClient, idb-keyval persister, queryKeys.ts
+      queryClient.tsx                                 # Query clients, provider and metadata persister
+      queryKeys.ts                                    # Keys and invalidation helpers
+      sectionMemory.ts                                # Navbar defaults and restore/reset rules
       viewport.ts                                     # mobile-shell / desktop-shell matchMedia helpers
     api/client.ts                                     # Accept: application/json, 401 SessionExpiredError, GET timeout
     context/
       DevEnvironmentContext.tsx                       # Single root [DEV] provider
       FireflySyncJobsContext.tsx                      # Single root SSE sync provider + cache invalidation
-    components/
-      shell/
-        AppShell.tsx                                  # Adaptive Sidebar / Icon Rail / Bottom Bar shell
-        MobileMoreDrawer.tsx                          # Base UI Drawer for Workbench, Workflows, Music, Sync
-        SessionExpiredBanner.tsx                      # Non-destructive Authelia re-auth prompt
-      common/
-        PortalSelect.tsx                              # Upgraded internals on @base-ui/react
-        SmartTagFilterBar.tsx                         # Compact chips + virtualized 285+ tag picker
-        ReceiptAttachmentViewer.tsx                   # In-app Blob preview/share/pin viewer
-      catalog/
-        PriceHistoryDrawer.tsx                        # 100dvh Base UI Drawer with <- / -> & progressive rows
-      workflows/
-        MealVoucherSplitterCard.tsx                   # Shared card reused by /al-volo & /workflows
-    pages/
-      AlVoloPage.tsx                                  # Mobile supermarket landing (prices + vouchers)
+      ReceiptWorkbenchContext.tsx                     # Shared balances and local draft recovery
+    components/shell/SessionExpiredBanner.tsx         # Re-authentication prompt
+    components/common/PortalSelect.tsx                # Base UI Popover
+    pages/AlVoloPage.tsx                              # Shortcut landing
+    test/testUtils.tsx                                # Viewport mock and virtualizer geometry
+```
+
+Planned additions:
+
+```text
+backend/app/api/v1/prices.py                          # M4: GET /api/v1/prices/summary
+backend/tests/test_price_summary.py                   # M4: parity with /prices/history/{id}
+frontend/src/components/
+  shell/AppShell.tsx                                  # M3: adaptive navigation
+  shell/MobileMoreDrawer.tsx                          # M3: secondary destinations
+  workflows/MealVoucherSplitterCard.tsx               # M4: shared by /al-volo and /workflows
+  common/SmartTagFilterBar.tsx                        # M5: virtualized tag picker
+  catalog/PriceHistoryDrawer.tsx                      # M5: full-height drawer and progressive rows
+  common/ReceiptAttachmentViewer.tsx                  # M6: in-app Blob preview, share and pin
 ```
 
 ---
 
 ## 6. Code Style
 
-### Authelia `401` Guard (`frontend/src/api/client.ts`)
-```typescript
-const defaultHeaders: Record<string, string> = {
-  Accept: 'application/json',
-  ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
-};
+### Authelia `401` Guard (M2)
+Use [`request<T>(endpoint, options)`](../../frontend/src/api/client.ts) for JSON endpoints and `FormData` uploads. Pass the caller's `signal` through `options`; `buildRequestSignal(method, options?.signal)` applies the GET-only deadline. Keep status handling in the client so the banner and Query retry policy see the same `SessionExpiredError`.
 
-const res = await fetch(`${BASE_URL}${endpoint}`, {
-  ...options,
-  headers: { ...defaultHeaders, ...(options?.headers as Record<string, string> | undefined) },
-  signal: combinedSignal, // GET reads only; never applied to uploads or write mutations
-});
-
-if (res.status === 401) {
-  notifySessionExpired();
-  throw new SessionExpiredError('Session expired. Please sign in again.');
-}
-// JSON 403 responses (e.g., DEV FIREFLY_READ_ONLY) flow through normal error parsing.
-```
-
-### Read-Only Price Summary (`backend/app/api/v1/prices.py`)
+### Read-Only Price Summary (`backend/app/api/v1/prices.py`, M4 sketch)
 ```python
 @router.get("/summary", response_model=list[ProductPriceSummary])
 def get_product_price_summaries(session: Session = Depends(get_session)):
@@ -295,17 +285,25 @@ def get_product_price_summaries(session: Session = Depends(get_session)):
 
 ## 7. Testing Strategy
 
-- **Backend (`cd backend && uv run pytest`):**
-  - `test_price_summary.py`: verify `GET /api/v1/prices/summary` matches `GET /api/v1/prices/history/{id}` across standard products, loose-weight items, merged voucher splits, redirected full returns, confirmed net vs checkout partial refunds, and products with zero prices — asserting zero outbound HTTP calls.
-- **Frontend (`cd frontend && bun test`):**
-  - Shared test helpers: `ResizeObserver` polyfill & `matchMedia` mock helper in `happydom.ts` / `testing-library.ts`, `createMemoryHistory` router wrapper, and per-render `createTestQueryClient()` (`retry: false`, no IndexedDB persister).
-  - Verify Base UI invariants: drag-on-backdrop/release-inside does not close, `pointercancel` cancels dismiss, nested `Escape` closes inner `Combobox`/`Select` before parent `Dialog`/`Drawer`, and `disabled` busy flag blocks dismissal.
-  - Verify `client.ts`: sends `Accept: application/json` (including `FormData`), throws `SessionExpiredError` on `401` `text/html` without calling `res.json()`, preserves JSON `403` `FIREFLY_READ_ONLY`, handles `opaqueredirect` on non-JSON Blob fetches, and closes `EventSource` on `readyState === 2`.
-  - Verify responsive branches (`440×956` portrait, `956×440` landscape-touch, `768–900px`, `1440px+`): `/` `replace: true` redirect behavior, per-section memory restore/reset, keyboard auto-hide threshold, `SmartTagFilterBar` virtualization (`initialRect`), and `PriceHistoryDrawer` `← / →` navigation.
-- **Live Remote Handoff Verification (iPhone 16 Pro Max + Desktop, since Docker runs remotely):**
-  - Install `prod` PWA over Traefik HTTPS + Authelia; confirm full-screen standalone launch onto `/al-volo`, icon/safe-area cutouts in portrait & landscape, zero input auto-zoom, virtual keyboard behavior inside `Drawer`, and receipt attachment preview/share without getting trapped.
-  - Run expired-session check on iPhone PWA (background with receipt draft + attachment, expire Authelia cookie, reopen, verify re-auth prompt preserves draft and attachment).
-  - Verify `POST` + `Accept: application/json` returns `401` on `prod` Authelia.
+### M2 automated checks (`cd frontend && bun test`)
+
+- [`happydom.ts`](../../frontend/happydom.ts) disables Base UI animations and supplies `ResizeObserver` if absent. [`testUtils.tsx`](../../frontend/src/test/testUtils.tsx) supplies `mockViewport()` and virtualizer geometry. Use `createMemoryHistory` and a fresh `createTestQueryClient()` (no retries or focus refetch, `gcTime: Infinity`). `App` disables persistence by default on `about:` URLs.
+- [Base UI spike](../../frontend/src/components/common/PortalSelect.baseui.test.tsx): backdrop drag, `pointercancel`, busy dismissal lock, nested `PortalSelect` Escape before `Dialog`/`Drawer`, and a 300-item virtual list with `initialRect`.
+- [Router integration](../../frontend/src/router.test.tsx): portrait, landscape-touch and desktop landings, deep links, section restore/reset, pending searches, Music drafts, on-demand editor cancellation, balance refresh and receipt recovery after expiry.
+- [Query persistence](../../frontend/src/lib/queryClient.test.ts): allowlisted metadata only, rejection of mixed snapshots without clearing attachments, retry policy and sync invalidations.
+- [API client](../../frontend/src/api/client.test.tsx): JSON `Accept` on uploads, `401` before parsing, ordinary DEV `403`, GET deadlines and cancellation, Blob redirects and the HTTP check after an SSE error.
+- [PWA assets](../../frontend/src/pwaAssets.test.ts): manifest, PNG sizes, HTML metadata, Docker build inputs and Nginx configuration. These checks do not exercise a deployed proxy or iOS installation.
+
+### M2 live checks (remote deployment, still to verify)
+
+1. On the physical iPhone, install from `prod` over HTTPS behind Traefik and Authelia. Check the icon and standalone launch at `/al-volo` in portrait and landscape.
+2. Background the app with a test receipt draft and attachment. After session expiry, check that a request triggers the banner. Before signing in, confirm that an empty `POST /api/v1/music-orders/parse` with `Accept: application/json` receives `401`, not a cross-origin redirect. The [parser](../../backend/app/api/v1/music_orders.py) requires a store ID and does not create an order. Sign in and verify the current URL, draft and attachment.
+3. With an active sync job, check that `/api/v1/firefly-sync/jobs/stream` delivers updates through Traefik without buffering. Verify that an error followed by an HTTP `401` shows the banner.
+
+### Later modules
+
+- **M3–M6 frontend:** Check `440×956`, `956×440` landscape-touch, `768–900px` and `1440px+`. Verify keyboard auto-hide, tag picker virtualization and drawer navigation. On iPhone also check safe areas, input zoom, the drawer keyboard and attachment preview/share with a way back.
+- **M4 backend (`cd backend && uv run pytest`):** In `test_price_summary.py`, compare `/prices/summary` with `/prices/history/{id}` for standard products, loose weights, merged voucher splits, redirected full returns, confirmed net vs checkout partial refunds and products without prices. Assert zero outbound HTTP calls.
 
 ---
 
@@ -331,11 +329,11 @@ def get_product_price_summaries(session: Session = Depends(get_session)):
 
 ## 9. Success Criteria
 
-- [ ] `m1`: `React 19.2.x`, `Tailwind CSS 4.x` (`@tailwindcss/vite`), and `Vite 8.x` (or `7.x` fallback) pass `python3 scripts/verify.py` and CI `linux/arm64` `docker-build`.
-- [ ] `m2–m3`: Zero horizontal nav scrolling or clipping at `440px`, `768px`, `900px`, `956px`, and `1440px`; 100% of app features accessible on both mobile and desktop.
+- [x] `m1`: `React 19.2.x`, `Tailwind CSS 4.x` (`@tailwindcss/vite`) and `Vite 8.x` passed `python3 scripts/verify.py` and CI `linux/arm64` `docker-build` in [#135](https://github.com/fabriziocacicia/my-firefly/pull/135).
+- [x] `m2`: Visiting `/` redirects (`replace: true`) to `/al-volo` on mobile/landscape-touch and `/workbench` on desktop without overriding explicit page URLs or resize events. The navbar restores the last tab and URL filters until reload and resets the active section on re-selection.
+- [ ] `m2`: Verify standalone installation, SSE delivery and Authelia on the deployed stack. An HTTP `401` (including from `refreshJobs()` after an SSE error) shows the banner. Verify that re-login restores the saved receipt and attachment without replaying writes.
+- [ ] `m3`: Zero horizontal nav scrolling or clipping at `440px`, `768px`, `900px`, `956px`, and `1440px`; 100% of app features accessible on both mobile and desktop.
 - [ ] `m3`: Zero iOS WebKit input auto-zoom on iPhone 16 Pro Max in both portrait (`440×956`) and landscape (`956×440`); all mobile touch targets `>=44px`; full Dynamic Island & home-bar safe areas in both `prod` and `dev`; `[DEV]` chrome remains prominent on all shells.
-- [ ] `m2`: Expired Authelia session surfaces `<SessionExpiredBanner>` on both JSON fetches and SSE `CLOSED`, and re-login preserves `localStorage` and IndexedDB drafts/attachments.
-- [ ] `m2`: Visiting `/` redirects (`replace: true`) to `/al-volo` on mobile/landscape-touch and `/workbench` on desktop without overriding explicit URLs or resize events; switching top-level sections preserves last sub-tab and filters.
 - [ ] `m4`: `/al-volo` renders cached product prices & Deal Scores in `<50 ms` on repeat/cold loads; `GET /api/v1/prices/summary` matches `/api/v1/prices/history/{id}` across refund/merge/loose-weight cases with zero Firefly HTTP calls.
 - [ ] `m5`: `Tag Analytics` and `Catalog` no longer render an uncollapsed `285+` tag-pill wall; `PriceHistoryDrawer` uses `100dvh` (`720–800px` desktop) with working `← / →` navigation and progressive rows preserving inline `SplitPriceEditor` state and `"Show in timeline ↓"`.
 - [ ] `m6`: `Receipt Workbench` shows a compact collapsible header, auto-switches to `CardStreamView` on mobile-shell, previews/shares attachments in-app without trapping standalone iOS PWA users, and `ExpenseAccountsTab` keeps a full-width usable search input at `768–900px`.
@@ -355,4 +353,4 @@ def get_product_price_summaries(session: Session = Depends(get_session)):
 
 ## 11. Open Questions
 
-None — all Phase 3 open questions are resolved (see [`ADR-003`](../decisions/ADR-003-frontend-ui-stack-and-pwa-architecture.md) and [#123](https://github.com/fabriziocacicia/my-firefly/issues/123)). One minor runtime verification (confirming `POST` + `Accept: application/json` returns `401` on `prod` Authelia) is tracked in Module `m2` verification.
+No open architecture decisions (see [`ADR-003`](../decisions/ADR-003-frontend-ui-stack-and-pwa-architecture.md) and [#123](https://github.com/fabriziocacicia/my-firefly/issues/123)). Section 7 separates M2 live verification from later UI acceptance checks.

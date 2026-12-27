@@ -44,11 +44,23 @@ A companion web application for **Firefly III** to track SKU-level product price
    - Enter single- or multi-track purchases on the dedicated `Music Orders` page using a unified track-by-track editor (with equal or proportional cent-accurate EUR distribution), plus optional bulk receipt pre-fill (copy-paste or `.rtf`/`.txt`/`.eml` upload) for Beatport and Traxsource.
    - Sync existing `DJ` + `Track` orders from Firefly III idempotently in read-only mode and manage exclusions locally alongside newly created orders.
 
+### Navigation and iPhone Home Screen
+
+Opening `/` takes you to **Al Volo** if the window is at most 767 px wide or if it's at most 500 px high with a coarse primary pointer (for example, a phone in landscape). Otherwise it opens **Receipt Workbench**. Rotating or resizing the screen won't move you to another page. Bookmark `/workbench` or `/al-volo` to choose your own starting page.
+
+**Al Volo** has three shortcuts: **Products & Prices**, **Meal Voucher Helper** (opens Quick Workflows) and **Receipt Workbench**. The main navigation remembers each section's last tab and URL filters. Select the active section again to return to its default tab and clear those filters. After a reload, the app remembers only the tab and filters in the current URL.
+
+On iPhone, open the production site over HTTPS in Safari, sign in and choose **Share → Add to Home Screen**. The manifest requests a standalone launch at `/al-volo`. There is no service worker or offline mode.
+
 ### Browser storage
 
-Only categories, tags and tag relationships are restored from the local query cache (snapshots up to 24 hours old). Accounts, balances, people and product searches need a network connection after a reload. Receipt drafts and their attachments are saved separately so they survive sign-in. Clearing site data also deletes unsaved drafts and attachments.
+Only categories, the full tag list and tag relationships are restored from the local query cache (snapshots up to 24 hours old). Accounts, balances, people and product searches need a network connection after a reload. Receipt drafts and their attachments are stored separately on this device. Clearing site data also deletes unsaved drafts and attachments.
 
-**Sign in again** saves pending receipt edits before reloading. If storage fails, free up space and retry. If another tab changed the saved receipt, cancel the prompt to review your edits or confirm to reload the saved copy and discard this tab's changes.
+If your session expires, **Sign in again** becomes available once receipt submission and attachment writes finish. It saves pending receipt edits before reloading the current URL. Interrupted writes are not retried automatically.
+
+- If the draft can't be saved, the page stays open. Check device storage and try again.
+- If another tab changed the saved receipt, cancel to review your edits or confirm to reload the saved copy and discard this tab's edits.
+- If an attachment change couldn't be saved, continuing requires separate confirmation and loses that change.
 
 The bundled Nginx proxy sends `Cache-Control: no-store` for API responses and `Referrer-Policy: no-referrer` for all pages. Bookmarked filters and searches are still part of the URL and browser history.
 
@@ -69,13 +81,18 @@ my-firefly/
 │   ├── uv.lock
 │   └── Dockerfile
 ├── frontend/                 # TypeScript + React + Vite + Tailwind CSS
+│   ├── public/               # Web app manifest and Home Screen icons
 │   ├── src/
-│   │   ├── api/client.ts     # Typed API client
-│   │   ├── components/       # UI components (workbench, accounts, catalog, common, charts, music, workflows)
-│   │   ├── context/          # React contexts (ReceiptWorkbenchContext)
-│   │   ├── hooks/            # Custom hooks (useFireflySyncJobs SSE client, usePortalDropdown)
-│   │   ├── pages/            # ReceiptWorkbenchPage, AccountsAndChainsPage, CatalogPage, WorkflowsPage, MusicOrdersPage
+│   │   ├── App.tsx           # Root providers
+│   │   ├── router.tsx        # Routes, deep links and section navigation
+│   │   ├── api/client.ts     # Typed API client and session-expiry detection
+│   │   ├── components/       # UI components, shared controls and session banner
+│   │   ├── context/          # Environment, Firefly sync jobs and receipt draft
+│   │   ├── hooks/            # SSE client, route search and UI hooks
+│   │   ├── lib/              # Query cache, invalidation, section memory and viewport rules
+│   │   ├── pages/            # Al Volo, Workbench, Accounts, Catalog, Workflows and Music
 │   │   └── types/            # TypeScript interfaces
+│   ├── nginx.conf            # SPA fallback, asset caching and API/SSE proxy
 │   ├── package.json
 │   ├── bun.lock
 │   ├── vite.config.ts
