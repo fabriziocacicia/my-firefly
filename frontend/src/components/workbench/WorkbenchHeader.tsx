@@ -48,6 +48,9 @@ export const WorkbenchHeader: React.FC = () => {
     attachedFile,
     attachmentStatus,
     draftIssue,
+    draftAutosaved,
+    canRetryDraftSave,
+    persistDraft,
     submitting,
     setAttachedFile,
     savedReceiptId,
@@ -192,6 +195,28 @@ export const WorkbenchHeader: React.FC = () => {
           {draftIssue === 'conflict' ? (
             <p role="alert" className="text-xs text-rose-700 mt-0.5">
               The saved receipt changed. This copy was not saved. Review your edits before reloading.
+            </p>
+          ) : draftIssue === 'storage' ? (
+            <div
+              role="alert"
+              className="text-xs text-rose-700 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1"
+            >
+              <span>
+                Could not autosave draft to browser storage. Your edits stay in this tab — free storage space, retry, or save the receipt before reloading.
+              </span>
+              {canRetryDraftSave && (
+                <button
+                  type="button"
+                  onClick={() => persistDraft()}
+                  className="font-semibold underline underline-offset-2 hover:text-rose-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded"
+                >
+                  Retry autosave
+                </button>
+              )}
+            </div>
+          ) : draftAutosaved ? (
+            <p className="text-xs text-slate-500 mt-0.5">
+              Draft autosaved in this browser's local storage.
             </p>
           ) : (
             <p className="text-xs text-slate-500 mt-0.5">

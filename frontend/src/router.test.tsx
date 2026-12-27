@@ -286,7 +286,7 @@ describe('TanStack Router & React Query integration', () => {
       fireEvent.click(signIn);
       expect(reload).not.toHaveBeenCalled();
       expect(notes.value).toBe('Pending edit');
-      expect(screen.getByRole('alert').textContent).toContain('Could not save your receipt draft');
+      expect(signIn.closest('[role="alert"]')?.textContent).toContain('Could not save your receipt draft');
     } finally {
       Object.defineProperty(window.localStorage, 'setItem', { configurable: true, value: original });
     }
