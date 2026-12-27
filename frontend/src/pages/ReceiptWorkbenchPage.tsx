@@ -46,6 +46,9 @@ export const ReceiptWorkbenchPage: React.FC = () => {
     activeMode,
     attachedFile,
     setAttachedFile,
+    attachmentStatus,
+    draftIssue,
+    checkForDraftConflict,
     canSaveLocally,
     canPushToFirefly,
     submitting,
@@ -84,6 +87,9 @@ export const ReceiptWorkbenchPage: React.FC = () => {
 
   const getPushDisabledReasons = (): string[] => {
     const reasons: string[] = [];
+    if (draftIssue === 'conflict') {
+      reasons.push('Reload the newer saved draft before saving or pushing');
+    }
     if (!fireflyAccountId) {
       reasons.push('Select a store / expense account');
     }
@@ -103,6 +109,14 @@ export const ReceiptWorkbenchPage: React.FC = () => {
   };
 
   const handleSaveOrPush = async (shouldPush: boolean) => {
+    if (checkForDraftConflict()) return;
+    if (
+      attachmentStatus === 'loading' ||
+      attachmentStatus === 'saving' ||
+      attachmentStatus === 'read-error'
+    ) {
+      return;
+    }
     if (!fireflyAccountId) return;
     if (!purchaseTime.trim()) {
       setStatusMessage({
@@ -150,12 +164,15 @@ export const ReceiptWorkbenchPage: React.FC = () => {
       if (shouldPush) {
         changedReceipt = await api.receipts.pushToFirefly(receiptId, false);
       }
-      clearDraft();
+      const cleared = clearDraft();
+      const baseMessage = shouldPush
+        ? `Receipt #${receiptId} saved and synced to Firefly III!`
+        : `Receipt #${receiptId} saved locally to companion database.`;
       setStatusMessage({
         type: 'success',
-        text: shouldPush
-          ? `Receipt #${receiptId} saved and synced to Firefly III!`
-          : `Receipt #${receiptId} saved locally to companion database.`,
+        text: cleared
+          ? baseMessage
+          : `${baseMessage} The newer draft saved in another tab was preserved.`,
       });
     } catch (err) {
       if (uploaded) setAttachedFile(null);

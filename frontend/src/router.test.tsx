@@ -320,6 +320,140 @@ describe('TanStack Router & React Query integration', () => {
     expect(JSON.parse(window.localStorage.getItem(key)!).savedReceiptId).toBe(12);
   });
 
+  it('blocks stale submit when another tab assigned a newer receipt ID without firing a storage event', async () => {
+    const postUrls: string[] = [];
+    const key = 'firefly_receipt_draft';
+    const draft = {
+      fireflyAccountId: 3,
+      storeName: 'Coop',
+      sourceAccountId: 1,
+      draftItems: [receiptItem],
+    };
+    window.localStorage.setItem(key, JSON.stringify(draft));
+    mockBaseApi((url, init) => {
+      if (init?.method === 'POST') postUrls.push(url);
+    });
+    const delSpy = spyOn(storage, 'del').mockResolvedValue(undefined);
+
+    render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />);
+    const saveLocal = await screen.findByRole<HTMLButtonElement>('button', { name: 'Save Receipt Locally' });
+    const pushBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Save & Push Splits to Firefly' });
+    await waitFor(() => expect(saveLocal.disabled).toBe(false));
+    expect(pushBtn.disabled).toBe(false);
+
+    // Update storage silently (no StorageEvent dispatched) so buttons are still enabled at click time.
+    window.localStorage.setItem(key, JSON.stringify({ ...draft, savedReceiptId: 12 }));
+
+    fireEvent.click(saveLocal);
+    expect(postUrls).toEqual([]);
+    expect(delSpy).not.toHaveBeenCalled();
+    expect(JSON.parse(window.localStorage.getItem(key)!).savedReceiptId).toBe(12);
+    expect(await screen.findByRole('button', { name: 'Reload saved copy' })).toBeTruthy();
+
+    fireEvent.click(pushBtn);
+    expect(postUrls).toEqual([]);
+    expect(delSpy).not.toHaveBeenCalled();
+    expect(JSON.parse(window.localStorage.getItem(key)!).savedReceiptId).toBe(12);
+  });
+
+  it('blocks stale submit and clear after an attachment-only replacement with same name and MIME type', async () => {
+    const key = 'firefly_receipt_draft';
+    const verKey = 'firefly_receipt_attachment_version';
+    const uploads: string[] = [];
+    let currentFile: File | undefined = new File(['v1-bytes'], 'receipt.pdf', {
+      type: 'application/pdf',
+    });
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({
+        fireflyAccountId: 3,
+        storeName: 'Coop',
+        sourceAccountId: 1,
+        draftItems: [receiptItem],
+      })
+    );
+    mockBaseApi((url, init) => {
+      if (init?.method !== 'POST') return;
+      if (url === '/api/v1/receipts/') {
+        return Response.json({ id: 55, items: [receiptItem] });
+      }
+      if (url.endsWith('/attachments')) {
+        const body = init.body as FormData;
+        const uploaded = body.get('file') as File;
+        uploads.push(`${uploaded.name}:${uploaded.size}`);
+        return Response.json({ id: 9 });
+      }
+    });
+    spyOn(storage, 'get').mockImplementation(async () => currentFile);
+    const delSpy = spyOn(storage, 'del').mockImplementation(async () => {
+      currentFile = undefined;
+    });
+
+    render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />);
+    await screen.findByText('receipt.pdf');
+    const saveLocal = screen.getByRole<HTMLButtonElement>('button', { name: 'Save Receipt Locally' });
+    await waitFor(() => expect(saveLocal.disabled).toBe(false));
+
+    // Second tab replaces ONLY the attachment with identical filename & MIME type, larger content.
+    currentFile = new File(['v2-replacement-bytes'], 'receipt.pdf', {
+      type: 'application/pdf',
+    });
+    window.localStorage.setItem(verKey, 'attachment-v2');
+
+    // Attempt stale submit before any StorageEvent fires.
+    fireEvent.click(saveLocal);
+    expect(uploads).toEqual([]);
+    expect(delSpy).not.toHaveBeenCalled();
+    expect(await screen.findByRole('button', { name: 'Reload saved copy' })).toBeTruthy();
+
+    // Attempt stale clear (button is disabled too, but verify IndexedDB untouched).
+    const clearBtn = screen.getByTitle<HTMLButtonElement>('Clear current draft');
+    expect(clearBtn.disabled).toBe(true);
+    fireEvent.click(clearBtn);
+    expect(delSpy).not.toHaveBeenCalled();
+    expect(currentFile).toBeDefined();
+
+    // Cancel reload keeps old copy visible.
+    fireEvent.click(screen.getByRole('button', { name: 'Reload saved copy' }));
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Reload saved copy' })).toBeTruthy();
+
+    // Confirm reload loads the replacement file and allows clean save afterwards.
+    fireEvent.click(screen.getByRole('button', { name: 'Reload saved copy' }));
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Discard & Reload' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Reload saved copy' })).toBeNull());
+    await waitFor(() => expect(saveLocal.disabled).toBe(false));
+
+    fireEvent.click(saveLocal);
+    await screen.findByText(/Receipt #55 saved locally/);
+    expect(uploads).toEqual([`receipt.pdf:${'v2-replacement-bytes'.length}`]);
+  });
+
+  it('protects an attachment-only replacement during sign-in recovery (#136)', async () => {
+    const verKey = 'firefly_receipt_attachment_version';
+    const file = new File(['v1'], 'receipt.pdf', { type: 'application/pdf' });
+    mockBaseApi();
+    spyOn(storage, 'get').mockResolvedValue(file);
+    const reload = spyOn(window.location, 'reload').mockImplementation(() => {});
+    const confirm = spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+
+    render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />);
+    await screen.findByText('receipt.pdf');
+    act(() => notifySessionExpired());
+    window.localStorage.setItem(verKey, 'other-tab-file-v2');
+
+    const signIn = screen.getByRole('button', { name: 'Sign in again' });
+    fireEvent.click(signIn);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(reload).not.toHaveBeenCalled();
+
+    fireEvent.click(signIn);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
   it('does not discard an attachment if IndexedDB fails to open during recovery', async () => {
     mockBaseApi();
     spyOn(console, 'error').mockImplementation(() => {});

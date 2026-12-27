@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useReceiptWorkbench } from '../../context/ReceiptWorkbenchContext';
 import { StoreCombobox } from '../common/StoreCombobox';
+import { DraftConflictDialog } from './DraftConflictDialog';
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
 const ACCEPT_ATTR =
@@ -51,6 +52,7 @@ export const WorkbenchHeader: React.FC = () => {
     draftAutosaved,
     canRetryDraftSave,
     persistDraft,
+    reloadStoredDraft,
     submitting,
     setAttachedFile,
     savedReceiptId,
@@ -73,6 +75,7 @@ export const WorkbenchHeader: React.FC = () => {
   const [fileError, setFileError] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [reloadDialogOpen, setReloadDialogOpen] = useState(false);
   const attachmentBusy = submitting || attachmentStatus === 'loading' || attachmentStatus === 'saving' ||
     attachmentStatus === 'read-error' || draftIssue === 'conflict';
 
@@ -193,9 +196,21 @@ export const WorkbenchHeader: React.FC = () => {
             )}
           </div>
           {draftIssue === 'conflict' ? (
-            <p role="alert" className="text-xs text-rose-700 mt-0.5">
-              The saved receipt changed. This copy was not saved. Review your edits before reloading.
-            </p>
+            <div
+              role="alert"
+              className="text-xs text-rose-700 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1"
+            >
+              <span>
+                Another tab changed the saved receipt draft or attachment. Your edits here were not saved, and saving or clearing is paused until you reload.
+              </span>
+              <button
+                type="button"
+                onClick={() => setReloadDialogOpen(true)}
+                className="font-semibold underline underline-offset-2 hover:text-rose-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded"
+              >
+                Reload saved copy
+              </button>
+            </div>
           ) : draftIssue === 'storage' ? (
             <div
               role="alert"
@@ -258,7 +273,7 @@ export const WorkbenchHeader: React.FC = () => {
             onClick={clearDraft}
             disabled={attachmentBusy}
             title="Clear current draft"
-            className="inline-flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-rose-700 hover:bg-rose-50 border border-slate-200 transition"
+            className="inline-flex items-center px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-rose-700 hover:bg-rose-50 border border-slate-200 disabled:opacity-50 disabled:cursor-not-allowed transition"
           >
             <RotateCcw className="w-3.5 h-3.5 mr-1" />
             Clear
@@ -541,7 +556,10 @@ export const WorkbenchHeader: React.FC = () => {
             type="file"
             disabled={attachmentBusy}
             accept={ACCEPT_ATTR}
-            onChange={e => handleSelectedFile(e.target.files?.[0])}
+            onChange={e => {
+              handleSelectedFile(e.target.files?.[0]);
+              e.target.value = '';
+            }}
             className="hidden"
           />
 
@@ -551,10 +569,13 @@ export const WorkbenchHeader: React.FC = () => {
             <p role="status" className="text-xs text-slate-500">Restoring receipt attachment...</p>
           ) : !attachedFile ? (
             <div
-              onClick={() => fileInputRef.current?.click()}
+              aria-disabled={attachmentBusy}
+              onClick={() => {
+                if (!attachmentBusy) fileInputRef.current?.click();
+              }}
               onDragOver={e => {
                 e.preventDefault();
-                setIsDragging(true);
+                if (!attachmentBusy) setIsDragging(true);
               }}
               onDragLeave={() => setIsDragging(false)}
               onDrop={e => {
@@ -562,10 +583,12 @@ export const WorkbenchHeader: React.FC = () => {
                 setIsDragging(false);
                 if (!attachmentBusy) handleSelectedFile(e.dataTransfer.files?.[0]);
               }}
-              className={`border-2 border-dashed rounded-xl p-3.5 text-center cursor-pointer transition ${
-                isDragging
-                  ? 'border-blue-500 bg-blue-50'
-                  : 'border-slate-300 hover:border-blue-400 hover:bg-slate-50'
+              className={`border-2 border-dashed rounded-xl p-3.5 text-center transition ${
+                attachmentBusy
+                  ? 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
+                  : isDragging
+                    ? 'border-blue-500 bg-blue-50 cursor-pointer'
+                    : 'border-slate-300 hover:border-blue-400 hover:bg-slate-50 cursor-pointer'
               }`}
             >
               <Upload className="w-5 h-5 text-slate-400 mx-auto mb-1" />
@@ -668,6 +691,12 @@ export const WorkbenchHeader: React.FC = () => {
           )}
         </div>
       </div>
+
+      <DraftConflictDialog
+        open={reloadDialogOpen && draftIssue === 'conflict'}
+        onOpenChange={setReloadDialogOpen}
+        onConfirmReload={reloadStoredDraft}
+      />
     </div>
   );
 };
