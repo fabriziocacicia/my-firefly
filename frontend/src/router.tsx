@@ -1,4 +1,4 @@
-import React, { lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, useEffect, useRef, useState } from 'react';
 import {
   Outlet,
   RouterProvider,
@@ -12,10 +12,15 @@ import {
   useLocation,
   useRouter,
   useRouterState,
+  useSearch,
   type RouterHistory,
 } from '@tanstack/react-router';
 import { Navbar } from './components/Navbar';
-import { LazyPageBoundary } from './components/common/LazyPageBoundary';
+import {
+  LazyPageBoundary,
+  PageErrorFallback,
+  PagePendingFallback,
+} from './components/common/LazyPageBoundary';
 import { SessionExpiredBanner } from './components/shell/SessionExpiredBanner';
 import type { AccountFilter } from './components/accounts/roleUtils';
 import type {
@@ -155,7 +160,7 @@ function RootLayout() {
       <Navbar activeTab={activeTab} onTabChange={handleTabChange} />
       <main className="flex-1">
         {isSectionTransitioning ? (
-          <RoutePendingFallback />
+          <PagePendingFallback />
         ) : (
           /* Key remounts the boundary on section changes so a failed page error clears when navigating away. */
           <LazyPageBoundary key={`${activeTab}:${searchReset}`}>
@@ -165,29 +170,6 @@ function RootLayout() {
       </main>
       <AppFooter />
     </div>
-  );
-}
-
-function RouteErrorFallback() {
-  return (
-    <div role="alert" className="px-4 py-12 text-center text-sm text-rose-800">
-      <p>Something went wrong on this page. Reload the app to try again.</p>
-      <button
-        type="button"
-        className="mt-3 rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-700"
-        onClick={() => window.location.reload()}
-      >
-        Reload app
-      </button>
-    </div>
-  );
-}
-
-function RoutePendingFallback() {
-  return (
-    <p role="status" className="py-12 text-center text-sm text-slate-600">
-      Loading page...
-    </p>
   );
 }
 
@@ -207,9 +189,8 @@ const ACCOUNTS_TAB_PATHS: Record<AccountsRouteTab, string> = {
 };
 
 function CatalogRouteView({ tab }: { tab: CatalogTab }) {
-  const location = useLocation();
   const router = useRouter();
-  const search = useMemo(() => validateCatalogSearch(location.search), [location]);
+  const search = useSearch({ strict: false }) as CatalogRouteSearch;
 
   return (
     <LazyCatalogPage
@@ -230,9 +211,8 @@ function CatalogRouteView({ tab }: { tab: CatalogTab }) {
 }
 
 function AccountsRouteView({ tab }: { tab: AccountsRouteTab }) {
-  const location = useLocation();
   const router = useRouter();
-  const search = useMemo(() => validateAccountsSearch(location.search), [location]);
+  const search = useSearch({ strict: false }) as AccountsRouteSearch;
 
   return (
     <LazyAccountsAndChainsPage
@@ -294,8 +274,8 @@ export function createAppRouter(history?: RouterHistory) {
 
   const rootRoute = createRootRoute({
     component: RootLayout,
-    errorComponent: RouteErrorFallback,
-    pendingComponent: RoutePendingFallback,
+    errorComponent: PageErrorFallback,
+    pendingComponent: PagePendingFallback,
   });
 
   const indexRoute = createRoute({
@@ -473,8 +453,8 @@ export function createAppRouter(history?: RouterHistory) {
     routeTree,
     history: resolvedHistory,
     defaultPendingMs: 0,
-    defaultPendingComponent: RoutePendingFallback,
-    defaultErrorComponent: RouteErrorFallback,
+    defaultPendingComponent: PagePendingFallback,
+    defaultErrorComponent: PageErrorFallback,
   });
 }
 
