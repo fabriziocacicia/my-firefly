@@ -156,6 +156,8 @@ interface ReceiptWorkbenchContextValue {
   setAttachedFile: (file: File | null) => void;
   attachmentStatus: AttachmentStatus;
   draftIssue: DraftIssue;
+  draftAutosaved: boolean;
+  canRetryDraftSave: boolean;
   persistDraft: () => DraftIssue;
   submitting: boolean;
   setSubmitting: (busy: boolean) => void;
@@ -191,6 +193,8 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
   const [initial] = useState(() => loadInitialDraft(raw));
   const lastStored = useRef(raw);
   const [draftIssue, setDraftIssue] = useState<DraftIssue>(raw === undefined ? 'storage' : null);
+  const [autosavedSnapshot, setAutosavedSnapshot] = useState<string | null>(null);
+  const [canRetryDraftSave, setCanRetryDraftSave] = useState(false);
 
   const [fireflyAccountId, setFireflyAccountId] = useState<number | null>(initial.fireflyAccountId);
   const [storeName, setStoreName] = useState<string>(initial.storeName);
@@ -307,16 +311,20 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
     if (stored === undefined || stored !== lastStored.current) {
       const issue = stored === undefined ? 'storage' : 'conflict';
       setDraftIssue(issue);
+      setCanRetryDraftSave(issue === 'storage');
       return issue;
     }
     try {
       window.localStorage.setItem(DRAFT_STORAGE_KEY, draftSnapshot);
       lastStored.current = draftSnapshot;
       lastSavedSnapshot.current = draftSnapshot;
+      setAutosavedSnapshot(draftSnapshot);
+      setCanRetryDraftSave(false);
       setDraftIssue(null);
       return null;
     } catch (err) {
       console.error('Failed to persist draft receipt:', err);
+      setCanRetryDraftSave(true);
       setDraftIssue('storage');
       return 'storage';
     }
@@ -397,9 +405,12 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
     try {
       window.localStorage.removeItem(DRAFT_STORAGE_KEY);
       lastStored.current = null;
+      setAutosavedSnapshot(null);
+      setCanRetryDraftSave(false);
       setDraftIssue(null);
     } catch (err) {
       console.error('Failed to remove draft receipt:', err);
+      setCanRetryDraftSave(false);
       setDraftIssue('storage');
     }
   }, [attachedFile, attachmentStatus, setAttachedFile]);
@@ -476,6 +487,8 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
     [draftItems, calculatedSum, paymentMode, voucherCount, activeUnitValue]
   );
 
+  const draftAutosaved = draftIssue === null && autosavedSnapshot === draftSnapshot;
+
   const canSaveLocally =
     draftIssue !== 'conflict' &&
     (attachmentStatus === 'ready' || attachmentStatus === 'write-error') &&
@@ -533,6 +546,8 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       setAttachedFile,
       attachmentStatus,
       draftIssue,
+      draftAutosaved,
+      canRetryDraftSave,
       persistDraft,
       submitting,
       setSubmitting,
@@ -581,6 +596,8 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       attachedFile,
       attachmentStatus,
       draftIssue,
+      draftAutosaved,
+      canRetryDraftSave,
       persistDraft,
       submitting,
       addItem,
