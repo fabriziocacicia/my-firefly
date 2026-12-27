@@ -159,7 +159,7 @@ function normalizeCurrency(currency?: string | null): string {
 }
 
 export function normalizeAssetType(assetType?: string | null): AssetAccountType {
-  if (assetType && assetType in ASSET_TYPE_META) {
+  if (assetType && Object.prototype.hasOwnProperty.call(ASSET_TYPE_META, assetType)) {
     return assetType as AssetAccountType;
   }
   return 'standard';
