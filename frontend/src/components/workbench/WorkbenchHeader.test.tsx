@@ -287,6 +287,12 @@ describe('WorkbenchHeader cross-tab conflict alert and reload dialog', () => {
     const dialog = screen.getByRole('alertdialog');
     expect(dialog.textContent).toContain('Could not reload the saved draft');
     expect(notes.value).toBe('Unsaved edit');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(notes.value).toBe('Unsaved edit');
+    expect(screen.getByText('receipt.pdf')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Another tab changed');
   });
 
   it('reloads a draft cleared in another tab and clears fields without writing back to localStorage', async () => {

@@ -432,26 +432,13 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
 
   const writeAttachmentToStorage = useCallback(
     (file: File | null) => {
-      const expectedDraft = lastStored.current;
-      const expectedAttachmentVersion = lastStoredAttachmentVersion.current;
       const opId = ++attachmentOpIdRef.current;
       setAttachmentStatus('saving');
       const write = file ? set(FILE_STORAGE_KEY, file) : del(FILE_STORAGE_KEY);
       write.then(
         () => {
           if (opId !== attachmentOpIdRef.current) return;
-          const storedDraft = readStoredDraft();
-          const storedAttachmentVersion = readStoredAttachmentVersion();
-          const draftDiverged =
-            storedDraft !== undefined &&
-            expectedDraft !== undefined &&
-            storedDraft !== expectedDraft;
-          const attachmentDiverged =
-            storedAttachmentVersion !== undefined &&
-            expectedAttachmentVersion !== undefined &&
-            storedAttachmentVersion !== expectedAttachmentVersion;
-          if (draftIssueRef.current === 'conflict' || draftDiverged || attachmentDiverged) {
-            markConflict();
+          if (checkForDraftConflict()) {
             setAttachmentStatus('ready');
             return;
           }
@@ -473,7 +460,7 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
         }
       );
     },
-    [markConflict, setDraftIssue]
+    [checkForDraftConflict, setDraftIssue]
   );
 
   const setAttachedFile = useCallback(
@@ -534,8 +521,10 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
       const nextRawDraft = readStoredDraft();
       const nextAttachmentVersion = readStoredAttachmentVersion();
       if (nextRawDraft === undefined || nextAttachmentVersion === undefined) {
-        setCanRetryDraftSave(false);
-        setDraftIssue('storage');
+        if (draftIssueRef.current !== 'conflict') {
+          setCanRetryDraftSave(false);
+          setDraftIssue('storage');
+        }
         return false;
       }
       let storedFile: File | Blob | undefined;
@@ -543,9 +532,6 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
         storedFile = await get<File | Blob>(FILE_STORAGE_KEY);
       } catch (err) {
         console.error('Failed to reload attachment from IndexedDB:', err);
-        if (opId === attachmentOpIdRef.current) {
-          setAttachmentStatus('read-error');
-        }
         return false;
       }
       if (opId !== attachmentOpIdRef.current) return false;

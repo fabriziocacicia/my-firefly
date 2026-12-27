@@ -348,7 +348,7 @@ describe('ReceiptWorkbenchContext cross-tab draft and attachment protection', ()
     expect(window.localStorage.getItem(DRAFT_STORAGE_KEY)).toBeNull();
   });
 
-  it('keeps unsaved edits and sets read-error when IndexedDB fails during reload', async () => {
+  it('keeps unsaved edits, conflict lock, and attachment visible when IndexedDB fails during reload', async () => {
     const idb = createIdbFake(new File(['v1'], 'receipt.jpg', { type: 'image/jpeg' }));
     window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ notes: 'Local notes' }));
     spyOn(console, 'error').mockImplementation(() => {});
@@ -361,14 +361,47 @@ describe('ReceiptWorkbenchContext cross-tab draft and attachment protection', ()
     fireEvent.click(screen.getByTestId('tabA-edit'));
     idb.getSpy.mockRejectedValueOnce(new Error('IDB read failed'));
     window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ notes: 'Other tab' }));
+    fireEvent.click(screen.getByTestId('tabA-check'));
+    expect(screen.getByTestId('tabA-issue').textContent).toBe('conflict');
 
     fireEvent.click(screen.getByTestId('tabA-reload'));
     await waitFor(() =>
       expect(screen.getByTestId('tabA-reload-result').textContent).toBe('false')
     );
-    expect(screen.getByTestId('tabA-attachment-status').textContent).toBe('read-error');
+    expect(screen.getByTestId('tabA-issue').textContent).toBe('conflict');
+    expect(screen.getByTestId('tabA-attachment-status').textContent).toBe('ready');
     expect(screen.getByTestId('tabA-notes').textContent).toBe('tabA-edited');
     expect(screen.getByTestId('tabA-file-name').textContent).toBe('receipt.jpg');
+  });
+
+  it('does not flag a false conflict when the same tab edits notes during a slow attachment write', async () => {
+    const deferredSet = Promise.withResolvers<void>();
+    const idb = createIdbFake(undefined);
+    idb.setSpy.mockReturnValueOnce(deferredSet.promise);
+    window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ notes: 'Initial' }));
+
+    renderTab('single');
+    await waitFor(() =>
+      expect(screen.getByTestId('single-attachment-status').textContent).toBe('ready')
+    );
+
+    fireEvent.click(screen.getByTestId('single-replace-same-name'));
+    expect(screen.getByTestId('single-attachment-status').textContent).toBe('saving');
+
+    // Same tab edits and persists to localStorage while IndexedDB write is still in flight.
+    fireEvent.click(screen.getByTestId('single-edit'));
+    await waitForDebounce();
+    expect(window.localStorage.getItem(DRAFT_STORAGE_KEY)).toContain('single-edited');
+
+    await act(async () => {
+      deferredSet.resolve();
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId('single-attachment-status').textContent).toBe('ready')
+    );
+    expect(screen.getByTestId('single-issue').textContent).toBe('');
+    expect(window.localStorage.getItem(ATTACHMENT_VERSION_KEY)).toBeTruthy();
   });
 
   it('retries once when localStorage mutates mid-reload and succeeds with the consistent pair', async () => {
