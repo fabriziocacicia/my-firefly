@@ -131,7 +131,9 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
   const products = items.data ?? [];
   const tags = tagList.data ?? [];
   const implications = implicationList.data ?? [];
-  const loadFailure = queries.find(query => query.isError);
+  const failedQueries = queries.filter(query => query.isError);
+  const loadFailure = failedQueries[0];
+  const retryingLoad = failedQueries.some(query => query.isFetching);
   const unassociatedCount = syncStatus.data?.unassociated_count ?? 0;
   const setUnassociatedCount = useCallback((count: number) => {
     queryClient.setQueryData<FireflySyncStatus>(queryKeys.syncStatus.all, current =>
@@ -440,8 +442,8 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
           <span>Failed to load catalog data: {loadFailure.error.message}</span>
           <button
             type="button"
-            disabled={loadFailure.isFetching}
-            onClick={() => void loadFailure.refetch()}
+            disabled={retryingLoad}
+            onClick={() => void Promise.all(failedQueries.map(query => query.refetch()))}
             className="font-semibold hover:underline"
           >
             Retry

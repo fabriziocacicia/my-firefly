@@ -161,6 +161,26 @@ describe('TanStack Router & React Query integration', () => {
     await screen.findByText('Pear');
   });
 
+  it('retries all failed catalog queries with a single Retry click', async () => {
+    let offline = true;
+    mockBaseApi(url => {
+      if (url.startsWith('/api/v1/products/')) {
+        return offline ? Response.json({ detail: 'Products unavailable' }, { status: 503 }) : Response.json([pear]);
+      }
+      if (url === '/api/v1/tags/') {
+        return offline ? Response.json({ detail: 'Tags unavailable' }, { status: 503 }) : Response.json([{ id: 4, name: 'Fruit' }]);
+      }
+    });
+    const history = createMemoryHistory({ initialEntries: ['/catalog/items'] });
+    render(<App history={history} />);
+    await screen.findByText(/Products unavailable/);
+    offline = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByText('Pear');
+    await screen.findByText('#Fruit');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('resumes a failed upload on the same receipt after immediate sign-in and slow attachment recovery', async () => {
     const file = new File(['receipt'], 'receipt.pdf', { type: 'application/pdf' });
     const restored = Promise.withResolvers<File>();
