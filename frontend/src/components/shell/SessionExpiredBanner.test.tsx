@@ -11,6 +11,7 @@ afterEach(() => {
   mock.restore();
   resetSessionExpiredForTests();
   window.localStorage.removeItem('firefly_receipt_draft');
+  window.localStorage.removeItem('firefly_receipt_attachment_version');
 });
 
 describe('SessionExpiredBanner', () => {

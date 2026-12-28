@@ -28,6 +28,7 @@ const waitForDebounce = () =>
 afterEach(() => {
   mock.restore();
   window.localStorage.removeItem(DRAFT_KEY);
+  window.localStorage.removeItem('firefly_receipt_attachment_version');
 });
 
 describe('WorkbenchHeader local draft autosave status', () => {
@@ -170,5 +171,167 @@ describe('WorkbenchHeader local draft autosave status', () => {
     expect(saved.notes).toBe('After');
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByText(SAVED_COPY)).toBeTruthy();
+  });
+});
+
+describe('WorkbenchHeader cross-tab conflict alert and reload dialog', () => {
+  it('warns on conflict, disables destructive controls, preserves edits on Cancel/Escape, and reloads on confirmation', async () => {
+    let storedFile: File | undefined = new File(['v1'], 'receipt.pdf', {
+      type: 'application/pdf',
+    });
+    spyOn(storage, 'get').mockImplementation(async () => storedFile);
+    spyOn(storage, 'set').mockResolvedValue(undefined);
+    spyOn(storage, 'del').mockResolvedValue(undefined);
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ notes: 'Initial note' }));
+
+    renderWorkbenchHeader();
+    await screen.findByText('receipt.pdf');
+    const notes = screen.getByPlaceholderText<HTMLInputElement>('Optional slip note...');
+    fireEvent.change(notes, { target: { value: 'Unsaved local note' } });
+
+    // Another tab updates the draft and replaces the attachment with identical name and MIME type.
+    storedFile = new File(['v2-replacement'], 'receipt.pdf', { type: 'application/pdf' });
+    const newerDraft = JSON.stringify({ notes: 'Other tab note', savedReceiptId: 77 });
+    window.localStorage.setItem(DRAFT_KEY, newerDraft);
+    window.localStorage.setItem('firefly_receipt_attachment_version', 'other-tab-v2');
+    const setItemSpy = spyOn(window.localStorage, 'setItem');
+    setItemSpy.mockClear();
+
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'firefly_receipt_attachment_version',
+          newValue: 'other-tab-v2',
+          storageArea: window.localStorage,
+        })
+      );
+    });
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Another tab changed the saved receipt draft or attachment');
+    expect(screen.getByTitle<HTMLButtonElement>('Clear current draft').disabled).toBe(true);
+    expect(screen.getByTitle<HTMLButtonElement>('Remove attachment').disabled).toBe(true);
+
+    // Open confirmation dialog and cancel: unsaved copy stays visible and storage is untouched.
+    fireEvent.click(screen.getByRole('button', { name: 'Reload saved copy' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('Discard edits and reload saved copy?');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(notes.value).toBe('Unsaved local note');
+    expect(screen.getByRole('alert').textContent).toContain('Another tab changed');
+    expect(window.localStorage.getItem(DRAFT_KEY)).toBe(newerDraft);
+
+    // Reopen and press Escape: also cancels and preserves local edits.
+    fireEvent.click(screen.getByRole('button', { name: 'Reload saved copy' }));
+    const escapedDialog = await screen.findByRole('alertdialog');
+    fireEvent.keyDown(escapedDialog, { key: 'Escape' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(notes.value).toBe('Unsaved local note');
+
+    // Confirm reload: applies newer fields, receipt ID badge, and re-enables Clear without autosaving.
+    fireEvent.click(screen.getByRole('button', { name: 'Reload saved copy' }));
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Discard & Reload' }));
+
+    expect(await screen.findByText('Saved Draft #77')).toBeTruthy();
+    expect(notes.value).toBe('Other tab note');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByTitle<HTMLButtonElement>('Clear current draft').disabled).toBe(false);
+
+    await waitForDebounce();
+    expect(setItemSpy).not.toHaveBeenCalled();
+  });
+
+  it('blocks Escape while reloading and shows an inline error if IndexedDB reload fails', async () => {
+    const getSpy = spyOn(storage, 'get').mockResolvedValueOnce(
+      new File(['v1'], 'receipt.pdf', { type: 'application/pdf' })
+    );
+    spyOn(console, 'error').mockImplementation(() => {});
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ notes: 'Local note' }));
+
+    renderWorkbenchHeader();
+    await screen.findByText('receipt.pdf');
+    const notes = screen.getByPlaceholderText<HTMLInputElement>('Optional slip note...');
+    fireEvent.change(notes, { target: { value: 'Unsaved edit' } });
+
+    const deferred = Promise.withResolvers<File | undefined>();
+    getSpy.mockReturnValueOnce(deferred.promise);
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ notes: 'Remote note' }));
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: DRAFT_KEY,
+          newValue: JSON.stringify({ notes: 'Remote note' }),
+          storageArea: window.localStorage,
+        })
+      );
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Reload saved copy' }));
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Discard & Reload' }));
+
+    const busyButton = await screen.findByRole<HTMLButtonElement>('button', { name: 'Reloading...' });
+    expect(busyButton.disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled).toBe(true);
+    fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' });
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+
+    await act(async () => {
+      deferred.reject(new Error('IDB locked'));
+    });
+
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog.textContent).toContain('Could not reload the saved draft');
+    expect(notes.value).toBe('Unsaved edit');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(notes.value).toBe('Unsaved edit');
+    expect(screen.getByText('receipt.pdf')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Another tab changed');
+  });
+
+  it('reloads a draft cleared in another tab and clears fields without writing back to localStorage', async () => {
+    let storedFile: File | undefined = new File(['v1'], 'receipt.pdf', {
+      type: 'application/pdf',
+    });
+    spyOn(storage, 'get').mockImplementation(async () => storedFile);
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ notes: 'Before remote clear' }));
+
+    renderWorkbenchHeader();
+    await screen.findByText('receipt.pdf');
+    const notes = screen.getByPlaceholderText<HTMLInputElement>('Optional slip note...');
+
+    const setItemSpy = spyOn(window.localStorage, 'setItem');
+    storedFile = undefined;
+    window.localStorage.removeItem(DRAFT_KEY);
+    window.localStorage.setItem('firefly_receipt_attachment_version', 'remote-clear-token');
+    setItemSpy.mockClear();
+
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: DRAFT_KEY,
+          newValue: null,
+          storageArea: window.localStorage,
+        })
+      );
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Reload saved copy' }));
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Discard & Reload' }));
+
+    await screen.findByText('Attach Receipt Photo or PDF');
+    expect(notes.value).toBe('');
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    await waitForDebounce();
+    expect(setItemSpy).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(DRAFT_KEY)).toBeNull();
   });
 });
