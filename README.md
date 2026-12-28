@@ -62,7 +62,22 @@ If your session expires, **Sign in again** becomes available once receipt submis
 - If another tab changed the saved receipt, cancel to review your edits or confirm to reload the saved copy and discard this tab's edits.
 - If an attachment change couldn't be saved, continuing requires separate confirmation and loses that change.
 
-The bundled Nginx proxy sends `Cache-Control: no-store` for API responses and `Referrer-Policy: no-referrer` for all pages. Bookmarked filters and searches are still part of the URL and browser history.
+The bundled Nginx proxy sends `Cache-Control: no-store` for API responses and `Referrer-Policy: no-referrer` for all responses. Bookmarked filters and searches are still part of the URL and browser history.
+
+### Security headers and layer ownership
+
+The bundled [`frontend/nginx.conf`](frontend/nginx.conf) defines all response headers at `server` scope with `always` (and no `add_header` directives inside `location` blocks), so HTML, the web manifest, static assets, proxied `/api/` responses, and error pages inherit them consistently without changing authentication, cookies, or backend CORS.
+
+| Header | Direct Nginx (`dev` / LAN) | Proxied HTTPS `prod` (reverse proxy + Authelia) |
+| --- | --- | --- |
+| `Content-Security-Policy` | **Bundled Nginx**: `default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'` | **Bundled Nginx** (pass-through; preserves same-origin scripts/API/SSE/manifest, `data:` SVG favicon, `blob:` local receipt previews, and positioned popup inline styles) |
+| `X-Content-Type-Options` | **Bundled Nginx**: `nosniff` | **Reverse proxy** overwrites identically (`nosniff`) via `Header.Set` without duplicating; **Authelia** sets `nosniff` on its own `302`/`401` auth responses |
+| `X-Frame-Options` | **Bundled Nginx**: `SAMEORIGIN` (aligned with `frame-ancestors 'self'`) | **Reverse proxy** overwrites identically (`SAMEORIGIN`) without conflicting; **Authelia** sets `DENY` on its own `302`/`401` auth responses |
+| `Referrer-Policy` | **Bundled Nginx**: `no-referrer` | **Bundled Nginx** on app responses; **Authelia** owns its own `Referrer-Policy` on `302`/`401` auth responses |
+| `Cache-Control` | **Bundled Nginx**: `no-store` on `/api/`, `public, max-age=31536000, immutable` on `200`/`206`/`304` `/assets/`, `no-cache` on HTML, manifest, and errors | **Bundled Nginx** |
+| `Strict-Transport-Security` (and proxy-managed legacy headers such as `X-XSS-Protection`) | Not emitted (HTTP) | **External reverse proxy** (e.g. Traefik) on HTTPS `prod` |
+| `Permissions-Policy` | Not emitted | **Authelia** on `302`/`401` auth responses |
+| CORS (`Access-Control-*`) and API media types | **FastAPI backend** (`backend/app/main.py`, unchanged) | **FastAPI backend** (`backend/app/main.py`, unchanged) |
 
 ---
 
@@ -92,7 +107,7 @@ my-firefly/
 │   │   ├── lib/              # Query cache, invalidation, section memory and viewport rules
 │   │   ├── pages/            # Al Volo, Workbench, Accounts, Catalog, Workflows and Music
 │   │   └── types/            # TypeScript interfaces
-│   ├── nginx.conf            # SPA fallback, asset caching and API/SSE proxy
+│   ├── nginx.conf            # SPA fallback, security/cache headers and API/SSE proxy
 │   ├── package.json
 │   ├── bun.lock
 │   ├── vite.config.ts

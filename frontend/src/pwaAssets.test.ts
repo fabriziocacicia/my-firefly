@@ -79,4 +79,40 @@ describe('manifest-only iOS PWA assets and serving config', () => {
     // A location-level add_header replaces, rather than extends, inherited headers.
     for (const block of locations) expect(block).not.toContain('add_header ');
   });
+
+  it('sets consistent CSP, MIME sniffing and framing policies at server scope without conflicting rules', () => {
+    const nginx = readFileSync(join(FRONTEND_DIR, 'nginx.conf'), 'utf8');
+    const [server, ...locations] = nginx.split(/^\s*location\s+/m);
+
+    expect(server).toContain('add_header X-Content-Type-Options nosniff always;');
+    expect(server).toContain('add_header X-Frame-Options SAMEORIGIN always;');
+
+    const cspMatch = server.match(/add_header\s+Content-Security-Policy\s+"([^"]+)"\s+always;/);
+    expect(cspMatch).not.toBeNull();
+
+    const directives = new Map<string, string[]>();
+    for (const part of cspMatch![1].split(';')) {
+      const tokens = part.trim().split(/\s+/).filter(Boolean);
+      if (tokens.length === 0) continue;
+      const [name, ...values] = tokens;
+      directives.set(name, values);
+    }
+
+    expect(directives.get('default-src')).toEqual(["'self'"]);
+    expect(directives.get('base-uri')).toEqual(["'self'"]);
+    expect(directives.get('object-src')).toEqual(["'none'"]);
+    expect(directives.get('frame-ancestors')).toEqual(["'self'"]);
+    expect(directives.get('form-action')).toEqual(["'self'"]);
+    expect(directives.get('script-src')).toEqual(["'self'"]);
+    expect(directives.get('script-src')).not.toContain("'unsafe-inline'");
+    expect(directives.get('script-src')).not.toContain("'unsafe-eval'");
+    expect(directives.get('style-src')).toEqual(["'self'", "'unsafe-inline'"]);
+    expect(directives.get('img-src')).toEqual(["'self'", 'data:', 'blob:']);
+    expect(directives.get('font-src')).toEqual(["'self'"]);
+    expect(directives.get('connect-src')).toEqual(["'self'"]);
+    expect(directives.get('manifest-src')).toEqual(["'self'"]);
+
+    // A location-level add_header replaces, rather than extends, inherited headers.
+    for (const block of locations) expect(block).not.toContain('add_header ');
+  });
 });
