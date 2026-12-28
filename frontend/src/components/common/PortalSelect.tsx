@@ -223,19 +223,20 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
       setActiveIndex(-1);
       return;
     }
-    if (!searchable && e.key === ' ' && !isOpen) {
+    if (!searchable && (e.key === ' ' || e.key === 'Enter')) {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
       e.preventDefault();
-      openSelect();
+      if (e.repeat) return;
+      if (isOpen) {
+        if (activeOption) commitEntry(activeOption);
+      } else {
+        openSelect();
+      }
       return;
     }
-    if (e.key === 'Enter') {
-      if (isOpen) {
-        e.preventDefault();
-        if (activeOption) commitEntry(activeOption);
-      } else if (!searchable) {
-        e.preventDefault();
-        setIsOpen(true);
-      }
+    if (searchable && e.key === 'Enter' && isOpen) {
+      e.preventDefault();
+      if (!e.repeat && activeOption) commitEntry(activeOption);
     }
   };
 
@@ -470,6 +471,11 @@ export const PortalSelect: React.FC<PortalSelectProps> = ({
           disabled={disabled}
           onClick={isOpen ? closeMenu : openSelect}
           onKeyDown={handleKeyDown}
+          onKeyUp={(e) => {
+            if (!disabled && e.key === ' ' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+              e.preventDefault();
+            }
+          }}
           className={`w-full px-3 py-2 border border-slate-300 bg-white rounded-lg text-sm text-left flex items-center justify-between gap-2 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none disabled:bg-slate-100 disabled:text-slate-500 ${buttonClassName}`}
         >
           <span className="flex items-center space-x-2 min-w-0 flex-1">

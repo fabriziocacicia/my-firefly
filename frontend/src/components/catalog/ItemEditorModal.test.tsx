@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { api } from '../../api/client';
@@ -209,5 +210,107 @@ describe('ItemEditorModal', () => {
         default_unit: 'kg',
       })
     );
+  });
+
+  it('supports Enter and Space selection inside the modal, keeps Space editable in search, and returns focus on Escape', async () => {
+    vi.spyOn(api.products, 'listBrands').mockResolvedValue([
+      { id: 7, name: 'De Cecco', is_private_label: false },
+      { id: 8, name: 'La Molisana', is_private_label: false },
+    ]);
+    const create = vi.spyOn(api.products, 'create');
+    const onClose = vi.fn();
+
+    function ModalHarness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open Editor
+          </button>
+          <ItemEditorModal
+            isOpen={open}
+            onClose={() => {
+              onClose();
+              setOpen(false);
+            }}
+            onSaved={vi.fn()}
+          />
+        </>
+      );
+    }
+
+    render(<ModalHarness />);
+    const openBtn = screen.getByRole('button', { name: 'Open Editor' });
+    openBtn.focus();
+    await act(async () => {
+      fireEvent.click(openBtn);
+    });
+
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    // Non-searchable Measure select: Enter opens highlighting current selection ('g').
+    const measure = screen.getByRole('combobox', { name: 'Measure' });
+    measure.focus();
+    let measureEnterNotPrevented = true;
+    await act(async () => {
+      measureEnterNotPrevented = fireEvent.keyDown(measure, { key: 'Enter' });
+    });
+    expect(measureEnterNotPrevented).toBe(false);
+    expect(create).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    const activeOptionText = (el: HTMLElement) =>
+      document.getElementById(el.getAttribute('aria-activedescendant') ?? '')?.textContent;
+
+    expect(screen.getByRole('listbox', { name: 'Measure units' })).toBeTruthy();
+    expect(activeOptionText(measure)).toBe('g (→ €/kg)');
+
+    fireEvent.keyDown(measure, { key: 'ArrowDown' });
+    expect(activeOptionText(measure)).toBe('kg');
+
+    // Space commits highlighted option once and closes only the listbox.
+    expect(fireEvent.keyDown(measure, { key: ' ' })).toBe(false);
+    expect(fireEvent.keyUp(measure, { key: ' ' })).toBe(false);
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(measure.textContent?.trim()).toBe('kg');
+    expect(document.activeElement).toBe(measure);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(create).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Space reopens highlighting the committed selection; Escape closes only the listbox.
+    await act(async () => {
+      expect(fireEvent.keyDown(measure, { key: ' ' })).toBe(false);
+    });
+    expect(activeOptionText(measure)).toBe('kg');
+    fireEvent.keyDown(measure, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Searchable Brand select: Space stays editable, Enter commits multi-word match without closing modal.
+    const brand = screen.getByRole('combobox', { name: 'Brand' }) as HTMLInputElement;
+    await act(async () => {
+      brand.focus();
+      fireEvent.focus(brand);
+    });
+    expect(fireEvent.keyDown(brand, { key: ' ' })).toBe(true);
+    await act(async () => {
+      fireEvent.change(brand, { target: { value: 'De Cecco' } });
+    });
+    fireEvent.keyDown(brand, { key: 'ArrowDown' });
+    expect(activeOptionText(brand)).toBe('De Cecco');
+    expect(fireEvent.keyDown(brand, { key: 'Enter' })).toBe(false);
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(brand.value).toBe('De Cecco');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(create).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Escape when no listbox is open closes the modal and returns focus to opener.
+    fireEvent.keyDown(brand, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(openBtn);
   });
 });
