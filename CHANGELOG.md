@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Shared Subscriptions Preview**: multi-transaction and warning previews expand their planned Firefly transactions on first render without a collapsed flash.
 - **Receipt Workbench**: failed local draft autosaves now show an actionable warning with a retry option while keeping your edits in memory until a save succeeds.
 - **Receipt Workbench**: editing, clearing, or submitting from an outdated browser tab now warns and pauses writes—even after an attachment-only replacement—until you confirm reloading the latest saved draft.
+- **Asset Accounts**: unknown or malformed asset account types safely fall back to Standard instead of breaking account display.
 
 ## [v0.3.2] - 2026-12-20
 
