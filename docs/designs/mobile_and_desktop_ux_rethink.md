@@ -182,7 +182,7 @@ M2 uses a [Home Screen manifest](../../frontend/public/manifest.webmanifest), no
 - **[Dockerfile](../../frontend/Dockerfile):** The builder no longer copies the Tailwind v3 configs (M1). It copies `public/` before the Vite build so the manifest and PNGs reach the Nginx image (M2).
 - **[Nginx](../../frontend/nginx.conf):**
   - Include MIME mapping for `.webmanifest` → `application/manifest+json`.
-  - Set response headers at server scope with `always` so child locations and error pages inherit them. Send `Referrer-Policy: no-referrer` to keep search terms out of referrer headers.
+  - Set response headers at server scope with `always` so child locations and error pages inherit them (no `add_header` inside `location` blocks). Send `Referrer-Policy: no-referrer` to keep search terms out of referrer headers, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, and `Content-Security-Policy` (`default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'`). `SAMEORIGIN` + `frame-ancestors 'self'` and `nosniff` align with the deployed Traefik `default-headers` middleware without duplicating or conflicting (Traefik overwrites those two via `Header.Set` and owns HTTPS `Strict-Transport-Security` / `X-XSS-Protection`, while Authelia owns headers on `302`/`401` auth responses).
   - Map status and URI to `Cache-Control`. Default to `no-cache` (including HTML, the manifest and missing assets). Use `public, max-age=31536000, immutable` only for `/assets/` responses with status 200, 206 or 304.
   - Fall back to `/index.html` for SPA deep links. Missing `/assets/` files, manifest and icons return `404`, not HTML with a success status. The `^~ /assets/` and `^~ /api/` prefixes take precedence over the image extension rule, so API attachments still reach the backend.
   - `location ^~ /api/`: send `Cache-Control: no-store` instead of any upstream cache policy, including on errors and attachment requests. Preserve `proxy_http_version 1.1; proxy_set_header Connection ""; proxy_buffering off;` for SSE streaming.
@@ -228,7 +228,7 @@ docs/designs/
 frontend/
   public/                                             # manifest.webmanifest + PNG icons
   index.html                                          # viewport-fit=cover, manifest & Apple meta
-  nginx.conf                                          # MIME, immutable /assets/, no-cache, SSE HTTP/1.1
+  nginx.conf                                          # MIME, CSP/security headers, immutable /assets/, no-cache, SSE HTTP/1.1
   Dockerfile                                          # Drop v3 configs (m1), COPY public ./public (m2)
   src/
     App.tsx                                           # Root provider composition
