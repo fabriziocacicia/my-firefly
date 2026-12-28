@@ -5,26 +5,20 @@
 - `frontend/`: React + TypeScript + Vite + Tailwind CSS, managed with `bun`.
 - `docker-compose.prod.yml`: Runs `prod` using immutable `linux/arm64` GHCR release images (`APP_ENV=prod`, ports `5173`/`8000`).
 - `docker-compose.yml`: Builds and runs the isolated `dev` environment (`APP_ENV=dev`, ports `5174`/`8001`, clean local builds).
-- `scripts/`: Local verification, maintenance and release helpers (`verify.py`, `check_version_sync.py`, `release_changelog.py`, `refresh_dev_from_prod.py`).
+- `scripts/`: Local verification, maintenance and release helpers (`verify.py`, `check_pr_policy.py`, `check_version_sync.py`, `release_changelog.py`, `refresh_dev_from_prod.py`).
 - `docs/designs/` & `docs/decisions/`: Design specifications and Architecture Decision Records (ADRs).
 
 ## Versioning & PR Titles
-- The application uses **unified (lockstep) SemVer** across `backend/pyproject.toml`, `backend/uv.lock`, and `frontend/package.json` (see `docs/decisions/ADR-002-unified-versioning.md`).
-- **Do not manually edit version numbers** in manifests during normal feature/fix PRs; versions are bumped only by the on-demand Release workflow.
-- [`releaserc.toml`](releaserc.toml) sets `parse_squash_commits = false`, meaning **PR titles** (which become squash-commit subjects on `main`) determine SemVer bumps (`fix:` → patch, `feat:` → minor, `!:` / `BREAKING CHANGE` → breaking). Write accurate Conventional Commit PR titles.
+- Backend and frontend share one SemVer version that only the on-demand Release workflow bumps (see `docs/decisions/ADR-002-unified-versioning.md`).
+- PR titles become the squash-commit subjects on `main` that decide the bump (`fix:`/`perf:` → patch, `feat:` → minor, `!` → breaking). Pick the type by the user-visible effect: `feat` for new capabilities, `fix` for corrected behavior, and `refactor`, `test`, `ci`, `docs` or `chore` when users see no difference.
 
 ## Curated `CHANGELOG.md`
-- Every PR that introduces user-facing changes (`feat`, `fix`, `perf`, or breaking changes) **must** update `CHANGELOG.md` under `## [Unreleased]` using [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings:
-  - `### Added`
-  - `### Changed`
-  - `### Fixed`
-  - `### Removed`
+- PRs with user-facing changes add an entry under `## [Unreleased]`; purely internal PRs do not.
 - Write one short, user-facing sentence per bullet: the headline change and why it matters to the user. Leave the detailed list of behaviors to the PR description. **Do not** paste raw commit logs or internal implementation details (e.g. Alembic revision IDs, internal helper names, test refactors).
-- Purely internal PRs (`chore`, `ci`, `test`, `docs`, internal `refactor`) do not require a `CHANGELOG.md` entry.
-- **Do not** manually create or edit dated `## [vX.Y.Z]` sections; the Release workflow automatically promotes `## [Unreleased]` via `scripts/release_changelog.py`.
+- The [`pr-policy`](.github/workflows/pr-policy.yml) check enforces the title format, frozen manifest versions and the `CHANGELOG.md` structure; its failure message explains the fix.
 
 ## Local Verification Commands
-Run `python3 scripts/verify.py` from the repository root before committing or opening a PR. It checks version sync, validates `CHANGELOG.md` when changed, and runs both suites without Docker.
+Run `python3 scripts/verify.py` from the repository root before committing or opening a PR. It checks version sync and the local part of the PR policy (`CHANGELOG.md` structure, frozen manifest versions), then runs both suites without Docker.
 Use `--changed`, `--backend` or `--frontend` only during iteration; a partial run does not replace the full check. Add `--keep-going` to see all failures. See [local CI checks](README.md#running-the-ci-checks-locally).
 
 ## Documentation Hygiene

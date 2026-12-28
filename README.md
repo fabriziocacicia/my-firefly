@@ -101,6 +101,7 @@ my-firefly/
 │   ├── decisions/            # Architecture Decision Records (ADRs)
 │   └── designs/              # Architectural design specifications & sitemap
 ├── scripts/
+│   ├── check_pr_policy.py       # CI guard for PR titles, frozen versions & CHANGELOG.md structure
 │   ├── check_version_sync.py    # CI guard ensuring unified manifest versions
 │   ├── refresh_dev_from_prod.py # Hot WAL-safe SQLite + APFS prod-to-dev snapshot helper
 │   ├── release_changelog.py     # Extracts & promotes curated CHANGELOG.md notes
@@ -148,6 +149,7 @@ The application uses unified (lockstep) SemVer across backend and frontend, star
 - **Backend**: reads `project.version` from `backend/pyproject.toml` and exposes it in `GET /health` (`version` field) and the OpenAPI schema (`/docs`, `/api/v1/openapi.json`).
 - **Frontend**: injects `version` from `frontend/package.json` at build time and displays it in the footer (`Firefly III Companion Hub vX.Y.Z`).
 - **CI Guard**: `scripts/check_version_sync.py` runs in CI to ensure `backend/pyproject.toml`, `backend/uv.lock`, and `frontend/package.json` never drift out of sync.
+- **PR Policy**: [`pr-policy`](.github/workflows/pr-policy.yml) runs `scripts/check_pr_policy.py` on every pull request (re-running when its title, labels or draft state change). It requires a Conventional Commit title, rejects manual manifest version edits and changes to released `CHANGELOG.md` sections, restricts `## [Unreleased]` to `### Added`, `### Changed`, `### Fixed` and `### Removed`, and requires a `## [Unreleased]` update for `feat`, `fix`, `perf` and breaking PRs once they are ready for review.
 - **Curated Changelog**: User-facing changes are recorded under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) per [AGENTS.md](AGENTS.md).
 
 ### Cutting a Release (On-Demand)
@@ -228,7 +230,8 @@ Open [http://localhost:5173](http://localhost:5173).
 requests targeting `main` and pushes to `main` (including native `linux/arm64`
 `docker-build` checks with `push: false` for both `backend` and `frontend` on
 `ubuntu-24.04-arm`). None of the checks need Firefly credentials or a running
-Firefly instance.
+Firefly instance. The separate [PR policy](.github/workflows/pr-policy.yml)
+workflow checks each pull request's title, manifest versions and `CHANGELOG.md`.
 
 **Before committing or opening a PR**, run the non-Docker checks in one command:
 
@@ -240,9 +243,10 @@ The [runner](scripts/verify.py) uses the Python standard library, Git, uv and Bu
 On a fresh checkout, run `uv sync --frozen` in `backend/` and
 `bun install --frozen-lockfile` in `frontend/` first. From another directory, pass the path
 to the script (e.g. `python3 ../scripts/verify.py` from `backend/`).
-It checks version sync, runs `python3 scripts/release_changelog.py extract` only
-when `CHANGELOG.md` changed, then checks both suites. An unchanged, empty
-`[Unreleased]` section is valid after a release.
+It checks version sync and the parts of the PR policy that need no pull request:
+manifest versions unchanged since the merge base with `main` and, when
+`CHANGELOG.md` changed, its structure. Then it checks both suites. An unchanged,
+empty `[Unreleased]` section is valid after a release.
 
 For quicker feedback during development, choose **one** scope:
 
@@ -254,7 +258,7 @@ For quicker feedback during development, choose **one** scope:
   `README.md`, `AGENTS.md`, `docs/` and `CHANGELOG.md` alone need only the common
   checks. Shared or unknown paths (including `scripts/` and CI) select both.
   Without a unique merge base, the runner warns, runs both suites in this mode and
-  can detect only local changelog edits.
+  the PR policy compares only local changes with `HEAD`.
 
 By default the runner stops at the first failure. Add `--keep-going` to continue.
 The summary reports timings and explains skipped checks. Exit status is `0` on
@@ -266,6 +270,13 @@ success or `1` on failure.
 
 ```bash
 python3 scripts/check_version_sync.py
+```
+
+**PR policy** (Python 3; CI also passes `--event "$GITHUB_EVENT_PATH"` to check
+the PR title and the `CHANGELOG.md` entry):
+
+```bash
+python3 scripts/check_pr_policy.py --base "$(git merge-base origin/main HEAD)"
 ```
 
 **Backend** (Python 3.13, uv 0.13.6):
