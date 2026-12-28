@@ -35,35 +35,41 @@ def _parse_uv_lock_fallback(text: str) -> str:
     return ""
 
 
-def read_pyproject_version(repo_root: Path) -> str:
-    path = repo_root / "backend" / "pyproject.toml"
+def pyproject_version(text: str) -> str:
     if tomllib is not None:
-        with path.open("rb") as f:
-            data = tomllib.load(f)
-        version = data.get("project", {}).get("version")
+        version = tomllib.loads(text).get("project", {}).get("version")
         return version.strip() if isinstance(version, str) else ""
-    return _parse_pyproject_fallback(path.read_text(encoding="utf-8"))
+    return _parse_pyproject_fallback(text)
 
 
-def read_package_json_version(repo_root: Path) -> str:
-    path = repo_root / "frontend" / "package.json"
-    with path.open("r", encoding="utf-8") as f:
-        data = json.load(f)
-    version = data.get("version")
+def package_json_version(text: str) -> str:
+    version = json.loads(text).get("version")
     return version.strip() if isinstance(version, str) else ""
 
 
-def read_uv_lock_version(repo_root: Path) -> str:
-    path = repo_root / "backend" / "uv.lock"
+def uv_lock_version(text: str) -> str:
     if tomllib is not None:
-        with path.open("rb") as f:
-            data = tomllib.load(f)
-        for package in data.get("package", []):
+        for package in tomllib.loads(text).get("package", []):
             if package.get("name") == "firefly-companion-backend":
                 version = package.get("version")
                 return version.strip() if isinstance(version, str) else ""
         return ""
-    return _parse_uv_lock_fallback(path.read_text(encoding="utf-8"))
+    return _parse_uv_lock_fallback(text)
+
+
+def read_pyproject_version(repo_root: Path) -> str:
+    path = repo_root / "backend" / "pyproject.toml"
+    return pyproject_version(path.read_text(encoding="utf-8"))
+
+
+def read_package_json_version(repo_root: Path) -> str:
+    path = repo_root / "frontend" / "package.json"
+    return package_json_version(path.read_text(encoding="utf-8"))
+
+
+def read_uv_lock_version(repo_root: Path) -> str:
+    path = repo_root / "backend" / "uv.lock"
+    return uv_lock_version(path.read_text(encoding="utf-8"))
 
 
 def main() -> int:

@@ -19,8 +19,8 @@ FRONTEND = ROOT / "frontend"
 SUITES = frozenset({"backend", "frontend"})
 
 
-def changed_paths() -> tuple[set[str], bool]:
-    """Return local and branch changes, and whether a mainline base was available."""
+def changed_paths() -> tuple[set[str], str | None]:
+    """Return local and branch changes, and the merge base with main if it is unique."""
 
     def git(*args: str) -> str:
         return os.fsdecode(subprocess.check_output(["git", *args], cwd=ROOT))
@@ -43,9 +43,9 @@ def changed_paths() -> tuple[set[str], bool]:
         if len(bases) == 1:
             diff = git("diff", "--name-only", "-z", "--no-renames", bases[0], "HEAD", "--")
             paths.update(path for path in diff.split("\0") if path)
-            return paths, True
-    print("WARNING: No unique merge base with main; only local changelog changes can be detected.")
-    return paths, False
+            return paths, bases[0]
+    print("WARNING: No unique merge base with main; only local changes can be checked.")
+    return paths, None
 
 
 def changed_suites(paths: set[str], has_base: bool) -> frozenset[str]:
@@ -110,7 +110,7 @@ def run_checks(steps: list[tuple[str, Callable[[], object] | None]], keep_going:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog="All modes check version sync and validate CHANGELOG.md if modified.",
+        epilog="All modes check version sync and the PR policy for CHANGELOG.md and versions.",
     )
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--backend", action="store_true", help="Run only the backend suite.")
@@ -125,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
         return int(exc.code != 0)
 
     try:
-        paths, has_base = changed_paths()
+        paths, base = changed_paths()
     except (OSError, subprocess.CalledProcessError) as exc:
         print(f"FAIL Cannot determine Git changes: {exc}", file=sys.stderr)
         return 1
@@ -133,21 +133,18 @@ def main(argv: list[str] | None = None) -> int:
     suites = SUITES
     reason = "--changed: no matching changes"
     if args.changed:
-        suites = changed_suites(paths, has_base)
+        suites = changed_suites(paths, base is not None)
     elif args.backend:
         suites, reason = frozenset({"backend"}), "--backend"
     elif args.frontend:
         suites, reason = frozenset({"frontend"}), "--frontend"
 
+    # Without a merge base, the policy can only compare local changes with HEAD.
+    policy = command(ROOT, sys.executable, "scripts/check_pr_policy.py", "--base", base or "HEAD")
     steps: list[tuple[str, Callable[[], object] | None]] = [
         ("Version sync", command(ROOT, sys.executable, "scripts/check_version_sync.py")),
+        ("PR policy: CHANGELOG.md and manifest versions", policy),
     ]
-    if "CHANGELOG.md" in paths:
-        extract = command(ROOT, sys.executable, "scripts/release_changelog.py", "extract")
-        steps.append(("CHANGELOG.md", extract))
-    else:
-        note = "unchanged" if has_base else "no local changes; main unavailable"
-        steps.append((f"CHANGELOG.md ({note})", None))
     if "backend" in suites:
         steps.append(("Backend: uv lock --check", command(BACKEND, "uv", "lock", "--check")))
         # Even with --keep-going, pytest must not repair a stale lockfile.

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+VERSIONS_OK = "OK: All application manifests agree on version 1.0.0."
 
 
 def git(repo: Path, *args: str) -> None:
@@ -19,12 +20,18 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "repo"
     for directory in ("scripts", "backend", "frontend"):
         (root / directory).mkdir(parents=True)
-    shutil.copy(SCRIPTS / "verify.py", root / "scripts")
-    shutil.copy(SCRIPTS / "release_changelog.py", root / "scripts")
-    (root / "scripts/check_version_sync.py").write_text("print('versions checked')\n")
+    for script in ("verify.py", "check_pr_policy.py", "check_version_sync.py", "release_changelog.py"):
+        shutil.copy(SCRIPTS / script, root / "scripts")
+    # Like the real repository, ignore the bytecode written when the policy imports its helpers.
+    (root / ".gitignore").write_text("__pycache__/\n")
     (root / "CHANGELOG.md").write_text("## [Unreleased]\n\n## [v1.0.0]\n")
-    (root / "frontend/package.json").write_bytes(b"{}\n")
-    (root / "frontend/bun.lock").write_bytes(b"{}\n")
+    (root / "backend/pyproject.toml").write_text('[project]\nversion = "1.0.0"\n')
+    (root / "backend/uv.lock").write_text(
+        '[[package]]\nname = "firefly-companion-backend"\nversion = "1.0.0"\n'
+    )
+    # The bun stub copies package.json over bun.lock, so an up-to-date lockfile matches it.
+    for filename in ("package.json", "bun.lock"):
+        (root / "frontend" / filename).write_bytes(b'{"version": "1.0.0"}\n')
 
     # Stand in for the package managers without recursively running this suite.
     for tool in ("bun", "uv"):
@@ -39,6 +46,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         path.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    # On GitHub Actions the policy reports via annotations on stdout instead of stderr.
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     git(root, "init", "-b", "main")
     git(root, "config", "user.name", "Test")
     git(root, "config", "user.email", "test@example.invalid")
@@ -59,7 +68,7 @@ def verify(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def test_default_runs_both_suites_from_outside_repo_after_release(repo: Path):
     result = verify(repo)
     assert result.returncode == 0, result.stderr
-    assert "versions checked" in result.stdout
+    assert VERSIONS_OK in result.stdout
     assert f"{repo}/backend: uv lock --check" in result.stdout
     assert f"{repo}/backend: uv run --locked pytest" in result.stdout
     assert f"{repo}/frontend: bun test" in result.stdout
@@ -78,7 +87,7 @@ def test_lock_drift_fails_without_rewriting_worktree(repo: Path, keep_going: boo
     result = verify(repo, *args)
     assert result.returncode == 1
     assert "FAIL" in result.stdout and "bun.lock" in result.stderr
-    assert "versions checked" in result.stdout and f"{repo}/backend: uv " not in result.stdout
+    assert VERSIONS_OK in result.stdout and f"{repo}/backend: uv " not in result.stdout
     assert (f"{repo}/frontend: bun --bun run build" in result.stdout) == keep_going
     assert lock.read_bytes() == b"{}\r\n"
 
@@ -109,7 +118,7 @@ def test_changed_includes_branch_commits_but_not_newer_main_changes(repo: Path):
 @pytest.mark.parametrize("state", ["unstaged", "staged", "committed"])
 def test_changed_changelog_only_validates_notes_without_running_suites(repo: Path, state: str):
     git(repo, "switch", "-c", "topic")
-    (repo / "CHANGELOG.md").write_text("## [Unreleased]\n\n- New notes.\n")
+    (repo / "CHANGELOG.md").write_text("## [Unreleased]\n\n### Added\n- New notes.\n\n## [v1.0.0]\n")
     if state != "unstaged":
         git(repo, "add", "CHANGELOG.md")
     if state == "committed":
@@ -117,7 +126,7 @@ def test_changed_changelog_only_validates_notes_without_running_suites(repo: Pat
 
     result = verify(repo, "--changed")
     assert result.returncode == 0, result.stderr
-    assert "versions checked" in result.stdout and "- New notes." in result.stdout
+    assert VERSIONS_OK in result.stdout and "PASS PR policy" in result.stdout
     assert "SKIP Backend" in result.stdout and "SKIP Frontend" in result.stdout
     assert f"{repo}/backend: uv " not in result.stdout
     assert f"{repo}/frontend: bun " not in result.stdout
@@ -130,6 +139,16 @@ def test_invalid_changed_changelog_fails_even_with_explicit_scope(repo: Path):
     assert "section is empty" in result.stderr and "FAIL" in result.stdout
     assert f"{repo}/backend: uv run --locked pytest" in result.stdout
     assert f"{repo}/frontend: bun " not in result.stdout
+
+
+def test_policy_compares_committed_branch_changes_with_the_merge_base(repo: Path):
+    git(repo, "switch", "-c", "topic")
+    (repo / "backend/pyproject.toml").write_text('[project]\nversion = "1.1.0"\n')
+    git(repo, "commit", "-am", "Bump version by hand")
+
+    result = verify(repo, "--keep-going")
+    assert result.returncode == 1
+    assert "backend/pyproject.toml: version changed from 1.0.0 to 1.1.0" in result.stderr
 
 
 @pytest.mark.parametrize("missing_base", [False, True])
