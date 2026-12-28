@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Session Expiry Notice**: sign in again without losing your receipt draft or attachment, and retry interrupted uploads without creating a second receipt.
 
 ### Changed
+- **Music Orders**: opening the order form reuses recently loaded payment accounts to avoid an extra request.
 - **Browser privacy**: balances, account lists and people now reload from the server instead of being saved in the browser's query cache.
 - **Startup**: Al Volo and Receipt Workbench open faster by downloading other sections and the item editor only when needed.
 - **Data refresh**: balances and meal vouchers update after receipt sync and Quick Workflows payments, and returning to the app refreshes outdated catalog and account data.

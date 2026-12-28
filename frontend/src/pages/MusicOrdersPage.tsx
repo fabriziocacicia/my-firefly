@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
   AlertTriangle,
@@ -10,6 +11,7 @@ import {
   Store,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { queryKeys } from '../lib/queryKeys';
 import { BulkReceiptImportPanel } from '../components/music/BulkReceiptImportPanel';
 import { MusicOrderForm } from '../components/music/MusicOrderForm';
 import { MusicOrdersHistoryTab } from '../components/music/MusicOrdersHistoryTab';
@@ -22,7 +24,6 @@ import {
   resolveSubmitGroupTitle,
 } from '../components/music/musicOrderUtils';
 import type {
-  FireflyAssetAccount,
   MusicOrderParseResponse,
   MusicOrderRead,
   MusicStoreInfo,
@@ -40,9 +41,12 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
   onNavigateToAccounts,
 }) => {
   const [stores, setStores] = useState<MusicStoreInfo[]>([]);
-  const [assetAccounts, setAssetAccounts] = useState<FireflyAssetAccount[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [storesLoading, setStoresLoading] = useState(true);
+  const [storeError, setStoreError] = useState<string | null>(null);
+  const assets = useQuery({
+    queryKey: queryKeys.assetAccounts.all,
+    queryFn: api.firefly.getAssetAccounts,
+  });
 
   const [localSubTab, setLocalSubTab] = useState<'new' | 'history'>('new');
   const subTab = activeSubTab ?? localSubTab;
@@ -63,21 +67,35 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
   const [historyRefreshToken, setHistoryRefreshToken] = useState(0);
   const [formResetToken, setFormResetToken] = useState(0);
   const selectedStoreIdRef = useRef<number | ''>(selectedStoreId);
+  const defaultAccountApplied = useRef(false);
 
   useEffect(() => {
     selectedStoreIdRef.current = selectedStoreId;
   }, [selectedStoreId]);
 
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setLoadError(null);
+    if (assets.isFetching || !assets.isSuccess) return;
+    const accounts = assets.data;
+    const preferred = accounts.find(a => a.asset_type !== 'meal_voucher') ?? accounts[0];
+    const initialId = defaultAccountApplied.current ? '' : preferred?.id;
+    if (preferred) defaultAccountApplied.current = true;
+    setDraft(prev => {
+      if (prev.source_account_id) {
+        return accounts.some(a => a.id === prev.source_account_id)
+          ? prev
+          : { ...prev, source_account_id: '' };
+      }
+      return initialId ? { ...prev, source_account_id: initialId } : prev;
+    });
+  }, [assets.data, assets.isFetching, assets.isSuccess]);
 
-    Promise.all([api.musicOrders.listStores(), api.firefly.getAssetAccounts()])
-      .then(([storeRows, assets]) => {
+  useEffect(() => {
+    let active = true;
+
+    api.musicOrders.listStores()
+      .then((storeRows) => {
         if (!active) return;
         setStores(storeRows);
-        setAssetAccounts(assets);
         if (storeRows.length > 0) {
           setSelectedStoreId((prev) => {
             const next =
@@ -86,22 +104,13 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
             return next;
           });
         }
-        if (assets.length > 0) {
-          const preferredAsset =
-            assets.find((a) => a.asset_type !== 'meal_voucher') ?? assets[0];
-          setDraft((prev) =>
-            prev.source_account_id
-              ? prev
-              : { ...prev, source_account_id: preferredAsset.id }
-          );
-        }
       })
-      .catch((err: any) => {
+      .catch((err: unknown) => {
         if (!active) return;
-        setLoadError(err?.message || 'Failed to load music stores.');
+        setStoreError(err instanceof Error && err.message ? err.message : 'Failed to load music stores.');
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active) setStoresLoading(false);
       });
 
     return () => {
@@ -227,21 +236,22 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
         )}
       </div>
 
-      {loadError && (
+      {(storeError || assets.error) && (
         <div
           role="alert"
           className="mt-6 p-4 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-center gap-2"
         >
           <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-          <span>{loadError}</span>
+          {storeError && <span>{storeError}</span>}
+          {assets.error && <span>Failed to load asset accounts: {assets.error.message}</span>}
         </div>
       )}
 
-      {loading ? (
+      {storesLoading ? (
         <div className="py-16 text-center text-sm text-slate-400">
           Loading configured music stores...
         </div>
-      ) : stores.length === 0 ? (
+      ) : storeError ? null : stores.length === 0 ? (
         <div className="mt-8 bg-white rounded-2xl border border-slate-200 p-8 text-center max-w-xl mx-auto shadow-xs">
           <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto mb-3">
             <Store className="w-6 h-6" />
@@ -349,7 +359,7 @@ export const MusicOrdersPage: React.FC<MusicOrdersPageProps> = ({
 
           <MusicOrderForm
             store={selectedStore}
-            assetAccounts={assetAccounts}
+            assetAccounts={assets.data ?? []}
             draft={draft}
             onDraftChange={setDraft}
             onSubmit={handleSubmitOrder}

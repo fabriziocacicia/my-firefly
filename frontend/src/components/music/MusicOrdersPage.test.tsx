@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { AppQueryProvider, createTestQueryClient } from '../../lib/queryClient';
 import { MusicOrdersPage } from '../../pages/MusicOrdersPage';
 import type { FireflyAssetAccount, MusicOrderRead, MusicStoreInfo } from '../../types';
 
@@ -124,6 +125,14 @@ const SAMPLE_ORDERS: MusicOrderRead[] = [
   },
 ];
 
+function renderMusicOrdersPage() {
+  render(
+    <AppQueryProvider client={createTestQueryClient()} disablePersistence>
+      <MusicOrdersPage />
+    </AppQueryProvider>
+  );
+}
+
 afterEach(() => {
   cleanup();
   if ((globalThis.fetch as unknown as { mockRestore?: () => void }).mockRestore) {
@@ -193,7 +202,7 @@ describe('MusicOrdersPage bulk import and history tab', () => {
       throw new Error(`Unexpected ${method} ${path}`);
     });
 
-    render(<MusicOrdersPage />);
+    renderMusicOrdersPage();
 
     // Beatport selected by default -> BulkReceiptImportPanel is visible
     expect(await screen.findByText(/bulk import from receipt/i)).toBeTruthy();
@@ -281,7 +290,7 @@ describe('MusicOrdersPage bulk import and history tab', () => {
       throw new Error(`Unexpected ${method} ${path}`);
     });
 
-    render(<MusicOrdersPage />);
+    renderMusicOrdersPage();
     fireEvent.click(await screen.findByRole('button', { name: /orders history/i }));
 
     expect(await screen.findByText(/Firefly Import/i)).toBeTruthy();
@@ -323,7 +332,7 @@ describe('MusicOrdersPage bulk import and history tab', () => {
       throw new Error(`Unexpected ${method} ${path}`);
     });
 
-    render(<MusicOrdersPage />);
+    renderMusicOrdersPage();
     expect(await screen.findByText(/bulk import from receipt/i)).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText(/paste confirmation email text/i), {
@@ -391,7 +400,7 @@ describe('MusicOrdersPage bulk import and history tab', () => {
       throw new Error(`Unexpected GET ${path}`);
     });
 
-    render(<MusicOrdersPage />);
+    renderMusicOrdersPage();
     fireEvent.click(await screen.findByRole('button', { name: /orders history/i }));
 
     await waitFor(() => expect(listCallCount).toBe(1));

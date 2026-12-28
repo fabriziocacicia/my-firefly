@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Navbar } from '../Navbar';
+import { AppQueryProvider, createTestQueryClient } from '../../lib/queryClient';
+import { queryKeys } from '../../lib/queryKeys';
 import { MusicOrdersPage } from '../../pages/MusicOrdersPage';
 import type { FireflyAssetAccount, MusicStoreInfo } from '../../types';
 
@@ -42,6 +44,16 @@ const ASSETS: FireflyAssetAccount[] = [
   },
 ];
 
+function renderMusicOrdersPage(onNavigateToAccounts?: () => void) {
+  const client = createTestQueryClient();
+  render(
+    <AppQueryProvider client={client} disablePersistence>
+      <MusicOrdersPage onNavigateToAccounts={onNavigateToAccounts} />
+    </AppQueryProvider>
+  );
+  return client;
+}
+
 afterEach(() => {
   cleanup();
   if ((globalThis.fetch as unknown as { mockRestore?: () => void }).mockRestore) {
@@ -70,6 +82,30 @@ describe('Navbar Music Orders tab', () => {
 });
 
 describe('MusicOrdersPage unified manual form', () => {
+  it('keeps a chosen account on refresh and requires a new choice if it disappears', async () => {
+    let accounts = ASSETS;
+    spyOn(globalThis, 'fetch').mockImplementation(async url => {
+      if (String(url) === '/api/v1/music-orders/stores') return Response.json(STORES);
+      if (String(url) === '/api/v1/firefly/asset-accounts') return Response.json(accounts);
+      throw new Error(`Unexpected GET ${url}`);
+    });
+    const client = renderMusicOrdersPage();
+    const source = await screen.findByLabelText<HTMLSelectElement>(/source asset account/i);
+    await waitFor(() => expect(source.value).toBe('217'));
+    fireEvent.change(source, { target: { value: '218' } });
+
+    const refresh = () => act(() => client.invalidateQueries({ queryKey: queryKeys.assetAccounts.all }));
+    accounts = [ASSETS[0], { ...ASSETS[1], name: 'Updated card' }];
+    await refresh();
+    await screen.findByRole('option', { name: 'Updated card' });
+    expect(source.value).toBe('218');
+
+    accounts = [ASSETS[0]];
+    await refresh();
+    await waitFor(() => expect(source.value).toBe(''));
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: /create transaction in firefly/i }).disabled).toBe(true);
+  });
+
   it('shows empty state linking to Accounts & Chains when no music stores exist', async () => {
     spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
       const path = String(url);
@@ -79,13 +115,7 @@ describe('MusicOrdersPage unified manual form', () => {
     });
 
     let navigated = false;
-    render(
-      <MusicOrdersPage
-        onNavigateToAccounts={() => {
-          navigated = true;
-        }}
-      />
-    );
+    renderMusicOrdersPage(() => { navigated = true; });
 
     expect(await screen.findByText(/no music stores configured/i)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /go to accounts & chains/i }));
@@ -133,10 +163,11 @@ describe('MusicOrdersPage unified manual form', () => {
       throw new Error(`Unexpected ${method} ${path}`);
     });
 
-    render(<MusicOrdersPage />);
+    renderMusicOrdersPage();
 
     // Hint is rendered for Qobuz
     expect(await screen.findByText(/track-by-track manual entry/i)).toBeTruthy();
+    await screen.findByDisplayValue('Trade Republic');
 
     // 1. Single track submit -> group_title is null
     const trackInput = screen.getByPlaceholderText(/artist - track title/i) as HTMLInputElement;
@@ -199,9 +230,9 @@ describe('MusicOrdersPage unified manual form', () => {
       throw new Error(`Unexpected GET ${path}`);
     });
 
-    render(<MusicOrdersPage />);
+    renderMusicOrdersPage();
     const sourceSelect = (await screen.findByLabelText(/source asset account/i)) as HTMLSelectElement;
-    expect(sourceSelect.value).toBe('217');
+    await waitFor(() => expect(sourceSelect.value).toBe('217'));
 
     fireEvent.click(screen.getByRole('button', { name: /add track/i }));
     const priceInputs = screen.getAllByLabelText(/price \(€\)/i) as HTMLInputElement[];

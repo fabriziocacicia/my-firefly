@@ -755,8 +755,10 @@ describe('TanStack Router & React Query integration', () => {
     expect(history.location.search).toBe('');
   });
 
-  it('keeps an unsaved music order when visiting history and returning', async () => {
-    mockBaseApi(url => {
+  it('shares the cold account request and keeps the music draft across history', async () => {
+    const accounts = Promise.withResolvers<Response>();
+    const counts = mockBaseApi(url => {
+      if (url === '/api/v1/firefly/asset-accounts') return accounts.promise;
       if (url === '/api/v1/music-orders/stores') {
         return Response.json([{ id: 1, name: 'Qobuz', provider: 'qobuz', supports_bulk_import: false }]);
       }
@@ -765,11 +767,58 @@ describe('TanStack Router & React Query integration', () => {
     const history = createMemoryHistory({ initialEntries: ['/music/new'] });
     render(<App history={history} />);
     fireEvent.change(await screen.findByLabelText('External Order / Invoice ID'), { target: { value: 'ORD-123' } });
+    expect(counts.get('/api/v1/firefly/asset-accounts')).toBe(1);
+    accounts.resolve(Response.json([
+      { id: 1, name: 'Voucher', asset_type: 'meal_voucher' },
+      { id: 2, name: 'Bank', asset_type: 'bank_account' },
+      { id: 3, name: 'Card', asset_type: 'digital_credit' },
+    ]));
+    const source = () => screen.getByLabelText<HTMLSelectElement>(/Source Asset Account/);
+    await waitFor(() => expect(source().value).toBe('2'));
+    fireEvent.change(source(), { target: { value: '3' } });
     fireEvent.click(screen.getByText('Orders History'));
     await screen.findByText(/No music orders recorded yet/);
     expect(history.location.pathname).toBe('/music/history');
     fireEvent.click(screen.getByText('New Order'));
     expect((await screen.findByLabelText<HTMLInputElement>('External Order / Invoice ID')).value).toBe('ORD-123');
+    expect(source().value).toBe('3');
+    expect(counts.get('/api/v1/firefly/asset-accounts')).toBe(1);
+    expect(counts.get('/api/v1/music-orders/stores')).toBe(1);
+  });
+
+  it.each(['fresh', 'stale', 'invalidated'])('opens Music from Workbench with %s accounts', async state => {
+    const client = createTestQueryClient();
+    const key = queryKeys.assetAccounts.all;
+    const url = '/api/v1/firefly/asset-accounts';
+    let id = 1;
+    const counts = mockBaseApi(path => {
+      if (path === url) return Response.json([{ id, name: `Bank ${id}`, current_balance: '10.00' }]);
+      if (path === '/api/v1/music-orders/stores') return Response.json([{ id: 5, name: 'Qobuz', provider: 'qobuz' }]);
+    });
+    const history = createMemoryHistory({ initialEntries: ['/workbench'] });
+    render(<App history={history} queryClient={client} />);
+    await screen.findByRole('option', { name: /Bank 1/ });
+    id = 2;
+    if (state === 'stale') {
+      client.setQueryData(key, client.getQueryData(key), { updatedAt: Date.now() - DEFAULT_STALE_TIME_MS - 1 });
+    } else if (state === 'invalidated') {
+      await client.invalidateQueries({ queryKey: key, refetchType: 'none' });
+    }
+    fireEvent.click(screen.getByRole('button', { name: /Music Orders/ }));
+    const source = await screen.findByLabelText<HTMLSelectElement>(/Source Asset Account/);
+    await waitFor(() => expect(source.value).toBe(state === 'fresh' ? '1' : '2'));
+    expect(counts.get(url)).toBe(state === 'fresh' ? 1 : 2);
+    expect(counts.get('/api/v1/music-orders/stores')).toBe(1);
+  });
+
+  it('shows account failures without hiding the configured music stores', async () => {
+    mockBaseApi(url => {
+      if (url === '/api/v1/firefly/asset-accounts') return Response.json({ detail: 'Accounts offline' }, { status: 503 });
+      if (url === '/api/v1/music-orders/stores') return Response.json([{ id: 5, name: 'Qobuz', provider: 'qobuz' }]);
+    });
+    render(<App history={createMemoryHistory({ initialEntries: ['/music/new'] })} queryClient={createTestQueryClient()} />);
+    await screen.findByText(/Accounts offline/);
+    expect(await screen.findByRole('option', { name: 'Qobuz' })).toBeTruthy();
   });
 
   it('redirects / to /al-volo on mobile portrait and landscape-touch iPhone viewports', async () => {
