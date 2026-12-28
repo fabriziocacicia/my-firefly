@@ -7,6 +7,7 @@ import * as syncJobs from './hooks/useFireflySyncJobs';
 afterEach(() => {
   mock.restore();
   window.localStorage.removeItem('firefly_receipt_draft');
+  window.localStorage.removeItem('firefly_receipt_attachment_version');
 });
 
 function mockApi() {
