@@ -21,6 +21,7 @@ function mockApi() {
         return Response.json({ unassociated_count: 0 });
       case '/api/v1/receipts/':
       case '/api/v1/products/':
+      case '/api/v1/prices/summary':
       case '/api/v1/tags/':
       case '/api/v1/tags/implications':
       case '/api/v1/firefly-sync/jobs':

@@ -1,4 +1,6 @@
+import { useState } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { Drawer } from '@base-ui/react/drawer';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { StoreCombobox } from './StoreCombobox';
 import { api } from '../../api/client';
@@ -241,6 +243,46 @@ describe('StoreCombobox', () => {
     await waitFor(() => {
       expect(screen.getByText('Failed to connect to Firefly III')).toBeTruthy();
       expect(screen.getByText('Retry')).toBeTruthy();
+    });
+  });
+
+  it('closes only the suggestions listbox on first Escape inside a Base UI Drawer', async () => {
+    search.mockResolvedValue([{ id: 101, name: 'Conad Via Roma' }]);
+
+    function DrawerHarness() {
+      const [open, setOpen] = useState(true);
+      return (
+        <Drawer.Root open={open} onOpenChange={setOpen}>
+          <Drawer.Portal>
+            <Drawer.Viewport>
+              <Drawer.Popup>
+                <Drawer.Content>
+                  <Drawer.Title>Price Drawer</Drawer.Title>
+                  <StoreCombobox value={null} onChange={vi.fn()} />
+                </Drawer.Content>
+              </Drawer.Popup>
+            </Drawer.Viewport>
+          </Drawer.Portal>
+        </Drawer.Root>
+      );
+    }
+
+    render(<DrawerHarness />);
+    const input = screen.getByRole('combobox');
+    act(() => { input.focus(); });
+    fireEvent.change(input, { target: { value: 'Conad' } });
+
+    await waitFor(() => {
+      expect(screen.getByRole('listbox', { name: 'Store suggestions' })).toBeTruthy();
+    });
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByRole('listbox', { name: 'Store suggestions' })).toBeNull();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
     });
   });
 });
