@@ -19,6 +19,8 @@ export interface MealVoucherSplitterCardProps {
   assetAccountsLoading?: boolean;
   onMutation?: () => Promise<unknown> | void;
   compact?: boolean;
+  inDrawer?: boolean;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = ({
@@ -26,6 +28,8 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
   assetAccountsLoading = false,
   onMutation,
   compact = false,
+  inDrawer = false,
+  onBusyChange,
 }) => {
   const queryClient = useQueryClient();
   const baseId = useId();
@@ -132,6 +136,7 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
     }
 
     setVoucherSubmitting(true);
+    onBusyChange?.(true);
     setVoucherSuccess(null);
     setVoucherError(null);
     try {
@@ -156,40 +161,51 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
     } finally {
       await onMutation?.();
       setVoucherSubmitting(false);
+      onBusyChange?.(false);
     }
   };
 
   return (
     <div
-      className={`${
-        compact ? 'p-4 sm:p-5' : 'max-w-2xl p-6'
-      } bg-white rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between`}
+      className={
+        inDrawer
+          ? 'space-y-4'
+          : `${
+              compact ? 'p-4 sm:p-5' : 'max-w-2xl p-6'
+            } bg-white rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between`
+      }
     >
-      <div>
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-slate-100">
-          <div className="flex items-center space-x-3 min-w-0">
-            <div className={`${compact ? 'p-2' : 'p-2.5'} rounded-xl bg-amber-50 text-amber-700 shrink-0`}>
-              <Ticket className={compact ? 'w-5 h-5' : 'w-6 h-6'} aria-hidden="true" />
+      <div className={inDrawer ? 'space-y-4' : undefined}>
+        {!inDrawer && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-slate-100">
+            <div className="flex items-center space-x-3 min-w-0">
+              <div className={`${compact ? 'p-2' : 'p-2.5'} rounded-xl bg-amber-50 text-amber-700 shrink-0`}>
+                <Ticket className={compact ? 'w-5 h-5' : 'w-6 h-6'} aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-slate-900">
+                  Buoni Pasto / Split Payment Wizard
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Auto-balances voucher limit + card remainder into 2 Firefly transactions
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h2 className="text-base font-bold text-slate-900">
-                Buoni Pasto / Split Payment Wizard
-              </h2>
-              <p className="text-xs text-slate-500">
-                Auto-balances voucher limit + card remainder into 2 Firefly transactions
-              </p>
-            </div>
-          </div>
 
-          {pillAccount && typeof pillAccount.usable_vouchers === 'number' && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900 tabular-nums shrink-0">
-              {pillAccount.usable_vouchers} usable · €{pillAccount.current_balance}
-            </span>
-          )}
-        </div>
+            {pillAccount && typeof pillAccount.usable_vouchers === 'number' && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900 tabular-nums shrink-0">
+                {pillAccount.usable_vouchers} usable · €{pillAccount.current_balance}
+              </span>
+            )}
+          </div>
+        )}
 
         {voucherSuccess && (
-          <div className="mt-4 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-start space-x-2">
+          <div
+            className={`${
+              inDrawer ? '' : 'mt-4 '
+            }p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-start space-x-2`}
+          >
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
             <span>{voucherSuccess}</span>
           </div>
@@ -198,14 +214,16 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
         {voucherError && (
           <div
             role="alert"
-            className="mt-4 p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start space-x-2"
+            className={`${
+              inDrawer ? '' : 'mt-4 '
+            }p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start space-x-2`}
           >
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
             <span>{voucherError}</span>
           </div>
         )}
 
-        <form onSubmit={handleExecuteMealVoucher} className="mt-4 space-y-4">
+        <form onSubmit={handleExecuteMealVoucher} className={`${inDrawer ? '' : 'mt-4 '}space-y-4`}>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <div className="col-span-2 sm:col-span-1">
               <label htmlFor={totalInputId} className="block text-xs font-semibold text-slate-700 mb-1">
@@ -313,6 +331,7 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
                 <StoreCombobox
                   value={destAccountId ? Number(destAccountId) : null}
                   accountNameHint={destAccountName}
+                  disabled={voucherSubmitting}
                   onChange={(id, name) => {
                     setDestAccountId(id ?? '');
                     setDestAccountName(name);

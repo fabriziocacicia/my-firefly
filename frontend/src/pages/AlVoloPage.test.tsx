@@ -170,31 +170,30 @@ function renderAlVolo(
 }
 
 describe('AlVoloPage', () => {
-  it('renders cached prices, deal scores, instant local search, and Deals only filter', async () => {
+  it('renders cached prices, deal scores, instant local search, and Deals only filter without Log Price or inline voucher card', async () => {
     renderAlVolo();
 
     expect(await screen.findByText('Caffè Espresso')).toBeTruthy();
     expect(screen.getByText('Pasta Fusilli')).toBeTruthy();
     expect(screen.getByText('All-Time Low')).toBeTruthy();
     expect(screen.getByText('€11.96/kg')).toBeTruthy();
-    expect(screen.getByText('7 usable · €36.12')).toBeTruthy();
 
-    // Never renders monthly subscriptions on /al-volo
+    // Header button displays total usable meal vouchers; drawer is closed initially
+    const voucherBtn = screen.getByRole('button', { name: /Buoni Pasto/i });
+    expect(voucherBtn.textContent).toContain('7');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(
+      screen.queryByRole('heading', { name: 'Buoni Pasto / Split Payment Wizard' })
+    ).toBeNull();
+
+    // Never renders + Log Price or monthly subscriptions on /al-volo
+    expect(screen.queryByRole('button', { name: /Log Price/i })).toBeNull();
     expect(screen.queryByRole('heading', { name: 'Shared Subscriptions' })).toBeNull();
 
     const search = screen.getByRole('searchbox', { name: 'Search products' });
     fireEvent.change(search, { target: { value: 'caffe oro' } });
     expect(screen.getByText('Caffè Espresso')).toBeTruthy();
     expect(screen.queryByText('Pasta Fusilli')).toBeNull();
-
-    // Compact voucher card hides while searching unless pinned open
-    expect(
-      screen.queryByRole('heading', { name: 'Buoni Pasto / Split Payment Wizard' })
-    ).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Buoni Pasto/i }));
-    expect(
-      screen.getByRole('heading', { name: 'Buoni Pasto / Split Payment Wizard' })
-    ).toBeTruthy();
 
     // Clear search and test Deals only
     fireEvent.click(screen.getByRole('button', { name: 'Clear product search' }));
@@ -204,22 +203,30 @@ describe('AlVoloPage', () => {
     expect(screen.queryByText('Pasta Fusilli')).toBeNull();
   });
 
-  it('logs a price via LogPriceDrawer, protects nested StoreCombobox Escape, locks while saving, and reuses last store', async () => {
-    let resolveSave!: (res: Response) => void;
+  it('opens MealVoucherDrawer, protects nested StoreCombobox Escape, locks while posting, and submits split', async () => {
+    let resolveSplit!: (res: Response) => void;
     const { calls } = renderAlVolo((url, init) => {
-      if (url === '/api/v1/prices/' && (init?.method ?? 'GET') === 'POST') {
+      if (
+        url === '/api/v1/workflows/meal-voucher-split' &&
+        (init?.method ?? 'GET') === 'POST'
+      ) {
         return new Promise<Response>((resolve) => {
-          resolveSave = resolve;
+          resolveSplit = resolve;
         });
       }
       return undefined;
     });
 
     await screen.findByText('Caffè Espresso');
-    const logButtons = screen.getAllByRole('button', { name: '+ Log Price' });
-    fireEvent.click(logButtons[0]);
+    fireEvent.click(screen.getByRole('button', { name: /Buoni Pasto/i }));
 
     const drawer = await screen.findByRole('dialog');
+    expect(within(drawer).getByText('Buoni Pasto / Split Payment Wizard')).toBeTruthy();
+    expect(within(drawer).getByText('7 usable · €36.12')).toBeTruthy();
+
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Max (2)' }));
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Post split to Firefly III' }));
+
     const storeInput = within(drawer).getByPlaceholderText('Search store / expense account...');
     storeInput.focus();
     fireEvent.change(storeInput, { target: { value: 'Esselunga' } });
@@ -230,46 +237,40 @@ describe('AlVoloPage', () => {
     expect(within(drawer).queryByRole('listbox', { name: 'Store suggestions' })).toBeNull();
     expect(screen.getByRole('dialog')).toBeTruthy();
 
-    // Select store and enter price
+    // Select store and submit split
     storeInput.focus();
     fireEvent.change(storeInput, { target: { value: 'Esselunga' } });
     fireEvent.mouseDown(await within(drawer).findByRole('option', { name: /Esselunga/ }));
-    fireEvent.change(within(drawer).getByLabelText('Price Paid (€)'), {
-      target: { value: '2.79' },
+
+    const submitBtn = within(drawer).getByRole<HTMLButtonElement>('button', {
+      name: 'Create Both Transactions in Firefly',
     });
+    fireEvent.submit(submitBtn.form!);
 
-    const saveBtn = within(drawer).getByRole<HTMLButtonElement>('button', { name: 'Save Price' });
-    fireEvent.submit(saveBtn.form!);
-
-    // While saving, Escape cannot dismiss the drawer.
-    await within(drawer).findByRole('button', { name: 'Saving...' });
+    // While posting, Escape cannot dismiss the drawer.
+    await within(drawer).findByRole('button', { name: 'Posting to Firefly...' });
     fireEvent.keyDown(drawer, { key: 'Escape' });
     expect(screen.getByRole('dialog')).toBeTruthy();
 
-    resolveSave(Response.json({ id: 99 }, { status: 201 }));
+    resolveSplit(
+      Response.json({ ticket_amount: 10.32, card_remainder: 4.68 }, { status: 201 })
+    );
+    await within(drawer).findByText(/Successfully created 2 split transactions in Firefly!/);
+
+    const splitPost = calls.find((c) => c.url === '/api/v1/workflows/meal-voucher-split');
+    expect(splitPost?.body).toMatchObject({
+      destination_account_id: 301,
+      ticket_count: 2,
+    });
+
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Close meal voucher drawer' }));
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull();
     });
-
-    const post = calls.find((c) => c.url === '/api/v1/prices/' && c.method === 'POST');
-    expect(post?.body).toMatchObject({
-      product_id: 1,
-      firefly_account_id: 301,
-      paid_price: 2.79,
-      quantity: 1,
-      unit: 'g',
-    });
-
-    // Reopen drawer on the second product: lastUsedStore is prefilled
-    fireEvent.click(screen.getAllByRole('button', { name: '+ Log Price' })[1]);
-    const nextDrawer = await screen.findByRole('dialog');
-    expect(
-      (within(nextDrawer).getByPlaceholderText('Search store / expense account...') as HTMLInputElement).value
-    ).toBe('Esselunga');
   });
 
-  it('lazy-loads PriceHistoryModal on History click and submits compact meal-voucher split', async () => {
-    const { calls } = renderAlVolo();
+  it('lazy-loads PriceHistoryModal on History click', async () => {
+    renderAlVolo();
     await screen.findByText('Caffè Espresso');
 
     fireEvent.click(screen.getAllByRole('button', { name: 'History' })[0]);
@@ -277,22 +278,6 @@ describe('AlVoloPage', () => {
     expect(within(historyDialog).getByText('Caffè Espresso')).toBeTruthy();
     fireEvent.click(within(historyDialog).getByRole('button', { name: 'Close modal' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-
-    // Expand compact meal-voucher post section, click Max, pick store, submit
-    fireEvent.click(screen.getByRole('button', { name: 'Max (2)' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Post split to Firefly III' }));
-    const storeInput = screen.getByPlaceholderText('Search store / expense account...');
-    storeInput.focus();
-    fireEvent.change(storeInput, { target: { value: 'Esselunga' } });
-    fireEvent.mouseDown(await screen.findByRole('option', { name: /Esselunga/ }));
-    const submitBtn = screen.getByRole<HTMLButtonElement>('button', {
-      name: 'Create Both Transactions in Firefly',
-    });
-    fireEvent.submit(submitBtn.form!);
-
-    await screen.findByText(/Successfully created 2 split transactions in Firefly!/);
-    const splitPost = calls.find((c) => c.url === '/api/v1/workflows/meal-voucher-split');
-    expect((splitPost?.body as { ticket_count: number }).ticket_count).toBe(2);
   });
 
   it('renders error alert with Retry button when summaries request fails', async () => {

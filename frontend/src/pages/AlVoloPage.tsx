@@ -3,7 +3,6 @@ import { useQueries, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowRight,
-  DollarSign,
   Flame,
   History,
   Receipt,
@@ -16,8 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api/client';
-import { LogPriceDrawer } from '../components/catalog/LogPriceDrawer';
-import { MealVoucherSplitterCard } from '../components/workflows/MealVoucherSplitterCard';
+import { MealVoucherDrawer } from '../components/workflows/MealVoucherDrawer';
 import { formatProductBadge } from '../components/workbench/productUtils';
 import {
   filterAndRankAlVoloProducts,
@@ -81,12 +79,8 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [dealsOnly, setDealsOnly] = useState(false);
   const [showAllItems, setShowAllItems] = useState(false);
-  const [voucherPinnedOpen, setVoucherPinnedOpen] = useState(false);
-  const [logPriceProduct, setLogPriceProduct] = useState<Product | null>(null);
+  const [voucherDrawerOpen, setVoucherDrawerOpen] = useState(false);
   const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
-  const [lastUsedStore, setLastUsedStore] = useState<{ id: number; name: string } | null>(
-    null
-  );
 
   const [productsQuery, summariesQuery, assetsQuery] = useQueries({
     queries: [
@@ -139,8 +133,6 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
       ? filteredProducts
       : filteredProducts.slice(0, INITIAL_VISIBLE_LIMIT);
   const hasMoreToReveal = !isFiltering && !showAllItems && filteredProducts.length > INITIAL_VISIBLE_LIMIT;
-
-  const showVoucherCard = searchQuery.trim() === '' || voucherPinnedOpen;
 
   const loadError = productsQuery.error ?? summariesQuery.error ?? null;
   const handleRetry = () => {
@@ -195,22 +187,15 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
 
         <button
           type="button"
-          aria-pressed={voucherPinnedOpen}
-          onClick={() => setVoucherPinnedOpen((prev) => !prev)}
-          className={`min-h-[40px] px-3 py-1.5 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 ${
-            voucherPinnedOpen
-              ? 'bg-amber-600 text-white border-amber-700'
-              : 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
-          }`}
+          aria-haspopup="dialog"
+          aria-expanded={voucherDrawerOpen}
+          onClick={() => setVoucherDrawerOpen(true)}
+          className="min-h-[44px] px-3.5 py-2 rounded-full border bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600"
         >
           <Ticket className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span>Buoni Pasto</span>
           {totalUsableVouchers > 0 && (
-            <span
-              className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none font-bold ${
-                voucherPinnedOpen ? 'bg-amber-800/70 text-white' : 'bg-amber-200/80 text-amber-950'
-              }`}
-            >
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] leading-none font-bold bg-amber-200/80 text-amber-950">
               {totalUsableVouchers}
             </span>
           )}
@@ -405,14 +390,6 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
                         <History className="w-3.5 h-3.5" aria-hidden="true" />
                         History
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setLogPriceProduct(product)}
-                        className="min-h-[44px] px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200/80 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 inline-flex items-center gap-1"
-                      >
-                        <DollarSign className="w-3.5 h-3.5" aria-hidden="true" />
-                        + Log Price
-                      </button>
                     </div>
                   </div>
                 </article>
@@ -431,16 +408,6 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
           </>
         )}
       </div>
-
-      {/* Meal Voucher Helper (no monthly subscriptions here) */}
-      {showVoucherCard && (
-        <MealVoucherSplitterCard
-          assetAccounts={assetAccounts}
-          assetAccountsLoading={assetsQuery.isPending}
-          onMutation={() => invalidateAfterAssetOrSubscriptionMutation(queryClient)}
-          compact
-        />
-      )}
 
       {/* Quick navigation strip */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
@@ -466,21 +433,12 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
         ))}
       </div>
 
-      <LogPriceDrawer
-        open={logPriceProduct !== null}
-        product={logPriceProduct}
-        summary={
-          logPriceProduct ? summariesByProductId.get(logPriceProduct.id) ?? null : null
-        }
-        initialStore={lastUsedStore}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) {
-            setLogPriceProduct(null);
-          }
-        }}
-        onSaved={(_product, usedStore) => {
-          setLastUsedStore(usedStore);
-        }}
+      <MealVoucherDrawer
+        open={voucherDrawerOpen}
+        onOpenChange={setVoucherDrawerOpen}
+        assetAccounts={assetAccounts}
+        assetAccountsLoading={assetsQuery.isPending}
+        onMutation={() => invalidateAfterAssetOrSubscriptionMutation(queryClient)}
       />
 
       {historyProduct && (
