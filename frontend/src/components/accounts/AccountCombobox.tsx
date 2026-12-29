@@ -30,12 +30,17 @@ export function AccountCombobox({ label, accounts, value, onChange, icon: Icon, 
   const selected = accounts.find(account => account.id === value);
   const selectedLabel = selected ? accountLabel(selected) : '';
   const [text, setText] = useState(selectedLabel);
+  const [prevSelectedLabel, setPrevSelectedLabel] = useState(selectedLabel);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
 
-  useEffect(() => setText(selectedLabel), [selectedLabel]);
+  // Sync during render, not in an effect: a deferred mount effect could erase text typed right after the first paint.
+  if (selectedLabel !== prevSelectedLabel) {
+    setPrevSelectedLabel(selectedLabel);
+    setText(selectedLabel);
+  }
   useEffect(() => {
     if (open && active >= 0) listRef.current?.children[active]?.scrollIntoView({ block: 'nearest' });
   }, [open, active]);
