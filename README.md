@@ -120,6 +120,7 @@ my-firefly/
 │   ├── check_version_sync.py    # CI guard ensuring unified manifest versions
 │   ├── refresh_dev_from_prod.py # Hot WAL-safe SQLite + APFS prod-to-dev snapshot helper
 │   ├── release_changelog.py     # Extracts & promotes curated CHANGELOG.md notes
+│   ├── report_ci_failure.py     # Opens/comments deduplicated issues on failed main CI/Release runs
 │   └── verify.py                # Runs local CI checks without Docker
 ├── AGENTS.md                 # Repository rules for coding agents (PR titles & changelog)
 ├── CHANGELOG.md              # Curated release notes (Keep a Changelog format)
@@ -247,6 +248,11 @@ requests targeting `main` and pushes to `main` (including native `linux/arm64`
 `ubuntu-24.04-arm`). None of the checks need Firefly credentials or a running
 Firefly instance. The separate [PR policy](.github/workflows/pr-policy.yml)
 workflow checks each pull request's title, manifest versions and `CHANGELOG.md`.
+When `CI` or `Release` fails on `main` (`push` or `workflow_dispatch`),
+[Report main CI failure](.github/workflows/ci-failure-issue.yml) runs
+`scripts/report_ci_failure.py` to open a `ci-failure` issue (or comment on the
+matching open issue by failure fingerprint). Because GitHub's `workflow_run`
+only triggers on `completed`, green runs appear as skipped with 0 runner minutes.
 
 **Before committing or opening a PR**, run the non-Docker checks in one command:
 

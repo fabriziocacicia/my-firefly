@@ -5,7 +5,7 @@
 - `frontend/`: React + TypeScript + Vite + Tailwind CSS, managed with `bun`.
 - `docker-compose.prod.yml`: Runs `prod` using immutable `linux/arm64` GHCR release images (`APP_ENV=prod`, ports `5173`/`8000`).
 - `docker-compose.yml`: Builds and runs the isolated `dev` environment (`APP_ENV=dev`, ports `5174`/`8001`, clean local builds).
-- `scripts/`: Local verification, maintenance and release helpers (`verify.py`, `check_pr_policy.py`, `check_version_sync.py`, `release_changelog.py`, `refresh_dev_from_prod.py`).
+- `scripts/`: Local verification, maintenance, CI reporting and release helpers (`verify.py`, `check_pr_policy.py`, `check_version_sync.py`, `release_changelog.py`, `report_ci_failure.py`, `refresh_dev_from_prod.py`).
 - `docs/designs/` & `docs/decisions/`: Design specifications and Architecture Decision Records (ADRs).
 
 ## Versioning & PR Titles
