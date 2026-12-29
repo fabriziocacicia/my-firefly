@@ -81,6 +81,36 @@ describe('refund account associations', () => {
     expect(option('Market (#12)')).toBeNull();
   });
 
+  it('keeps a search typed while the first render of the loaded accounts is still finishing', async () => {
+    // Recreates a slow CI host: React yields after every task, so the 0 ms timer that resumes
+    // the test fires before the first render's effects run, and typing lands in between.
+    const { now } = performance;
+    const realSetTimeout = globalThis.setTimeout;
+    let skew = 0;
+    performance.now = () => now.call(performance) + (skew += 10);
+    globalThis.setTimeout = ((callback: () => void, ms?: number, ...args: unknown[]) => {
+      if (ms) return realSetTimeout(callback, ms, ...args);
+      queueMicrotask(callback);
+      return 0;
+    }) as typeof setTimeout;
+    try {
+      serve([], path => path === proposalsPath ? json([{ liability_account_id: 51, candidates: [
+        { store_account_id: 13, basis: 'name', evidence_count: 0, latest_evidence_date: null },
+      ], more_candidates: 0 }]) : undefined);
+      render(<RefundAccountsTab stores={stores} />);
+      await screen.findByRole('combobox', { name: 'Liability account' });
+      type('Liability account', '52');
+    } finally {
+      performance.now = now;
+      globalThis.setTimeout = realSetTimeout;
+    }
+    expect(field('Liability account').value).toBe('52');
+    expect(option('Refunds Market (#52)')).toBeTruthy();
+    expect(option('Refunds Market (#51)')).toBeNull();
+    // The late effects also started the suggestions request; let it land before the test ends.
+    await screen.findByText('Suggested associations');
+  });
+
   it('searches each account field by name or Firefly ID without changing the choice until one is picked', async () => {
     const writes = serve([], (path, method, body) => {
       if (path.endsWith('liability-accounts')) return json([...liabilities, { id: 61, name: 'Refund Esselunga', active: true }]);
