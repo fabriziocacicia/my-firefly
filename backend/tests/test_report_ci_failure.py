@@ -264,6 +264,27 @@ def test_extract_error_excerpt_falls_back_to_tail_and_respects_limits() -> None:
     assert len(long_excerpt) <= 50 + len("... (truncated)\n")
 
 
+def test_extract_error_excerpt_for_bun_ends_at_first_failing_test() -> None:
+    # bun prints the assertion right before the inline "(fail)" line, then keeps running the
+    # remaining tests and only repeats the "(fail)" names in its final summary.
+    lines = [
+        "bun test v1.3.0",
+        "error: expect(received).toContain(expected)",
+        'Expected to contain: "valueOf"',
+        "(fail) Suite > broken [5.27ms]",
+        *[f"(pass) Suite > ok {i} [1.00ms]" for i in range(50)],
+        "1 tests failed:",
+        "(fail) Suite > broken [5.27ms]",
+        " 50 pass",
+        " 1 fail",
+        "##[error]Process completed with exit code 1.",
+    ]
+    excerpt = rcf.extract_error_excerpt("\n".join(lines), max_lines=10)
+    assert 'Expected to contain: "valueOf"' in excerpt
+    assert excerpt.splitlines()[-1] == "(fail) Suite > broken [5.27ms]"
+    assert "(pass)" not in excerpt
+
+
 # ---------------------------------------------------------------------------
 # Fingerprinting
 # ---------------------------------------------------------------------------

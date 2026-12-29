@@ -129,15 +129,20 @@ def extract_error_excerpt(
     max_lines: int = MAX_LOG_LINES,
     max_chars: int = MAX_LOG_CHARS,
 ) -> str:
-    """Return a concise excerpt ending at the failure marker before post-step cleanup."""
+    """Return a concise excerpt ending at the first bun "(fail)" line or the failure marker."""
     lines = clean_log.splitlines()
     if not lines:
         return ""
 
+    bun_fail_indices = [idx for idx, line in enumerate(lines) if _BUN_FAIL_RE.match(line.strip())]
     exit_code_indices = [
         idx for idx, line in enumerate(lines) if "##[error]Process completed with exit code" in line
     ]
-    if exit_code_indices:
+    if bun_fail_indices:
+        # bun keeps running the other tests after the first failure, so the assertion output
+        # sits right before the first "(fail)" line, far from the final summary.
+        lines = lines[: bun_fail_indices[0] + 1]
+    elif exit_code_indices:
         lines = lines[: exit_code_indices[-1] + 1]
     else:
         error_indices = [idx for idx, line in enumerate(lines) if "##[error]" in line]
