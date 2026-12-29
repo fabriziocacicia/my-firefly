@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.4.0] - 2026-12-29
+
 ### Added
 - **iPhone Home Screen and Direct Links**: install the companion on your iPhone and return to your last sub-tab and filters when switching sections.
 - **Session Expiry Notice**: sign in again without losing your receipt draft or attachment, and retry interrupted uploads without creating a second receipt.
