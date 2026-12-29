@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.5.0] - 2026-12-29
+
 ### Changed
 - **Adaptive Navigation & Touch Ergonomics**: replaced the scrolling top navigation bar with a mobile bottom tab bar (plus an "Altro" sheet that auto-hides when typing), a narrow-desktop icon rail, a collapsible wide-desktop sidebar, and mobile numeric keypad hints that prevent input zoom.
 
