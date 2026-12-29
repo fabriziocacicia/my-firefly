@@ -1,9 +1,10 @@
-"""Report failed GitHub Actions CI/Release runs on main as deduplicated issues.
+"""Report GitHub Actions CI/Release failures and job timeouts on main as deduplicated issues.
 
 Uses only the Python standard library. Groups repeated failures by a deterministic
 fingerprint stored in an HTML comment marker inside each open issue:
 - Test failures (pytest / bun test) fingerprint on (workflow, job, sorted tests).
 - Non-test failures or unavailable logs fingerprint on (workflow, job, failed steps).
+- Annotated job timeouts in cancelled runs fingerprint on (workflow, job, timeout).
 """
 
 from __future__ import annotations
@@ -62,7 +63,7 @@ class RunContext:
 
 @dataclass(frozen=True)
 class JobFailure:
-    """One failed job and the evidence extracted from its log."""
+    """One failed job and the evidence from its log or timeout annotation."""
 
     job_name: str
     job_url: str
@@ -71,16 +72,17 @@ class JobFailure:
     log_excerpt: str
     fingerprint: str
     log_unavailable: bool = False
+    timed_out: bool = False
 
 
 def should_report_event(event: dict[str, Any]) -> tuple[bool, str]:
-    """Return whether a workflow_run event payload should be reported."""
+    """Return whether to inspect a workflow_run event for failures or timeouts."""
     workflow_run = event.get("workflow_run")
     if not isinstance(workflow_run, dict):
         return False, "Missing workflow_run payload."
 
     conclusion = workflow_run.get("conclusion")
-    if conclusion != "failure":
+    if conclusion not in ("failure", "cancelled"):
         return False, f"Ignoring conclusion {conclusion!r}."
 
     event_name = workflow_run.get("event")
@@ -96,7 +98,7 @@ def should_report_event(event: dict[str, Any]) -> tuple[bool, str]:
     if not repo_name or not head_repo_name or head_repo_name != repo_name:
         return False, f"Ignoring run from repository {head_repo_name!r}."
 
-    return True, f"Reporting failed {workflow_run.get('name', 'workflow')} run on main."
+    return True, f"Inspecting {workflow_run.get('name', 'workflow')} run on main."
 
 
 def strip_log_noise(raw_log: str) -> str:
@@ -166,9 +168,14 @@ def compute_fingerprint(
     job_name: str,
     failed_steps: list[str],
     failing_tests: list[str],
+    *,
+    timed_out: bool = False,
 ) -> str:
     """Compute a stable 16-hex SHA-256 fingerprint for a failure signature."""
-    if failing_tests:
+    if timed_out:
+        kind = "timeout"
+        items = []
+    elif failing_tests:
         kind = "tests"
         items = sorted(set(failing_tests))
     else:
@@ -249,10 +256,14 @@ def build_issue_title(
     job_name: str,
     failing_tests: list[str],
     failed_steps: list[str],
+    *,
+    timed_out: bool = False,
 ) -> str:
     """Build a concise issue title capped at MAX_TITLE_LEN characters."""
     prefix = f"[{workflow_name}] {job_name}: "
-    if len(failing_tests) == 1:
+    if timed_out:
+        suffix = "job timeout"
+    elif len(failing_tests) == 1:
         suffix = failing_tests[0]
     elif len(failing_tests) > 1:
         suffix = f"{len(failing_tests)} tests failed or errored ({failing_tests[0]}, ...)"
@@ -295,11 +306,12 @@ def _format_evidence_lines(failure: JobFailure) -> list[str]:
 
 def build_issue_body(run: RunContext, failure: JobFailure) -> str:
     """Build the Markdown body for a newly created CI failure issue."""
+    outcome = "timed out" if failure.timed_out else "failed"
     lines = [
         _fingerprint_marker(failure.fingerprint),
         run.marker,
         "",
-        f"Workflow **{run.workflow_name}** failed on `main` in job "
+        f"Workflow **{run.workflow_name}** {outcome} on `main` in job "
         f"**{markdown_inline_code(failure.job_name)}**.",
         "",
         *_format_details_lines(run, failure),
@@ -314,10 +326,11 @@ def build_issue_body(run: RunContext, failure: JobFailure) -> str:
 
 def build_comment_body(run: RunContext, failure: JobFailure) -> str:
     """Build the Markdown comment body for a repeated failure matching an open issue."""
+    kind = "timeout" if failure.timed_out else "failure"
     lines = [
         run.marker,
         "",
-        f"This failure occurred again in **{run.workflow_name}** / "
+        f"This {kind} occurred again in **{run.workflow_name}** / "
         f"**{markdown_inline_code(failure.job_name)}** on `main`.",
         "",
         *_format_details_lines(run, failure),
@@ -416,6 +429,10 @@ class GitHubClient:
         else:
             url = f"{self._api_url}/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"
         return self._get_paginated(url, items_key="jobs")
+
+    def list_check_run_annotations(self, repo: str, check_run_id: int) -> list[dict[str, Any]]:
+        url = f"{self._api_url}/repos/{repo}/check-runs/{check_run_id}/annotations?per_page=100"
+        return self._get_paginated(url)
 
     def get_job_log(self, repo: str, job_id: int | str) -> str | None:
         url = f"{self._api_url}/repos/{repo}/actions/jobs/{job_id}/logs"
@@ -541,6 +558,37 @@ def _analyze_job(client: Any, run: RunContext, job: dict[str, Any]) -> JobFailur
     )
 
 
+def _timeout_failures(
+    client: Any, run: RunContext, jobs: list[dict[str, Any]]
+) -> list[JobFailure]:
+    failures: list[JobFailure] = []
+    for job in jobs:
+        if job.get("conclusion") not in ("cancelled", "timed_out"):
+            continue
+        # Keep authenticated requests on the configured API host, not the supplied URL.
+        check_run_id = int(job["check_run_url"].rsplit("/", 1)[-1])
+        for annotation in client.list_check_run_annotations(run.repo, check_run_id):
+            message = annotation.get("message") or ""
+            if not message.startswith("The job has exceeded the maximum execution time"):
+                continue
+            job_name = job.get("name") or "(unknown)"
+            failures.append(
+                JobFailure(
+                    job_name=job_name,
+                    job_url=job.get("html_url") or run.run_url,
+                    failed_steps=[],
+                    failing_tests=[],
+                    log_excerpt=message[:MAX_LOG_CHARS],
+                    fingerprint=compute_fingerprint(
+                        run.workflow_name, job_name, [], [], timed_out=True
+                    ),
+                    timed_out=True,
+                )
+            )
+            break
+    return failures
+
+
 def _action(kind: str, failure: JobFailure, **details: Any) -> dict[str, Any]:
     return {"action": kind, "job": failure.job_name, "fingerprint": failure.fingerprint, **details}
 
@@ -551,7 +599,7 @@ def report_workflow_failure(
     *,
     dry_run: bool = False,
 ) -> list[dict[str, Any]]:
-    """Inspect a failed main workflow_run event and create or update GitHub issues."""
+    """Inspect a main workflow_run event and create or update issues for failures or timeouts."""
     should_report, reason = should_report_event(event)
     if not should_report:
         print(reason)
@@ -559,24 +607,22 @@ def report_workflow_failure(
 
     run = _run_context(event)
     jobs = client.list_run_jobs(run.repo, run.run_id, run.run_attempt)
-    failed_jobs = [job for job in jobs if job.get("conclusion") == "failure"]
-    if not failed_jobs:
-        failed_jobs = [
-            {
-                "id": None,
-                "name": "(workflow)",
-                "conclusion": "failure",
-                "html_url": run.run_url,
-                "steps": [],
-            }
-        ]
+    if event["workflow_run"]["conclusion"] == "cancelled":
+        failures = _timeout_failures(client, run, jobs)
+        if not failures:
+            print("Ignoring cancelled run without a job timeout annotation.")
+            return []
+    else:
+        failed_jobs = [job for job in jobs if job.get("conclusion") == "failure"]
+        if not failed_jobs:
+            failed_jobs = [{"name": "(workflow)"}]
+        failures = (_analyze_job(client, run, job) for job in failed_jobs)
 
     issues_by_fp = _index_open_issues(client.list_open_issues(run.repo, label=LABEL_NAME))
     label_ensured = False
     actions: list[dict[str, Any]] = []
 
-    for job in failed_jobs:
-        failure = _analyze_job(client, run, job)
+    for failure in failures:
         existing_issue = issues_by_fp.get(failure.fingerprint)
 
         if existing_issue is not None:
@@ -603,7 +649,11 @@ def report_workflow_failure(
             continue
 
         title = build_issue_title(
-            run.workflow_name, failure.job_name, failure.failing_tests, failure.failed_steps
+            run.workflow_name,
+            failure.job_name,
+            failure.failing_tests,
+            failure.failed_steps,
+            timed_out=failure.timed_out,
         )
         if dry_run:
             actions.append(_action("dry-run-create", failure, title=title))
@@ -629,7 +679,7 @@ def report_workflow_failure(
 
 
 def main(argv: list[str] | None = None, *, client: Any = None) -> int:
-    """CLI entrypoint for reporting a failed workflow_run event."""
+    """CLI entrypoint for reporting workflow failures and job timeouts."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event", required=True, help="Path to the GitHub event JSON payload.")
     parser.add_argument(
