@@ -48,7 +48,7 @@ A companion web application for **Firefly III** to track SKU-level product price
 
 Opening `/` takes you to **Al Volo** if the window is at most 767 px wide or if it's at most 500 px high with a coarse primary pointer (for example, a phone in landscape). Otherwise it opens **Receipt Workbench**. Rotating or resizing the screen won't move you to another page. Bookmark `/workbench` or `/al-volo` to choose your own starting page.
 
-**Al Volo** has three shortcuts: **Products & Prices**, **Meal Voucher Helper** (opens Quick Workflows) and **Receipt Workbench**. The main navigation remembers each section's last tab and URL filters. Select the active section again to return to its default tab and clear those filters. After a reload, the app remembers only the tab and filters in the current URL.
+**Al Volo** has three shortcuts: **Products & Prices**, **Meal Voucher Helper** (opens Quick Workflows) and **Receipt Workbench**. Navigation adapts to the viewport: phones (and short touch-first landscape screens) use a 4-tab bottom bar (**Al Volo**, **Catalogo**, **Conti**, and **Altro** for **Receipt Workbench**, **Abbonamenti & Workflows**, **Music Orders**, and **Sync History**) that hides while the software keyboard is open; narrow desktop windows (`768–1023px`) show a `64px` icon rail with tooltips; wide desktop screens (`>=1024px`) show a collapsible `220px` sidebar whose state is remembered locally. The main navigation remembers each section's last tab and URL filters. Select the active section again to return to its default tab and clear those filters. After a reload, the app remembers only the tab and filters in the current URL.
 
 On iPhone, open the production site over HTTPS in Safari, sign in and choose **Share → Add to Home Screen**. The manifest requests a standalone launch at `/al-volo`. There is no service worker or offline mode.
 
@@ -215,9 +215,9 @@ The repository supports running **`prod`** and **`dev`** side by side on the sam
    docker compose up -d --build
    ```
 5. Open your browser:
-   - **Frontend UI (`[DEV]` navbar)**: [http://localhost:5174](http://localhost:5174)
+   - **Frontend UI (`[DEV]` shell indicator)**: [http://localhost:5174](http://localhost:5174)
    - **Interactive API Docs (Swagger)**: [http://localhost:8001/docs](http://localhost:8001/docs)
-6. In `APP_ENV=dev`, mutating Firefly III calls (`POST`/`PUT`/`PATCH`/`DELETE`) are blocked by default with HTTP `403`, lean dry-run payloads are logged to `docker logs firefly_companion_dev_backend`, and the `DEV` navbar control lets you temporarily unlock Firefly writes for 15 minutes (in memory, resets on restart).
+6. In `APP_ENV=dev`, mutating Firefly III calls (`POST`/`PUT`/`PATCH`/`DELETE`) are blocked by default with HTTP `403`, lean dry-run payloads are logged to `docker logs firefly_companion_dev_backend`, and the `DEV` sidebar/top-bar control lets you temporarily unlock Firefly writes for 15 minutes (in memory, resets on restart).
 
 > **Logging (`LOG_LEVEL`):** The companion's own log lines carry a timestamp, level, and logger name. Their minimum level comes from `LOG_LEVEL` in `.env` (default `INFO`; also `DEBUG`, `WARNING`, `ERROR`, `CRITICAL`) and takes effect after restarting the stack.
 
