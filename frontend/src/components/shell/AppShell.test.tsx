@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { EnvironmentStatus } from '../types';
-import { Navbar } from './Navbar';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  FireflySyncJobsContext,
+  type FireflySyncJobsContextValue,
+} from '../../context/FireflySyncJobsContext';
+import { mockViewport } from '../../test/testUtils';
+import type { EnvironmentStatus, FireflySyncJob } from '../../types';
+import { AppShell } from './AppShell';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -10,10 +15,11 @@ function jsonResponse(payload: unknown, status = 200): Response {
   });
 }
 
-function mockNavbarFetch(options: {
+function mockShellFetch(options: {
   env: EnvironmentStatus;
   firefly?: { connected: boolean; version?: string };
   onToggle?: (enabled: boolean) => Response | Promise<Response>;
+  syncJobs?: FireflySyncJob[];
 }) {
   const firefly = options.firefly ?? { connected: true, version: '6.1.0' };
   const calls: Array<{ url: string; method: string; body: string | null }> = [];
@@ -29,6 +35,9 @@ function mockNavbarFetch(options: {
     }
     if (url === '/api/v1/firefly/status' && method === 'GET') {
       return jsonResponse(firefly);
+    }
+    if (url.startsWith('/api/v1/firefly-sync/jobs') && method === 'GET') {
+      return jsonResponse(options.syncJobs ?? []);
     }
     if (url === '/api/v1/environment/firefly-writes' && method === 'PUT') {
       const parsed = body ? (JSON.parse(body) as { enabled: boolean }) : { enabled: false };
@@ -49,13 +58,20 @@ function mockNavbarFetch(options: {
   return calls;
 }
 
-describe('Navbar', () => {
+describe('AppShell (desktop)', () => {
+  let restoreViewport: (() => void) | undefined;
+
   beforeEach(() => {
     document.title = 'Firefly Companion Hub';
+    window.localStorage.removeItem('firefly_sidebar_collapsed');
+    restoreViewport = mockViewport({ width: 1440, height: 900, coarsePointer: false });
   });
 
   afterEach(() => {
     cleanup();
+    restoreViewport?.();
+    restoreViewport = undefined;
+    window.localStorage.removeItem('firefly_sidebar_collapsed');
     const maybeSpy = globalThis.fetch as unknown as { mockRestore?: () => void };
     if (maybeSpy.mockRestore) {
       maybeSpy.mockRestore();
@@ -64,7 +80,7 @@ describe('Navbar', () => {
   });
 
   it('keeps prod mode visually unchanged', async () => {
-    mockNavbarFetch({
+    mockShellFetch({
       env: {
         app_env: 'prod',
         firefly_writes_enabled: true,
@@ -74,7 +90,7 @@ describe('Navbar', () => {
       firefly: { connected: true, version: '6.1.0' },
     });
 
-    render(<Navbar activeTab="workbench" onTabChange={() => {}} />);
+    render(<AppShell activeTab="workbench" onTabChange={() => {}} />);
 
     await screen.findByText('Firefly 6.1.0');
     expect(screen.getByText('Companion')).toBeTruthy();
@@ -88,7 +104,7 @@ describe('Navbar', () => {
   });
 
   it('renders amber dev read-only chrome while keeping Music Orders rose', async () => {
-    mockNavbarFetch({
+    mockShellFetch({
       env: {
         app_env: 'dev',
         firefly_writes_enabled: false,
@@ -97,7 +113,7 @@ describe('Navbar', () => {
       },
     });
 
-    const { rerender } = render(<Navbar activeTab="workbench" onTabChange={() => {}} />);
+    const { rerender } = render(<AppShell activeTab="workbench" onTabChange={() => {}} />);
 
     const trigger = await screen.findByRole('button', { name: /Read-Only/i });
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
@@ -113,14 +129,14 @@ describe('Navbar', () => {
     expect(workbenchBtn.className).toContain('bg-amber-50');
     expect(workbenchBtn.className).toContain('text-amber-900');
 
-    rerender(<Navbar activeTab="music-orders" onTabChange={() => {}} />);
+    rerender(<AppShell activeTab="music-orders" onTabChange={() => {}} />);
     const musicBtn = screen.getByRole('button', { name: /Music Orders/i });
     expect(musicBtn.className).toContain('bg-rose-50');
     expect(musicBtn.className).toContain('text-rose-700');
   });
 
-  it('opens popover with connected Firefly status and closes on Escape (restoring focus) and outside click', async () => {
-    mockNavbarFetch({
+  it('opens popover with connected Firefly status and closes on Escape (restoring focus), outside click, and focus guard', async () => {
+    mockShellFetch({
       env: {
         app_env: 'dev',
         firefly_writes_enabled: false,
@@ -130,7 +146,7 @@ describe('Navbar', () => {
       firefly: { connected: true, version: '6.1.0' },
     });
 
-    render(<Navbar activeTab="workbench" onTabChange={() => {}} />);
+    render(<AppShell activeTab="workbench" onTabChange={() => {}} />);
 
     const trigger = await screen.findByRole('button', { name: /Read-Only/i });
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
@@ -181,7 +197,7 @@ describe('Navbar', () => {
   });
 
   it('shows Firefly Offline inside the dev popover when disconnected', async () => {
-    mockNavbarFetch({
+    mockShellFetch({
       env: {
         app_env: 'dev',
         firefly_writes_enabled: false,
@@ -191,7 +207,7 @@ describe('Navbar', () => {
       firefly: { connected: false },
     });
 
-    render(<Navbar activeTab="workbench" onTabChange={() => {}} />);
+    render(<AppShell activeTab="workbench" onTabChange={() => {}} />);
 
     const trigger = await screen.findByRole('button', { name: /Firefly Offline/i });
     fireEvent.click(trigger);
@@ -214,12 +230,12 @@ describe('Navbar', () => {
       auto_relock_minutes: 15,
     };
 
-    const calls = mockNavbarFetch({
+    const calls = mockShellFetch({
       env: initialStatus,
       onToggle: (enabled) => jsonResponse(enabled ? unlockedStatus : initialStatus),
     });
 
-    render(<Navbar activeTab="workbench" onTabChange={() => {}} />);
+    render(<AppShell activeTab="workbench" onTabChange={() => {}} />);
 
     const trigger = await screen.findByRole('button', { name: /Read-Only/i });
     fireEvent.click(trigger);
@@ -256,7 +272,7 @@ describe('Navbar', () => {
   });
 
   it('shows inline error in popover on toggle failure, re-enables button, and clears error on close', async () => {
-    mockNavbarFetch({
+    mockShellFetch({
       env: {
         app_env: 'dev',
         firefly_writes_enabled: false,
@@ -266,7 +282,7 @@ describe('Navbar', () => {
       onToggle: () => jsonResponse({ detail: 'Backend unreachable' }, 500),
     });
 
-    render(<Navbar activeTab="workbench" onTabChange={() => {}} />);
+    render(<AppShell activeTab="workbench" onTabChange={() => {}} />);
 
     const trigger = await screen.findByRole('button', { name: /Read-Only/i });
     fireEvent.click(trigger);
@@ -278,18 +294,22 @@ describe('Navbar', () => {
     expect(alert.textContent).toContain('Backend unreachable');
     expect(enableBtn.getAttribute('aria-disabled')).toBe('false');
 
-    // Close via Escape and reopen -> stale error cleared
     fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Development Firefly controls' })).toBeNull();
+    });
     fireEvent.click(trigger);
 
     await waitFor(() => {
       expect(screen.queryByRole('alert')).toBeNull();
     });
 
-    // Trigger another error, then close via trigger click -> clears error cleanly without React warning
     fireEvent.click(screen.getByRole('button', { name: 'Enable Writes (15m)' }));
     await screen.findByRole('alert');
     fireEvent.click(trigger);
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Development Firefly controls' })).toBeNull();
+    });
     fireEvent.click(trigger);
 
     await waitFor(() => {
@@ -297,8 +317,8 @@ describe('Navbar', () => {
     });
   });
 
-  it('labels the navigation landmark, pads it horizontally, and configures inset focus rings', async () => {
-    mockNavbarFetch({
+  it('labels a single navigation landmark with 6 desktop buttons and inset focus rings', async () => {
+    mockShellFetch({
       env: {
         app_env: 'prod',
         firefly_writes_enabled: true,
@@ -308,28 +328,29 @@ describe('Navbar', () => {
       firefly: { connected: true, version: '6.1.0' },
     });
 
-    render(<Navbar activeTab="workbench" onTabChange={() => {}} />);
+    render(<AppShell activeTab="workbench" onTabChange={() => {}} />);
     await screen.findByText('Firefly 6.1.0');
 
-    const nav = screen.getByRole('navigation', { name: 'Main navigation' });
-    expect(nav.className).toContain('px-1');
+    const navs = screen.getAllByRole('navigation', { name: 'Main navigation' });
+    expect(navs).toHaveLength(1);
+    const nav = navs[0];
 
     const buttons = within(nav).getAllByRole('button');
-    expect(buttons).toHaveLength(5);
+    expect(buttons).toHaveLength(6);
     for (const btn of buttons) {
       expect(btn.className).toContain('focus-visible:ring-2');
       expect(btn.className).toContain('focus-visible:ring-inset');
     }
 
     const icons = nav.querySelectorAll('svg');
-    expect(icons.length).toBe(5);
+    expect(icons.length).toBe(6);
     for (const icon of icons) {
       expect(icon.getAttribute('aria-hidden')).toBe('true');
     }
   });
 
   it('exposes aria-current="page" only on the active tab including legacy stores alias', async () => {
-    mockNavbarFetch({
+    mockShellFetch({
       env: {
         app_env: 'prod',
         firefly_writes_enabled: true,
@@ -339,7 +360,8 @@ describe('Navbar', () => {
       firefly: { connected: true, version: '6.1.0' },
     });
 
-    const cases: Array<{ tab: Parameters<typeof Navbar>[0]['activeTab']; label: RegExp }> = [
+    const cases: Array<{ tab: Parameters<typeof AppShell>[0]['activeTab']; label: RegExp }> = [
+      { tab: 'al-volo', label: /Al Volo/i },
       { tab: 'workbench', label: /Receipt Workbench/i },
       { tab: 'accounts-and-chains', label: /Accounts & Chains/i },
       { tab: 'stores', label: /Accounts & Chains/i },
@@ -348,11 +370,11 @@ describe('Navbar', () => {
       { tab: 'music-orders', label: /Music Orders/i },
     ];
 
-    const { rerender } = render(<Navbar activeTab={cases[0].tab} onTabChange={() => {}} />);
+    const { rerender } = render(<AppShell activeTab={cases[0].tab} onTabChange={() => {}} />);
     await screen.findByText('Firefly 6.1.0');
 
     for (const { tab, label } of cases) {
-      rerender(<Navbar activeTab={tab} onTabChange={() => {}} />);
+      rerender(<AppShell activeTab={tab} onTabChange={() => {}} />);
       const nav = screen.getByRole('navigation', { name: 'Main navigation' });
       const activeBtn = within(nav).getByRole('button', { name: label });
       expect(activeBtn.getAttribute('aria-current')).toBe('page');
@@ -366,8 +388,8 @@ describe('Navbar', () => {
     }
   });
 
-  it('hides decorative icons in prod status pills and keeps offline label accessible on mobile', async () => {
-    mockNavbarFetch({
+  it('hides decorative icons in prod status pills and keeps offline label accessible', async () => {
+    mockShellFetch({
       env: {
         app_env: 'prod',
         firefly_writes_enabled: true,
@@ -377,7 +399,7 @@ describe('Navbar', () => {
       firefly: { connected: true, version: '6.1.0' },
     });
 
-    render(<Navbar activeTab="workbench" onTabChange={() => {}} />);
+    render(<AppShell activeTab="workbench" onTabChange={() => {}} />);
     const connectedText = await screen.findByText('Firefly 6.1.0');
     const connectedPill = connectedText.closest('div')!;
     const connectedIcon = connectedPill.querySelector('svg');
@@ -387,7 +409,7 @@ describe('Navbar', () => {
     const maybeSpy = globalThis.fetch as unknown as { mockRestore?: () => void };
     maybeSpy.mockRestore?.();
 
-    mockNavbarFetch({
+    mockShellFetch({
       env: {
         app_env: 'prod',
         firefly_writes_enabled: true,
@@ -397,11 +419,10 @@ describe('Navbar', () => {
       firefly: { connected: false },
     });
 
-    render(<Navbar activeTab="workbench" onTabChange={() => {}} />);
+    render(<AppShell activeTab="workbench" onTabChange={() => {}} />);
     const offlineText = await screen.findByText('Firefly Offline');
     expect(offlineText.className).toContain('sr-only');
     expect(offlineText.className).toContain('sm:not-sr-only');
-    expect(offlineText.className).not.toContain('hidden');
 
     const offlinePill = offlineText.closest('div')!;
     const offlineIcon = offlinePill.querySelector('svg');
@@ -431,12 +452,265 @@ describe('Navbar', () => {
       throw new Error(`Unexpected fetch ${method} ${url}`);
     });
 
-    render(<Navbar activeTab="workbench" onTabChange={() => {}} />);
+    render(<AppShell activeTab="workbench" onTabChange={() => {}} />);
     const loading = screen.getByText('...');
     expect(loading.className).toContain('text-slate-500');
     expect(loading.className).not.toContain('text-slate-400');
 
     resolveStatus(jsonResponse({ connected: true, version: '6.1.0' }));
     await screen.findByText('Firefly 6.1.0');
+  });
+
+  it('collapses sidebar to w-16 icon rail at 768x800 without toggle', async () => {
+    restoreViewport?.();
+    restoreViewport = mockViewport({ width: 768, height: 800, coarsePointer: false });
+
+    mockShellFetch({
+      env: {
+        app_env: 'prod',
+        firefly_writes_enabled: true,
+        firefly_writes_expires_at: null,
+        auto_relock_minutes: 15,
+      },
+    });
+
+    render(<AppShell activeTab="catalog" onTabChange={() => {}} />);
+    await screen.findByText('Firefly 6.1.0');
+
+    const sidebar = screen.getByRole('complementary', { name: 'Sidebar' });
+    expect(sidebar.className).toContain('w-16');
+    expect(screen.queryByRole('button', { name: /Collapse sidebar|Expand sidebar/i })).toBeNull();
+  });
+
+  it('persists sidebar collapse preference in localStorage at 1440x900', async () => {
+    mockShellFetch({
+      env: {
+        app_env: 'prod',
+        firefly_writes_enabled: true,
+        firefly_writes_expires_at: null,
+        auto_relock_minutes: 15,
+      },
+    });
+
+    const { unmount } = render(<AppShell activeTab="workbench" onTabChange={() => {}} />);
+    await screen.findByText('Firefly 6.1.0');
+
+    const sidebar = screen.getByRole('complementary', { name: 'Sidebar' });
+    expect(sidebar.className).toContain('w-[220px]');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }));
+    expect(sidebar.className).toContain('w-16');
+    expect(window.localStorage.getItem('firefly_sidebar_collapsed')).toBe('true');
+
+    unmount();
+
+    render(<AppShell activeTab="workbench" onTabChange={() => {}} />);
+    await screen.findByText('Firefly 6.1.0');
+    expect(screen.getByRole('complementary', { name: 'Sidebar' }).className).toContain('w-16');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }));
+    expect(screen.getByRole('complementary', { name: 'Sidebar' }).className).toContain('w-[220px]');
+    expect(window.localStorage.getItem('firefly_sidebar_collapsed')).toBe('false');
+  });
+
+  it('treats 956x440 fine pointer as desktop icon rail', async () => {
+    restoreViewport?.();
+    restoreViewport = mockViewport({ width: 956, height: 440, coarsePointer: false });
+
+    mockShellFetch({
+      env: {
+        app_env: 'prod',
+        firefly_writes_enabled: true,
+        firefly_writes_expires_at: null,
+        auto_relock_minutes: 15,
+      },
+    });
+
+    render(<AppShell activeTab="catalog" onTabChange={() => {}} />);
+    await screen.findByText('Firefly 6.1.0');
+
+    expect(screen.getByRole('complementary', { name: 'Sidebar' }).className).toContain('w-16');
+    expect(screen.queryByRole('button', { name: 'Altro' })).toBeNull();
+  });
+});
+
+describe('AppShell (mobile)', () => {
+  let restoreViewport: (() => void) | undefined;
+
+  beforeEach(() => {
+    document.title = 'Firefly Companion Hub';
+  });
+
+  afterEach(() => {
+    cleanup();
+    restoreViewport?.();
+    restoreViewport = undefined;
+    const maybeSpy = globalThis.fetch as unknown as { mockRestore?: () => void };
+    if (maybeSpy.mockRestore) {
+      maybeSpy.mockRestore();
+    }
+    document.title = 'Firefly Companion Hub';
+  });
+
+  it('renders 4-tab bottom bar at 440x956 portrait with no prod header banner', async () => {
+    restoreViewport = mockViewport({ width: 440, height: 956, coarsePointer: true });
+    mockShellFetch({
+      env: {
+        app_env: 'prod',
+        firefly_writes_enabled: true,
+        firefly_writes_expires_at: null,
+        auto_relock_minutes: 15,
+      },
+    });
+
+    const selected: string[] = [];
+    render(<AppShell activeTab="al-volo" onTabChange={(tab) => selected.push(tab)} />);
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+
+    expect(screen.queryByRole('banner')).toBeNull();
+
+    const navs = screen.getAllByRole('navigation', { name: 'Main navigation' });
+    expect(navs).toHaveLength(1);
+    const nav = navs[0];
+    expect(within(nav).getAllByRole('button')).toHaveLength(4);
+    expect(within(nav).getByRole('button', { name: 'Al Volo' }).getAttribute('aria-current')).toBe('page');
+
+    fireEvent.click(within(nav).getByRole('button', { name: 'Catalogo' }));
+    fireEvent.click(within(nav).getByRole('button', { name: 'Conti' }));
+    expect(selected).toEqual(['catalog', 'accounts-and-chains']);
+  });
+
+  it('treats 956x440 coarse pointer as mobile shell and shows DEV top banner in dev mode', async () => {
+    restoreViewport = mockViewport({ width: 956, height: 440, coarsePointer: true });
+    mockShellFetch({
+      env: {
+        app_env: 'dev',
+        firefly_writes_enabled: false,
+        firefly_writes_expires_at: null,
+        auto_relock_minutes: 15,
+      },
+    });
+
+    render(<AppShell activeTab="catalog" onTabChange={() => {}} />);
+
+    const banner = await screen.findByRole('banner');
+    expect(banner.className).toContain('border-t-amber-400');
+    expect(screen.getByRole('button', { name: /Read-Only/i })).toBeTruthy();
+
+    const nav = screen.getByRole('navigation', { name: 'Main navigation' });
+    expect(within(nav).getAllByRole('button')).toHaveLength(4);
+  });
+
+  it('opens Altro drawer with secondary navigation, sync badges, and Sync History drawer', async () => {
+    restoreViewport = mockViewport({ width: 440, height: 956, coarsePointer: true });
+    const fakeSyncJob: FireflySyncJob = {
+      id: 42,
+      job_type: 'link_backlog',
+      status: 'failed',
+      total_transactions: 1,
+      processed_transactions: 1,
+      succeeded_count: 0,
+      failed_count: 1,
+      error_message: 'Timeout',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    mockShellFetch({
+      env: {
+        app_env: 'prod',
+        firefly_writes_enabled: true,
+        firefly_writes_expires_at: null,
+        auto_relock_minutes: 15,
+      },
+      syncJobs: [fakeSyncJob],
+    });
+
+    const syncContext: FireflySyncJobsContextValue = {
+      jobs: [fakeSyncJob],
+      activeJobs: [],
+      jobsByProductId: {},
+      hasActiveJobs: false,
+      unacknowledgedErrorCount: 1,
+      isDismissingAll: false,
+      refreshJobs: async () => {},
+      registerJob: () => {},
+      dismissJob: async () => {},
+      dismissAllJobs: async () => {},
+      subscribe: () => () => {},
+    };
+
+    const selected: string[] = [];
+    render(
+      <FireflySyncJobsContext.Provider value={syncContext}>
+        <AppShell activeTab="music-orders" onTabChange={(tab) => selected.push(tab)} />
+      </FireflySyncJobsContext.Provider>
+    );
+
+    const nav = screen.getByRole('navigation', { name: 'Main navigation' });
+    const altroBtn = within(nav).getByRole('button', { name: /Altro/i });
+    expect(altroBtn.className).toContain('bg-blue-50/80');
+    expect(altroBtn.textContent).toContain('1 sync errors');
+
+    fireEvent.click(altroBtn);
+
+    const sheet = await screen.findByRole('dialog', { name: 'More Sections & Tools' });
+    expect(within(sheet).getByRole('button', { name: /Music Orders/i }).getAttribute('aria-current')).toBe('page');
+    expect(within(sheet).getByText('1 error')).toBeTruthy();
+
+    fireEvent.click(within(sheet).getByRole('button', { name: /Abbonamenti & Workflows/i }));
+    expect(selected).toEqual(['workflows']);
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'More Sections & Tools' })).toBeNull();
+    });
+
+    fireEvent.click(altroBtn);
+    const reopened = await screen.findByRole('dialog', { name: 'More Sections & Tools' });
+    fireEvent.click(within(reopened).getByRole('button', { name: /Sync History/i }));
+
+    await screen.findByRole('dialog', { name: 'Firefly Sync History' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'More Sections & Tools' })).toBeNull();
+    });
+  });
+
+  it('hides bottom navigation when virtual keyboard shrinks visualViewport, but stays visible on pinch-zoom', async () => {
+    restoreViewport = mockViewport({
+      width: 440,
+      height: 956,
+      coarsePointer: true,
+      visualViewportHeight: 956,
+      visualViewportScale: 1,
+    });
+    mockShellFetch({
+      env: {
+        app_env: 'prod',
+        firefly_writes_enabled: true,
+        firefly_writes_expires_at: null,
+        auto_relock_minutes: 15,
+      },
+    });
+
+    render(<AppShell activeTab="al-volo" onTabChange={() => {}} />);
+    expect(screen.getByRole('navigation', { name: 'Main navigation' })).toBeTruthy();
+
+    // Keyboard opens (unscaled height drops below 80%)
+    act(() => {
+      Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: 520 });
+      Object.defineProperty(window.visualViewport, 'scale', { configurable: true, value: 1 });
+      window.visualViewport!.dispatchEvent(new Event('resize'));
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('navigation', { name: 'Main navigation' })).toBeNull();
+    });
+
+    // Pinch-zoom (height halved but scale=2 => effective height still 100%)
+    act(() => {
+      Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: 478 });
+      Object.defineProperty(window.visualViewport, 'scale', { configurable: true, value: 2 });
+      window.visualViewport!.dispatchEvent(new Event('resize'));
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('navigation', { name: 'Main navigation' })).toBeTruthy();
+    });
   });
 });

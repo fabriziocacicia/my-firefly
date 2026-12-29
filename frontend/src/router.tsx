@@ -15,7 +15,7 @@ import {
   useSearch,
   type RouterHistory,
 } from '@tanstack/react-router';
-import { Navbar } from './components/Navbar';
+import { AppShell } from './components/shell/AppShell';
 import {
   LazyPageBoundary,
   PageErrorFallback,
@@ -155,20 +155,20 @@ function RootLayout() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="min-h-dvh bg-slate-50 flex flex-col">
       <SessionExpiredBanner />
-      <Navbar activeTab={activeTab} onTabChange={handleTabChange} />
-      <main className="flex-1">
-        {isSectionTransitioning ? (
-          <PagePendingFallback />
-        ) : (
-          /* Key remounts the boundary on section changes so a failed page error clears when navigating away. */
-          <LazyPageBoundary key={`${activeTab}:${searchReset}`}>
-            <Outlet />
-          </LazyPageBoundary>
-        )}
-      </main>
-      <AppFooter />
+      <AppShell activeTab={activeTab} onTabChange={handleTabChange} footer={<AppFooter />}>
+        <main className="flex-1">
+          {isSectionTransitioning ? (
+            <PagePendingFallback />
+          ) : (
+            /* Key remounts the boundary on section changes so a failed page error clears when navigating away. */
+            <LazyPageBoundary key={`${activeTab}:${searchReset}`}>
+              <Outlet />
+            </LazyPageBoundary>
+          )}
+        </main>
+      </AppShell>
     </div>
   );
 }

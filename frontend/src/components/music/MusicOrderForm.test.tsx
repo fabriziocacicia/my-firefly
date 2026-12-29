@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { Navbar } from '../Navbar';
+import { AppShell } from '../shell/AppShell';
 import { AppQueryProvider, createTestQueryClient } from '../../lib/queryClient';
 import { queryKeys } from '../../lib/queryKeys';
 import { MusicOrdersPage } from '../../pages/MusicOrdersPage';
@@ -61,14 +61,14 @@ afterEach(() => {
   }
 });
 
-describe('Navbar Music Orders tab', () => {
+describe('AppShell Music Orders tab', () => {
   it('renders Music Orders button and switches tab on click', async () => {
     spyOn(globalThis, 'fetch').mockResolvedValue(
       Response.json({ connected: true, version: '6.2.0', url: 'http://localhost' })
     );
     let selected = '';
     render(
-      <Navbar
+      <AppShell
         activeTab="workbench"
         onTabChange={(tab) => {
           selected = tab;
