@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import io
 import json
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -544,3 +546,63 @@ def test_redirect_handler_strips_authorization_on_cross_host_redirect() -> None:
     )
     assert redirected_same is not None
     assert any(k.lower() == "authorization" for k in redirected_same.headers)
+
+
+# ---------------------------------------------------------------------------
+# GitHubClient HTTP layer
+# ---------------------------------------------------------------------------
+
+API = "https://api.test"
+
+
+class StubTransport:
+    """Stands in for GitHubClient._request with canned (method, url) responses."""
+
+    def __init__(self, responses: dict[tuple[str, str], object]) -> None:
+        self.responses = responses
+        self.calls: list[tuple[str, str, dict | None]] = []
+
+    def __call__(
+        self, method: str, url: str, *, payload: dict | None = None, accept: str = ""
+    ) -> tuple[bytes, dict[str, str]]:
+        self.calls.append((method, url, payload))
+        response = self.responses[(method, url)]
+        if isinstance(response, Exception):
+            raise response
+        body, headers = response
+        return json.dumps(body).encode("utf-8"), headers
+
+
+def stub_client(responses: dict[tuple[str, str], object]) -> tuple[rcf.GitHubClient, StubTransport]:
+    client = rcf.GitHubClient("test-token", api_url=API)
+    transport = StubTransport(responses)
+    client._request = transport  # type: ignore[method-assign]
+    return client, transport
+
+
+def http_error(status: int, body: bytes = b"") -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(API, status, "error", None, io.BytesIO(body))  # type: ignore[arg-type]
+
+
+def test_client_follows_link_header_pagination() -> None:
+    page_1 = f"{API}/repos/o/r/issues/7/comments?per_page=100"
+    page_2 = f"{page_1}&page=2"
+    client, _ = stub_client(
+        {
+            ("GET", page_1): ([{"id": 1}], {"link": f'<{page_2}>; rel="next", <{page_2}>; rel="last"'}),
+            ("GET", page_2): ([{"id": 2}], {"link": f'<{page_1}>; rel="prev", <{page_1}>; rel="first"'}),
+        }
+    )
+    assert [comment["id"] for comment in client.list_issue_comments("o/r", 7)] == [1, 2]
+
+
+def test_client_list_open_issues_excludes_pull_requests() -> None:
+    url = f"{API}/repos/o/r/issues?state=open&per_page=100&labels=ci-failure"
+    client, _ = stub_client({("GET", url): ([{"number": 1}, {"number": 2, "pull_request": {}}], {})})
+    assert [issue["number"] for issue in client.list_open_issues("o/r", label="ci-failure")] == [1]
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_client_get_job_log_returns_none_when_log_is_gone(status: int) -> None:
+    client, _ = stub_client({("GET", f"{API}/repos/o/r/actions/jobs/9/logs"): http_error(status)})
+    assert client.get_job_log("o/r", 9) is None
