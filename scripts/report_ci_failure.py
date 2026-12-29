@@ -415,19 +415,18 @@ class GitHubClient:
         url = f"{self._api_url}/repos/{repo}/issues/{issue_number}/comments?per_page=100"
         return self._get_paginated(url)
 
-    def ensure_label(self, repo: str, name: str, color: str, description: str) -> bool:
+    def ensure_label(self, repo: str, name: str, color: str, description: str) -> None:
+        """Make sure the label exists, raising if it cannot be read or created.
+
+        Issues are looked up by this label, so an unlabeled issue would be invisible to the
+        next run and every repeat failure would open a duplicate instead of a comment.
+        """
         encoded = urllib.parse.quote(name, safe="")
         get_url = f"{self._api_url}/repos/{repo}/labels/{encoded}"
         try:
             self._request("GET", get_url)
-            return True
+            return
         except urllib.error.HTTPError as exc:
-            if exc.code == 403:
-                print(
-                    f"WARNING: Cannot read label {name!r} (HTTP 403); creating issue without it.",
-                    file=sys.stderr,
-                )
-                return False
             if exc.code != 404:
                 raise
 
@@ -438,20 +437,9 @@ class GitHubClient:
                 create_url,
                 payload={"name": name, "color": color, "description": description},
             )
-            return True
         except urllib.error.HTTPError as exc:
-            if exc.code == 422:
-                raw = exc.read().decode("utf-8", errors="replace")
-                if "already_exists" in raw:
-                    return True
-                raise
-            if exc.code in (403, 404):
-                print(
-                    f"WARNING: Cannot create label {name!r} (HTTP {exc.code}); "
-                    "creating issue without it.",
-                    file=sys.stderr,
-                )
-                return False
+            if exc.code == 422 and "already_exists" in exc.read().decode("utf-8", errors="replace"):
+                return
             raise
 
     def create_issue(
@@ -560,7 +548,7 @@ def report_workflow_failure(
         ]
 
     issues_by_fp = _index_open_issues(client.list_open_issues(run.repo, label=LABEL_NAME))
-    label_ready: bool | None = None
+    label_ensured = False
     actions: list[dict[str, Any]] = []
 
     for job in failed_jobs:
@@ -597,12 +585,12 @@ def report_workflow_failure(
             actions.append(_action("dry-run-create", failure, title=title))
             continue
 
-        if label_ready is None:
-            label_ready = bool(
-                client.ensure_label(run.repo, LABEL_NAME, LABEL_COLOR, LABEL_DESCRIPTION)
-            )
-        labels = [LABEL_NAME] if label_ready else []
-        issue = client.create_issue(run.repo, title, build_issue_body(run, failure), labels)
+        if not label_ensured:
+            client.ensure_label(run.repo, LABEL_NAME, LABEL_COLOR, LABEL_DESCRIPTION)
+            label_ensured = True
+        issue = client.create_issue(
+            run.repo, title, build_issue_body(run, failure), [LABEL_NAME]
+        )
         issues_by_fp[failure.fingerprint] = issue
         actions.append(
             _action(

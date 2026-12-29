@@ -81,13 +81,13 @@ class FakeGitHubClient:
         logs_by_job: dict[int, str | None] | None = None,
         open_issues: list[dict] | None = None,
         comments_by_issue: dict[int, list[dict]] | None = None,
-        label_available: bool = True,
+        label_error: Exception | None = None,
     ) -> None:
         self.jobs_by_run = jobs_by_run or {}
         self.logs_by_job = logs_by_job or {}
         self.open_issues = list(open_issues or [])
         self.comments_by_issue = {k: list(v) for k, v in (comments_by_issue or {}).items()}
-        self.label_available = label_available
+        self.label_error = label_error
         self.ensured_labels: list[tuple[str, str, str, str]] = []
         self.created_issues: list[dict] = []
         self.created_comments: list[dict] = []
@@ -114,9 +114,10 @@ class FakeGitHubClient:
     def list_issue_comments(self, repo: str, issue_number: int) -> list[dict]:
         return list(self.comments_by_issue.get(issue_number, []))
 
-    def ensure_label(self, repo: str, name: str, color: str, description: str) -> bool:
+    def ensure_label(self, repo: str, name: str, color: str, description: str) -> None:
         self.ensured_labels.append((repo, name, color, description))
-        return self.label_available
+        if self.label_error is not None:
+            raise self.label_error
 
     def create_issue(self, repo: str, title: str, body: str, labels: list[str]) -> dict:
         issue = {
@@ -484,15 +485,17 @@ def test_report_dry_run_makes_no_mutations() -> None:
     assert client.created_comments == []
 
 
-def test_report_creates_issue_without_label_when_label_creation_forbidden() -> None:
+def test_report_does_not_create_unlabeled_issue_when_label_cannot_be_ensured() -> None:
+    # An issue without the label is invisible to the next run's lookup, which would then
+    # open a duplicate instead of commenting, so the run must fail instead.
     client = FakeGitHubClient(
         jobs_by_run={(101, 1): [make_job(job_id=10, name="backend")]},
         logs_by_job={10: "FAILED tests/test_a.py::test_one"},
-        label_available=False,
+        label_error=http_error(403),
     )
-    actions = rcf.report_workflow_failure(make_event(run_id=101), client)
-    assert actions[0]["action"] == "created"
-    assert client.created_issues[0]["labels"] == []
+    with pytest.raises(urllib.error.HTTPError):
+        rcf.report_workflow_failure(make_event(run_id=101), client)
+    assert client.created_issues == []
 
 
 def test_report_skips_filtered_event_without_calling_client() -> None:
@@ -610,3 +613,34 @@ def test_client_list_open_issues_excludes_pull_requests() -> None:
 def test_client_get_job_log_returns_none_when_log_is_gone(status: int) -> None:
     client, _ = stub_client({("GET", f"{API}/repos/o/r/actions/jobs/9/logs"): http_error(status)})
     assert client.get_job_log("o/r", 9) is None
+
+
+LABEL_URL = f"{API}/repos/o/r/labels/ci-failure"
+LABELS_URL = f"{API}/repos/o/r/labels"
+
+
+@pytest.mark.parametrize(
+    "responses",
+    [
+        {("GET", LABEL_URL): http_error(403)},
+        {("GET", LABEL_URL): http_error(404), ("POST", LABELS_URL): http_error(403)},
+        {("GET", LABEL_URL): http_error(404), ("POST", LABELS_URL): http_error(404)},
+    ],
+    ids=["read-forbidden", "create-forbidden", "create-not-found"],
+)
+def test_client_ensure_label_raises_when_label_cannot_be_ensured(responses: dict) -> None:
+    client, _ = stub_client(responses)
+    with pytest.raises(urllib.error.HTTPError):
+        client.ensure_label("o/r", "ci-failure", "d73a4a", "desc")
+
+
+def test_client_ensure_label_accepts_label_created_concurrently() -> None:
+    already_exists = b'{"errors": [{"resource": "Label", "code": "already_exists"}]}'
+    client, transport = stub_client(
+        {
+            ("GET", LABEL_URL): http_error(404),
+            ("POST", LABELS_URL): http_error(422, already_exists),
+        }
+    )
+    client.ensure_label("o/r", "ci-failure", "d73a4a", "desc")
+    assert [call[:2] for call in transport.calls] == [("GET", LABEL_URL), ("POST", LABELS_URL)]
