@@ -12,9 +12,13 @@ on:
 permissions:
   contents: read
 
+# Serialize reporters so two runs never race to open duplicate issues. The
+# default `queue: single` would cancel an older pending report whenever another
+# CI/Release completion (even a skipped green one) joins the group.
 concurrency:
   group: report-main-ci-failure
   cancel-in-progress: false
+  queue: max
 
 jobs:
   report-failure:
