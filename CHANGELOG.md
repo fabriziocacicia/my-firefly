@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Al Volo Price Check & Meal Voucher Helper**: check product prices, unit rates, and deal scores instantly on Al Volo, log new shelf prices from a quick sheet that remembers your current store, and calculate or post meal-voucher splits without leaving the page.
+
 ## [v0.5.0] - 2026-12-29
 
 ### Changed

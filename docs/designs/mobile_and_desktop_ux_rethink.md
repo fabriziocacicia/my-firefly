@@ -124,7 +124,7 @@ cd frontend && bun --bun run dev
 - [`router.tsx`](../../frontend/src/router.tsx) defines `@tanstack/react-router` routes without a Vite codegen plugin or `routeTree.gen.ts`. [`App.tsx`](../../frontend/src/App.tsx) mounts the Query, environment, sync-job and receipt providers above the router so navigation does not recreate them.
 - Routes:
   - `/` and unknown paths → `/al-volo` when `mobile-shell` matches, `/workbench` otherwise (`replace: true`). The viewport rule never overrides an explicit page URL or redirects on resize.
-  - `/al-volo` — [three shortcuts](../../frontend/src/pages/AlVoloPage.tsx) to `/catalog/items`, `/workflows` and `/workbench`. Inline price lookup and the compact voucher helper are M4 targets.
+  - `/al-volo` — instant product price, normalized unit-rate, and Deal Score lookup (`GET /api/v1/prices/summary`), 1-tap `LogPriceDrawer`, lazy `PriceHistoryModal`, compact shared `MealVoucherSplitterCard`, and quick links to `/workbench`, `/catalog/items`, and `/workflows` (M4 implemented).
   - `/workbench` — restores the draft's entry mode. Without a saved mode, start in Card Stream below `768px` wide and Grid otherwise. Both modes remain selectable; automatic `mobile-shell` switching is planned for M6.
   - `/catalog` → `/catalog/items` (`replace: true`). Items uses `q`, `cat` and the first valid `tagIds` entry. `/catalog/backlog` uses `q`, `cat` and `status` (`unassociated`, `linked`, `ignored`, `needs_attention`) without filtering the products available for linking. `/catalog/tags` and `/catalog/analytics` have their own paths. The shared validator accepts `start`, `end` and `productId`, but they do not set dates or open a drawer in M2.
   - `/accounts` and legacy `/stores` → `/accounts/expenses` (`replace: true`). Expenses uses `q` and a validated role `filter`, e.g. `/accounts/expenses?q=Market&filter=chains`. Other tabs: `/accounts/chains`, `/accounts/people`, `/accounts/assets`, `/accounts/refunds`.
@@ -188,9 +188,9 @@ M2 uses a [Home Screen manifest](../../frontend/public/manifest.webmanifest), no
   - `location ^~ /api/`: send `Cache-Control: no-store` instead of any upstream cache policy, including on errors and attachment requests. Preserve `proxy_http_version 1.1; proxy_set_header Connection ""; proxy_buffering off;` for SSE streaming.
   - **HTTP compression ([#137](https://github.com/fabriziocacicia/my-firefly/issues/137)):** Intentionally omitted from the bundled Nginx config and Traefik. Live measurements on deployed `prod` (`v0.3.2`) confirmed that Cloudflare edge already compresses static JS (`682,140 B` → `171,135 B` `gzip`, `-74.9%`; `177,046 B` `zstd`, `-74.0%`) and CSS (`55,207 B` → `9,371 B` `gzip`, `-83.0%`; `9,807 B` `zstd`, `-82.2%`) with working `identity` responses and verified decoded SHA-256 integrity (`cf-cache-status: HIT`; Cloudflare omits client `Vary: Accept-Encoding` and keys encoding variants internally). Revisit `location ^~ /assets/` gzip in Nginx only if Cloudflare proxying is ever disabled.
 
-### 4.6 Backend Price Summary Endpoint (`GET /api/v1/prices/summary`) — planned for M4
-- Add to `backend/app/api/v1/prices.py` (minimal read-only additive endpoint; **zero** DB migrations, **zero** live `firefly_client` calls). M2 does not expose this endpoint.
-- Reuses exact existing Python domain logic: `receipt_refunds(session)`, `is_visible_purchase_price(refunds)`, `refund_adjusted_price(r, refunds)`, `_resolve_normalized_regular_price`, and `compute_deal_analysis(...)` (`statistics.median` baselines).
+### 4.6 Backend Price Summary Endpoint (`GET /api/v1/prices/summary`) — implemented in M4
+- Added to `backend/app/api/v1/prices.py` (minimal read-only additive endpoint; **zero** DB migrations, **zero** live `firefly_client` calls).
+- Reuses exact existing Python domain logic via shared `_compute_product_price_analysis` and `normalized_unit_label` (`app.services.pricing`): `receipt_refunds(session)`, `is_visible_purchase_price(refunds)`, `refund_adjusted_price(r, refunds)`, `_resolve_normalized_regular_price`, and `compute_deal_analysis(...)` (`statistics.median` baselines).
 - Returns `list[ProductPriceSummary]` (each entry containing `product_id`, `record_count`, `latest_recorded_date`, `latest_paid_price`, `latest_normalized_unit_price`, `normalized_unit_label`, `analysis: DealAnalysis | null`) so `/al-volo` renders accurate prices and deal badges across all products in one local request matching `GET /api/v1/prices/history/{product_id}` exactly.
 
 ### 4.7 UX Surface Contracts
@@ -219,9 +219,11 @@ These are targets for M3–M6. M2 upgrades `PortalSelect` to Base UI `Popover` a
 
 ## 5. Project Structure (Key Additions & Touches)
 
-M1–M3:
+M1–M4:
 
 ```text
+backend/app/api/v1/prices.py                          # M4: GET /api/v1/prices/summary
+backend/tests/test_price_summary.py                   # M4: parity with /prices/history/{id} & zero Firefly HTTP
 docs/decisions/
   ADR-003-frontend-ui-stack-and-pwa-architecture.md   # Accepted stack & PWA ADR
 docs/designs/
@@ -237,6 +239,7 @@ frontend/
     router.tsx                                        # @tanstack/react-router code-based tree wired into AppShell
     hooks/useRouteSearchInput.ts                      # Cancellable URL search debounce
     lib/
+      alVoloUtils.ts                                  # M4: search normalization, ranking & unit-rate formatting
       queryClient.tsx                                 # Query clients, provider and metadata persister
       queryKeys.ts                                    # Keys and invalidation helpers
       sectionMemory.ts                                # Navigation defaults and restore/reset rules
@@ -248,21 +251,20 @@ frontend/
       ReceiptWorkbenchContext.tsx                     # Shared balances and local draft recovery
     components/
       DevFireflyControl.tsx                           # Base UI Popover with compact/side/align props (m3)
+      catalog/LogPriceDrawer.tsx                      # M4: Base UI Drawer with keyboard provider & busy lock
+      workflows/MealVoucherSplitterCard.tsx           # M4: shared by /al-volo (compact) and /workflows
       shell/AppShell.tsx                              # Adaptive navigation shell (m3)
       shell/MobileMoreDrawer.tsx                      # Base UI Drawer for secondary mobile destinations (m3)
       shell/SessionExpiredBanner.tsx                  # Re-authentication prompt with safe-area padding
       common/PortalSelect.tsx                         # Base UI Popover
-    pages/AlVoloPage.tsx                              # Shortcut landing
+    pages/AlVoloPage.tsx                              # M4: instant price check, Deals only, LogPriceDrawer & voucher helper
     test/testUtils.tsx                                # Viewport + visualViewport mock and virtualizer geometry
 ```
 
 Planned additions:
 
 ```text
-backend/app/api/v1/prices.py                          # M4: GET /api/v1/prices/summary
-backend/tests/test_price_summary.py                   # M4: parity with /prices/history/{id}
 frontend/src/components/
-  workflows/MealVoucherSplitterCard.tsx               # M4: shared by /al-volo and /workflows
   common/SmartTagFilterBar.tsx                        # M5: virtualized tag picker
   catalog/PriceHistoryDrawer.tsx                      # M5: full-height drawer and progressive rows
   common/ReceiptAttachmentViewer.tsx                  # M6: in-app Blob preview, share and pin
@@ -337,7 +339,7 @@ def get_product_price_summaries(session: Session = Depends(get_session)):
 - [ ] `m2`: Verify standalone installation, SSE delivery and Authelia on the deployed stack. An HTTP `401` (including from `refreshJobs()` after an SSE error) shows the banner. Verify that re-login restores the saved receipt and attachment without replaying writes.
 - [x] `m3`: Zero horizontal nav scrolling or clipping at `440px`, `768px`, `900px`, `956px`, and `1440px`; 100% of app features accessible on both mobile and desktop (automated via `AppShell.test.tsx` & `viewport.test.ts`; live iPhone check pending).
 - [ ] `m3`: Verify on physical iPhone 16 Pro Max (portrait `440×956` and landscape `956×440`): zero iOS WebKit input auto-zoom, Dynamic Island & home-bar safe areas in both `prod` and `dev`, software keyboard auto-hide, and `[DEV]` chrome visibility.
-- [ ] `m4`: `/al-volo` renders cached product prices & Deal Scores in `<50 ms` on repeat/cold loads; `GET /api/v1/prices/summary` matches `/api/v1/prices/history/{id}` across refund/merge/loose-weight cases with zero Firefly HTTP calls.
+- [x] `m4`: `GET /api/v1/prices/summary` matches `/api/v1/prices/history/{id}` across refund/merge/loose-weight cases with zero Firefly HTTP calls (verified in `test_price_summary.py`); `/al-volo` renders instant local search, Deal Scores, `LogPriceDrawer`, lazy `PriceHistoryModal`, and shared `MealVoucherSplitterCard` (verified in `AlVoloPage.test.tsx`; live iPhone timing check pending).
 - [ ] `m5`: `Tag Analytics` and `Catalog` no longer render an uncollapsed `285+` tag-pill wall; `PriceHistoryDrawer` uses `100dvh` (`720–800px` desktop) with working `← / →` navigation and progressive rows preserving inline `SplitPriceEditor` state and `"Show in timeline ↓"`.
 - [ ] `m6`: `Receipt Workbench` shows a compact collapsible header, auto-switches to `CardStreamView` on mobile-shell, previews/shares attachments in-app without trapping standalone iOS PWA users, and `ExpenseAccountsTab` keeps a full-width usable search input at `768–900px`.
 
