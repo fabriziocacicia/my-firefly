@@ -285,6 +285,19 @@ def test_extract_error_excerpt_for_bun_ends_at_first_failing_test() -> None:
     assert "(pass)" not in excerpt
 
 
+def test_extract_error_excerpt_for_bun_keeps_reason_printed_after_failing_test() -> None:
+    # Timeouts and unexpectedly passing test.failing tests explain themselves on "^" lines
+    # printed right after the "(fail)" line.
+    lines = [
+        "(fail) Suite > slow [5001.00ms]",
+        "  ^ this test timed out after 5000ms.",
+        "(pass) Suite > ok [1.00ms]",
+        "##[error]Process completed with exit code 1.",
+    ]
+    excerpt = rcf.extract_error_excerpt("\n".join(lines))
+    assert excerpt.splitlines()[-2:] == lines[:2]
+
+
 # ---------------------------------------------------------------------------
 # Fingerprinting
 # ---------------------------------------------------------------------------

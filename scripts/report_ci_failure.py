@@ -35,6 +35,7 @@ _TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?",
 _PYTEST_FAILED_RE = re.compile(r"^FAILED\s+(\S+\.py(?:::.+?)?)(?:\s+-\s+.*)?$")
 _PYTEST_ERROR_RE = re.compile(r"^ERROR\s+(?:collecting\s+)?(\S+\.py(?:::.+?)?)(?:\s+-\s+.*)?$")
 _BUN_FAIL_RE = re.compile(r"^\(fail\)\s+(.+?)(?:\s+\[\d+(?:\.\d+)?m?s\])?$")
+_BUN_FAIL_REASON_RE = re.compile(r"^\s+\^ ")
 _NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 _BACKTICK_RUN_RE = re.compile(r"`+")
 _ALLOWED_EVENTS = frozenset({"push", "workflow_dispatch"})
@@ -129,7 +130,7 @@ def extract_error_excerpt(
     max_lines: int = MAX_LOG_LINES,
     max_chars: int = MAX_LOG_CHARS,
 ) -> str:
-    """Return a concise excerpt ending at the first bun "(fail)" line or the failure marker."""
+    """Return an excerpt ending at bun's first failing test (with reason) or the failure marker."""
     lines = clean_log.splitlines()
     if not lines:
         return ""
@@ -140,8 +141,12 @@ def extract_error_excerpt(
     ]
     if bun_fail_indices:
         # bun keeps running the other tests after the first failure, so the assertion output
-        # sits right before the first "(fail)" line, far from the final summary.
-        lines = lines[: bun_fail_indices[0] + 1]
+        # sits right before the first "(fail)" line, far from the final summary. Timeouts
+        # print their reason on "^" lines right after it instead.
+        end = bun_fail_indices[0] + 1
+        while end < len(lines) and _BUN_FAIL_REASON_RE.match(lines[end]):
+            end += 1
+        lines = lines[:end]
     elif exit_code_indices:
         lines = lines[: exit_code_indices[-1] + 1]
     else:
