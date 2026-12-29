@@ -13,6 +13,7 @@ from app.models.price import PriceRecord
 from app.models.product import Product
 from app.models.receipt import Receipt, ReceiptItem
 from app.models.tag import Tag, TagRead
+from app.services.pricing import normalized_unit_label
 from app.services.receipt_refunds import receipt_refunds
 from app.services.refund_eligibility import (
     is_excluded_purchase_split,
@@ -50,15 +51,6 @@ class TagAnalyticsResponse(BaseModel):
     matching_item_count: int
     applied_tags: List[TagRead] = []
     items: List[ItemAnalyticsSummary] = []
-
-
-def _normalized_unit_label(default_unit: str) -> str:
-    clean = (default_unit or "").lower().strip()
-    if clean in ("g", "kg"):
-        return "€/kg"
-    if clean in ("ml", "l"):
-        return "€/L"
-    return "€/pc"
 
 
 @router.get("/tags", response_model=TagAnalyticsResponse)
@@ -207,7 +199,7 @@ def get_tag_analytics(
                     round(statistics.median(prices), 3) if prices else None
                 ),
                 latest_unit_price=prices[-1] if prices else None,
-                normalized_unit_label=_normalized_unit_label(prod.default_unit),
+                normalized_unit_label=normalized_unit_label(prod.default_unit),
             )
         )
 

@@ -119,3 +119,25 @@ class PriceRecordRead(PriceRecordBase):
     merge_group_id: Optional[int] = None
     merged_split_count: int = 0
     merged_part_prices: list[float] = Field(default_factory=list)
+
+
+class DealAnalysisRead(SQLModel):
+    current_price: float
+    regular_price: float
+    discount_pct: float
+    all_time_low: float
+    baseline_regular_price: float
+    deal_rating: Literal["ALL_TIME_LOW", "GREAT_DEAL", "GOOD_DEAL", "REGULAR"]
+    normalized_current_price: Optional[float] = None
+    normalized_all_time_low: Optional[float] = None
+    normalized_baseline_regular_price: Optional[float] = None
+
+
+class ProductPriceSummary(SQLModel):
+    product_id: int
+    record_count: int
+    latest_recorded_date: Optional[date] = None
+    latest_paid_price: Optional[float] = None
+    latest_normalized_unit_price: Optional[float] = None
+    normalized_unit_label: str
+    analysis: Optional[DealAnalysisRead] = None
