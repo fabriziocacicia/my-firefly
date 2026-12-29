@@ -10,6 +10,7 @@
 
 ## Versioning & PR Titles
 - Backend and frontend share one SemVer version that only the on-demand Release workflow bumps (see `docs/decisions/ADR-002-unified-versioning.md`).
+- Keep `vX.Y.Z` for Git tags and GitHub Releases; publish both GHCR images as `:X.Y.Z` and `:latest`.
 - PR titles become the squash-commit subjects on `main` that decide the bump (`fix:`/`perf:` → patch, `feat:` → minor, `!` → breaking). Pick the type by the user-visible effect: `feat` for new capabilities, `fix` for corrected behavior, and `refactor`, `test`, `ci`, `docs` or `chore` when users see no difference.
 
 ## Curated `CHANGELOG.md`
