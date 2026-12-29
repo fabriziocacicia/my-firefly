@@ -1,8 +1,9 @@
 name: Report main CI failure
 
-# GitHub Actions workflow_run only triggers on `completed`, so successful runs
-# on main appear as skipped (0 runner minutes). The job executes only when CI
-# or Release fails on main (push or workflow_dispatch, never PRs or forks).
+# workflow_run has no failure-only activity type, so this workflow fires on every
+# CI/Release completion and green runs appear as skipped (0 runner minutes). The
+# job executes only when CI or Release fails on main (push or workflow_dispatch,
+# never PRs or forks).
 on:
   workflow_run:
     workflows: ["CI", "Release"]
