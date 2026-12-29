@@ -102,12 +102,13 @@ export const MonthlyOverridesPanel: React.FC<MonthlyOverridesPanelProps> = ({
             <input
               id={`${slug}-override-self-weight`}
               type="number"
+              inputMode="numeric"
               min={0}
               step={1}
               placeholder={String(selfWeight)}
               value={overrideSelfWeightInput}
               onChange={(e) => onOverrideSelfWeightChange(e.target.value)}
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs tabular-nums"
             />
           </div>
         </div>
@@ -132,6 +133,7 @@ export const MonthlyOverridesPanel: React.FC<MonthlyOverridesPanelProps> = ({
                   <input
                     id={`${slug}-override-member-${member.person_id}`}
                     type="number"
+                    inputMode="numeric"
                     min={0}
                     step={1}
                     placeholder={String(member.weight)}
@@ -140,7 +142,7 @@ export const MonthlyOverridesPanel: React.FC<MonthlyOverridesPanelProps> = ({
                       onOverrideMemberWeightChange(member.person_id, e.target.value)
                     }
                     aria-label={`Monthly shares for ${member.display_name}`}
-                    className="w-16 px-2 py-1 border border-slate-300 bg-white rounded-md text-xs text-center"
+                    className="w-16 px-2 py-1 border border-slate-300 bg-white rounded-md text-xs text-center tabular-nums"
                   />
                 </div>
               ))}

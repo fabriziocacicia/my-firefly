@@ -354,6 +354,7 @@ export const WorkbenchHeader: React.FC = () => {
           </label>
           <input
             type="number"
+            inputMode="decimal"
             step="0.01"
             min="0"
             placeholder="0.00"
@@ -364,7 +365,7 @@ export const WorkbenchHeader: React.FC = () => {
               const n = parseFloat(raw);
               setBasketDiscount(!isNaN(n) && n >= 0 ? n : 0);
             }}
-            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
         </div>
 
@@ -469,6 +470,7 @@ export const WorkbenchHeader: React.FC = () => {
                   </label>
                   <input
                     type="number"
+                    inputMode="numeric"
                     min={0}
                     max={maxVouchers}
                     value={voucherCount}
@@ -478,7 +480,7 @@ export const WorkbenchHeader: React.FC = () => {
                         isNaN(raw) ? 0 : Math.max(0, Math.min(maxVouchers, raw))
                       );
                     }}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white tabular-nums"
                   />
                   {selectedVoucherAccount && (
                     <span className="block mt-1 text-[10px] text-slate-500">
@@ -500,6 +502,7 @@ export const WorkbenchHeader: React.FC = () => {
                   ) : (
                     <input
                       type="number"
+                      inputMode="decimal"
                       step="0.01"
                       min="0.01"
                       value={voucherUnitText}
@@ -509,7 +512,7 @@ export const WorkbenchHeader: React.FC = () => {
                         const n = parseFloat(raw);
                         if (!isNaN(n) && n > 0) setVoucherUnitValue(n);
                       }}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white tabular-nums"
                     />
                   )}
                 </div>

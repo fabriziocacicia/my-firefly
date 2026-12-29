@@ -259,12 +259,13 @@ export const SharedMembersPicker: React.FC<SharedMembersPickerProps> = ({
                   <input
                     id={`member-weight-${person.id}`}
                     type="number"
+                    inputMode="numeric"
                     min={1}
                     step={1}
                     value={memberWeights[person.id]}
                     onChange={(e) => onChangeWeight(person.id, e.target.value)}
                     aria-label={`Shares for ${person.display_name}`}
-                    className="w-16 px-2 py-1 border border-slate-300 bg-white rounded-md text-xs text-center font-semibold focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
+                    className="w-16 px-2 py-1 border border-slate-300 bg-white rounded-md text-xs text-center font-semibold tabular-nums focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
                   />
                   {showMemberRoundingDiscount && (
                     <span

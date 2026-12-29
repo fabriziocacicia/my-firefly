@@ -79,12 +79,13 @@ export const BillingPeriodControl: React.FC<BillingPeriodControlProps> = ({
 
       <input
         type="number"
+        inputMode="numeric"
         aria-label={`${displayName} billing year`}
         min={2000}
         max={2100}
         value={billingYearInput}
         onChange={(e) => onYearChange(e.target.value)}
-        className="w-24 px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold text-center"
+        className="w-24 px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold text-center tabular-nums"
       />
 
       <button

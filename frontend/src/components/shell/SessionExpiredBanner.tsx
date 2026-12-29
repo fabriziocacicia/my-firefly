@@ -44,7 +44,7 @@ export const SessionExpiredBanner: React.FC<SessionExpiredBannerProps> = ({
   return (
     <div
       role="alert"
-      className="sticky top-0 z-[70] bg-rose-50 border-b border-rose-200 px-4 py-3 text-rose-900 shadow-xs"
+      className="sticky top-0 z-[70] bg-rose-50 border-b border-rose-200 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 text-rose-900 shadow-xs"
     >
       <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="flex items-start sm:items-center gap-2.5 text-xs sm:text-sm">

@@ -49,6 +49,7 @@ const CommittedNumberInput: React.FC<CommittedNumberInputProps> = ({
   return (
     <input
       type="number"
+      inputMode={step === '1' || integerOnly ? 'numeric' : 'decimal'}
       step={step}
       min={min}
       placeholder={placeholder}
@@ -444,11 +445,12 @@ export const TabularGridView: React.FC = () => {
                   <input
                     ref={qtyInputRef}
                     type="number"
+                    inputMode={activeIsLoose ? 'decimal' : 'numeric'}
                     step={activeIsLoose ? 'any' : '1'}
                     min={activeIsLoose ? '0.001' : '1'}
                     value={qty}
                     onChange={e => setQty(e.target.value)}
-                    className="w-full px-2 py-1.5 border border-slate-300 rounded-md text-xs bg-white"
+                    className="w-full px-2 py-1.5 border border-slate-300 rounded-md text-xs bg-white tabular-nums"
                   />
                   {activeIsLoose && (
                     <span className="text-[11px] font-semibold text-slate-600">
@@ -461,6 +463,7 @@ export const TabularGridView: React.FC = () => {
                 <div className="flex items-center space-x-1">
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.01"
                     min="0"
                     placeholder="0.00"
@@ -468,7 +471,7 @@ export const TabularGridView: React.FC = () => {
                     onChange={e => setPriceValue(e.target.value)}
                     onKeyDown={handlePriceKeyDown}
                     title={activeIsLoose ? 'Total price paid (€)' : undefined}
-                    className="w-full min-w-0 px-2 py-1.5 border border-slate-300 rounded-md text-xs font-semibold bg-white"
+                    className="w-full min-w-0 px-2 py-1.5 border border-slate-300 rounded-md text-xs font-semibold bg-white tabular-nums"
                   />
                   {!activeIsLoose && (
                     <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden shrink-0 text-[10px] font-semibold">
@@ -503,6 +506,7 @@ export const TabularGridView: React.FC = () => {
               <td className="px-2 py-2.5">
                 <input
                   type="number"
+                  inputMode="decimal"
                   step="0.01"
                   min="0"
                   placeholder="Same"
@@ -510,7 +514,7 @@ export const TabularGridView: React.FC = () => {
                   onChange={e => setRegularPrice(e.target.value)}
                   onKeyDown={handlePriceKeyDown}
                   title={activeIsLoose ? 'Regular price for this weight (€)' : 'Regular unit price (€)'}
-                  className="w-full px-2 py-1.5 border border-slate-300 rounded-md text-xs bg-white"
+                  className="w-full px-2 py-1.5 border border-slate-300 rounded-md text-xs bg-white tabular-nums"
                 />
               </td>
               <td className="px-2 py-2.5 text-center">

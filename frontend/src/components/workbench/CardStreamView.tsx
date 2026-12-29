@@ -259,11 +259,12 @@ export const CardStreamView: React.FC = () => {
             <input
               ref={qtyInputRef}
               type="number"
+              inputMode={isLoose ? 'decimal' : 'numeric'}
               step={isLoose ? 'any' : '1'}
               min={isLoose ? '0.001' : '1'}
               value={qty}
               onChange={e => setQty(e.target.value)}
-              className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm"
+              className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums"
             />
           </div>
           <div>
@@ -300,13 +301,14 @@ export const CardStreamView: React.FC = () => {
             </div>
             <input
               type="number"
+              inputMode="decimal"
               step="0.01"
               min="0"
               placeholder="0.00"
               value={priceValue}
               onChange={e => setPriceValue(e.target.value)}
               onKeyDown={handlePriceKeyDown}
-              className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold"
+              className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold tabular-nums"
             />
           </div>
         </div>
@@ -317,13 +319,14 @@ export const CardStreamView: React.FC = () => {
           </label>
           <input
             type="number"
+            inputMode="decimal"
             step="0.01"
             min="0"
             placeholder="Same as paid"
             value={regularPrice}
             onChange={e => setRegularPrice(e.target.value)}
             onKeyDown={handlePriceKeyDown}
-            className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm"
+            className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums"
           />
         </div>
 

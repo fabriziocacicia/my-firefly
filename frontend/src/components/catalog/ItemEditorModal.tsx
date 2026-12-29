@@ -537,12 +537,13 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
                     </label>
                     <input
                       type="number"
+                      inputMode="numeric"
                       min="1"
                       step="1"
                       required
                       value={packCount}
                       onChange={e => setPackCount(e.target.value)}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white tabular-nums"
                     />
                   </div>
                   <div>
@@ -551,12 +552,13 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
                     </label>
                     <input
                       type="number"
+                      inputMode="decimal"
                       step="any"
                       min="0.001"
                       required
                       value={unitSize}
                       onChange={e => setUnitSize(e.target.value)}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white tabular-nums"
                     />
                   </div>
                   <div>

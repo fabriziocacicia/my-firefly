@@ -156,6 +156,7 @@ export const VoucherRechargeModal: React.FC<VoucherRechargeModalProps> = ({
               <input
                 id="recharge-count"
                 type="number"
+                inputMode="numeric"
                 min={1}
                 step={1}
                 required
@@ -170,7 +171,7 @@ export const VoucherRechargeModal: React.FC<VoucherRechargeModalProps> = ({
                     );
                   }
                 }}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500"
               />
             </div>
 

@@ -140,25 +140,44 @@ describe('Navbar', () => {
     const dialog = screen.getByRole('dialog', { name: 'Development Firefly controls' });
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(trigger.getAttribute('aria-controls')).toBe(dialog.id);
-    expect(document.activeElement).toBe(dialog);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(dialog);
+    });
     expect(within(dialog).getByText('Firefly 6.1.0')).toBeTruthy();
     expect(within(dialog).getByRole('button', { name: 'Enable Writes (15m)' })).toBeTruthy();
 
     fireEvent.keyDown(document, { key: 'Escape' });
-    expect(screen.queryByRole('dialog', { name: 'Development Firefly controls' })).toBeNull();
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Development Firefly controls' })).toBeNull();
+    });
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
-    expect(document.activeElement).toBe(trigger);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(trigger);
+    });
 
     fireEvent.click(trigger);
     expect(screen.getByRole('dialog', { name: 'Development Firefly controls' })).toBeTruthy();
 
     fireEvent.pointerDown(document.body);
-    expect(screen.queryByRole('dialog', { name: 'Development Firefly controls' })).toBeNull();
+    fireEvent.pointerUp(document.body);
+    fireEvent.click(document.body);
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Development Firefly controls' })).toBeNull();
+    });
 
     fireEvent.click(trigger);
     const reopenedDialog = screen.getByRole('dialog', { name: 'Development Firefly controls' });
-    fireEvent.blur(reopenedDialog, { relatedTarget: document.body });
-    expect(screen.queryByRole('dialog', { name: 'Development Firefly controls' })).toBeNull();
+    await waitFor(() => {
+      expect(document.activeElement).toBe(reopenedDialog);
+    });
+    const insideGuards = document.querySelectorAll<HTMLElement>(
+      '[data-base-ui-focus-guard][data-type="inside"]'
+    );
+    expect(insideGuards.length).toBeGreaterThan(0);
+    fireEvent.focus(insideGuards[insideGuards.length - 1], { relatedTarget: reopenedDialog });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Development Firefly controls' })).toBeNull();
+    });
   });
 
   it('shows Firefly Offline inside the dev popover when disconnected', async () => {

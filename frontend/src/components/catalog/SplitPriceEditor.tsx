@@ -244,12 +244,13 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
               </label>
               <input
                 type="number"
+                inputMode="decimal"
                 step="any"
                 min="0"
                 value={qtyInput}
                 onChange={e => handleQtyChange(e.target.value)}
                 placeholder={unitInput === 'g' ? '850' : unitInput === 'l' ? '28.5' : '1'}
-                className="w-20 px-2 py-1 rounded border border-slate-300 font-mono text-xs"
+                className="w-20 px-2 py-1 rounded border border-slate-300 font-mono tabular-nums text-xs"
                 aria-label="Quantity"
               />
               <select
@@ -273,12 +274,13 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
             <div className="flex items-center gap-1">
               <input
                 type="number"
+                inputMode="decimal"
                 step="any"
                 min="0"
                 value={unitPriceInput}
                 onChange={e => handleUnitPriceChange(e.target.value)}
                 placeholder={unitInput === 'l' ? '1.749' : '2.99'}
-                className="w-20 px-2 py-1 rounded border border-slate-300 font-mono text-xs"
+                className="w-20 px-2 py-1 rounded border border-slate-300 font-mono tabular-nums text-xs"
                 aria-label="Unit price"
               />
               <span className="text-[11px] font-medium text-slate-600">
@@ -304,11 +306,12 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
                   <span className="text-[11px] text-slate-500">Regular €</span>
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.01"
                     min="0"
                     value={regularInput}
                     onChange={e => setRegularInput(e.target.value)}
-                    className="w-20 px-2 py-0.5 rounded border border-slate-300 font-mono text-xs"
+                    className="w-20 px-2 py-0.5 rounded border border-slate-300 font-mono tabular-nums text-xs"
                     aria-label="Regular price"
                   />
                 </div>
