@@ -68,6 +68,7 @@ def make_job(
         "id": job_id,
         "name": name,
         "conclusion": conclusion,
+        "check_run_url": f"https://api.github.com/repos/owner/my-firefly/check-runs/{job_id}",
         "html_url": f"https://github.com/owner/my-firefly/actions/runs/101/job/{job_id}",
         "steps": steps,
     }
@@ -79,12 +80,14 @@ class FakeGitHubClient:
         *,
         jobs_by_run: dict[tuple[int, int], list[dict]] | None = None,
         logs_by_job: dict[int, str | None] | None = None,
+        annotations_by_check: dict[int, list[dict]] | None = None,
         open_issues: list[dict] | None = None,
         comments_by_issue: dict[int, list[dict]] | None = None,
         label_error: Exception | None = None,
     ) -> None:
         self.jobs_by_run = jobs_by_run or {}
         self.logs_by_job = logs_by_job or {}
+        self.annotations_by_check = annotations_by_check or {}
         self.open_issues = list(open_issues or [])
         self.comments_by_issue = {k: list(v) for k, v in (comments_by_issue or {}).items()}
         self.label_error = label_error
@@ -98,6 +101,9 @@ class FakeGitHubClient:
 
     def get_job_log(self, repo: str, job_id: int) -> str | None:
         return self.logs_by_job.get(job_id)
+
+    def list_check_run_annotations(self, repo: str, check_run_id: int) -> list[dict]:
+        return self.annotations_by_check[check_run_id]
 
     def list_open_issues(self, repo: str, label: str | None = None) -> list[dict]:
         if label is None:
@@ -159,21 +165,24 @@ def test_should_report_event_accepts_release_dispatch_failure_on_main() -> None:
     assert ok is True
 
 
-@pytest.mark.parametrize("conclusion", ["success", "cancelled", "skipped", "neutral", None])
-def test_should_report_event_rejects_non_failure_conclusions(conclusion: str | None) -> None:
+@pytest.mark.parametrize("conclusion", ["success", "skipped", "neutral", None])
+def test_should_report_event_rejects_unrelated_conclusions(conclusion: str | None) -> None:
     event = make_event()
     event["workflow_run"]["conclusion"] = conclusion
     ok, _ = rcf.should_report_event(event)
     assert ok is False
 
 
-def test_should_report_event_rejects_pull_request_even_targeting_main() -> None:
-    ok, _ = rcf.should_report_event(make_event(event_name="pull_request", head_branch="main"))
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled"])
+def test_should_report_event_rejects_pull_request_even_targeting_main(conclusion: str) -> None:
+    ok, _ = rcf.should_report_event(make_event(event_name="pull_request", conclusion=conclusion))
     assert ok is False
 
 
-def test_should_report_event_rejects_fork_repository() -> None:
-    ok, _ = rcf.should_report_event(make_event(head_repo="fork-owner/my-firefly"))
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled"])
+def test_should_report_event_rejects_fork_repository(conclusion: str) -> None:
+    event = make_event(head_repo="fork-owner/my-firefly", conclusion=conclusion)
+    ok, _ = rcf.should_report_event(event)
     assert ok is False
 
 
@@ -182,8 +191,9 @@ def test_should_report_event_rejects_missing_head_repository() -> None:
     assert ok is False
 
 
-def test_should_report_event_rejects_non_main_branch() -> None:
-    ok, _ = rcf.should_report_event(make_event(head_branch="feat/something"))
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled"])
+def test_should_report_event_rejects_non_main_branch(conclusion: str) -> None:
+    ok, _ = rcf.should_report_event(make_event(head_branch="feat/something", conclusion=conclusion))
     assert ok is False
 
 
@@ -518,6 +528,80 @@ def test_report_creates_synthetic_issue_when_zero_failed_jobs() -> None:
     assert "(workflow)" in client.created_issues[0]["title"]
 
 
+@pytest.mark.parametrize("workflow, event_name", [("CI", "push"), ("Release", "workflow_dispatch")])
+def test_report_groups_only_annotated_job_timeouts(workflow: str, event_name: str) -> None:
+    timeout = "The job has exceeded the maximum execution time of 10m0s"
+    client = FakeGitHubClient(
+        jobs_by_run={
+            (101, 1): [
+                make_job(job_id=10, name="frontend", conclusion="cancelled", failed_steps=[]),
+                make_job(job_id=11, name="backend", conclusion="cancelled", failed_steps=[]),
+                make_job(job_id=12, name="version-sync", conclusion="success", failed_steps=[]),
+            ],
+            (101, 2): [
+                make_job(job_id=20, name="frontend", conclusion="cancelled", failed_steps=[]),
+            ],
+        },
+        annotations_by_check={
+            10: [{"message": "Process completed with exit code 1."}, {"message": timeout}],
+            11: [{"message": "The operation was canceled."}],
+            20: [{"message": timeout}],
+        },
+    )
+    event = make_event(workflow=workflow, event_name=event_name, conclusion="cancelled")
+    rcf.report_workflow_failure(event, client)
+    event["workflow_run"]["run_attempt"] = 2
+    rcf.report_workflow_failure(event, client)
+    rcf.report_workflow_failure(event, client)
+
+    assert len(client.created_issues) == 1
+    issue = client.created_issues[0]
+    assert issue["labels"] == [rcf.LABEL_NAME]
+    assert "frontend" in issue["title"] and "timeout" in issue["title"].lower()
+    assert "timed out" in issue["body"]
+    assert timeout in issue["body"]
+    assert len(client.created_comments) == 1
+    assert client.created_comments[0]["issue_number"] == issue["number"]
+    assert "timeout" in client.created_comments[0]["body"]
+    assert timeout in client.created_comments[0]["body"]
+
+
+def test_report_timeout_does_not_match_an_ordinary_failure_without_steps() -> None:
+    client = FakeGitHubClient(
+        jobs_by_run={
+            (101, 1): [make_job(job_id=10, failed_steps=[])],
+            (102, 1): [make_job(job_id=20, conclusion="timed_out", failed_steps=[])],
+        },
+        annotations_by_check={
+            20: [{"message": "The job has exceeded the maximum execution time of 15m0s"}],
+        },
+    )
+    rcf.report_workflow_failure(make_event(), client)
+    rcf.report_workflow_failure(make_event(run_id=102, conclusion="cancelled"), client)
+    assert len(client.created_issues) == 2
+    assert client.created_comments == []
+
+
+@pytest.mark.parametrize(
+    "annotations",
+    [
+        [{"message": "Canceling since a higher priority waiting request for CI exists"}],
+        [{"message": "The run was canceled by octocat."}],
+        [],
+    ],
+    ids=["concurrency", "manual", "no-annotations"],
+)
+def test_report_ignores_cancellations_without_timeout(annotations: list[dict]) -> None:
+    client = FakeGitHubClient(
+        jobs_by_run={(101, 1): [make_job(conclusion="cancelled", failed_steps=[])]},
+        annotations_by_check={1: annotations},
+    )
+    assert rcf.report_workflow_failure(make_event(conclusion="cancelled"), client) == []
+    assert client.ensured_labels == []
+    assert client.created_issues == []
+    assert client.created_comments == []
+
+
 def test_report_falls_back_gracefully_when_job_log_unavailable() -> None:
     client = FakeGitHubClient(
         jobs_by_run={(101, 1): [make_job(job_id=10, name="docker-build", failed_steps=["Build image"])]},
@@ -657,6 +741,25 @@ def test_client_follows_link_header_pagination() -> None:
         }
     )
     assert [comment["id"] for comment in client.list_issue_comments("o/r", 7)] == [1, 2]
+
+
+def test_cancelled_run_follows_annotation_pages_using_the_check_run_id() -> None:
+    repo = f"{API}/repos/owner/my-firefly"
+    job = make_job(job_id=10, conclusion="cancelled", failed_steps=[])
+    job["check_run_url"] = "https://api.github.com/repos/owner/my-firefly/check-runs/42"
+    page_1 = f"{repo}/check-runs/42/annotations?per_page=100"
+    page_2 = f"{page_1}&page=2"
+    timeout = {"message": "The job has exceeded the maximum execution time of 5m0s"}
+    client, _ = stub_client(
+        {
+            ("GET", f"{repo}/actions/runs/101/attempts/1/jobs?per_page=100"): ({"jobs": [job]}, {}),
+            ("GET", page_1): ([{"message": "Other error"}], {"link": f'<{page_2}>; rel="next"'}),
+            ("GET", page_2): ([timeout], {}),
+            ("GET", f"{repo}/issues?state=open&per_page=100&labels=ci-failure"): ([], {}),
+        }
+    )
+    actions = rcf.report_workflow_failure(make_event(conclusion="cancelled"), client, dry_run=True)
+    assert [action["action"] for action in actions] == ["dry-run-create"]
 
 
 def test_client_list_open_issues_excludes_pull_requests() -> None:
