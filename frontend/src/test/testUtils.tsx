@@ -7,9 +7,17 @@ export interface MockViewportOptions {
   width: number;
   height: number;
   coarsePointer?: boolean;
+  visualViewportHeight?: number;
+  visualViewportScale?: number;
 }
 
-function evaluateMediaClause(clause: string, opts: Required<MockViewportOptions>): boolean {
+type ResolvedViewportOptions = {
+  width: number;
+  height: number;
+  coarsePointer: boolean;
+};
+
+function evaluateMediaClause(clause: string, opts: ResolvedViewportOptions): boolean {
   const trimmed = clause.trim();
   const maxWidth = trimmed.match(/\(max-width:\s*(\d+)px\)/);
   const minWidth = trimmed.match(/\(min-width:\s*(\d+)px\)/);
@@ -27,7 +35,7 @@ function evaluateMediaClause(clause: string, opts: Required<MockViewportOptions>
   return true;
 }
 
-function matchesMediaQuery(query: string, opts: Required<MockViewportOptions>): boolean {
+export function matchesMediaQuery(query: string, opts: ResolvedViewportOptions): boolean {
   const orBranches = query.split(',');
   return orBranches.some((branch) => {
     const trimmed = branch.trim();
@@ -42,7 +50,7 @@ function matchesMediaQuery(query: string, opts: Required<MockViewportOptions>): 
 }
 
 export function mockViewport(options: MockViewportOptions): () => void {
-  const resolved: Required<MockViewportOptions> = {
+  const resolved: ResolvedViewportOptions = {
     width: options.width,
     height: options.height,
     coarsePointer: options.coarsePointer ?? false,
@@ -51,6 +59,39 @@ export function mockViewport(options: MockViewportOptions): () => void {
   const originalInnerWidth = window.innerWidth;
   const originalInnerHeight = window.innerHeight;
   const originalMatchMedia = window.matchMedia;
+  const originalVisualViewport = window.visualViewport;
+  const vvListeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+
+  const visualViewportMock = {
+    width: resolved.width,
+    height: options.visualViewportHeight ?? resolved.height,
+    scale: options.visualViewportScale ?? 1,
+    offsetLeft: 0,
+    offsetTop: 0,
+    pageLeft: 0,
+    pageTop: 0,
+    onresize: null,
+    onscroll: null,
+    addEventListener: (type: string, listener: EventListenerOrEventListenerObject) => {
+      if (!vvListeners.has(type)) {
+        vvListeners.set(type, new Set());
+      }
+      vvListeners.get(type)!.add(listener);
+    },
+    removeEventListener: (type: string, listener: EventListenerOrEventListenerObject) => {
+      vvListeners.get(type)?.delete(listener);
+    },
+    dispatchEvent: (event: Event) => {
+      vvListeners.get(event.type)?.forEach((listener) => {
+        if (typeof listener === 'function') {
+          listener(event);
+        } else {
+          listener.handleEvent(event);
+        }
+      });
+      return true;
+    },
+  };
 
   Object.defineProperty(window, 'innerWidth', {
     configurable: true,
@@ -61,6 +102,11 @@ export function mockViewport(options: MockViewportOptions): () => void {
     configurable: true,
     writable: true,
     value: resolved.height,
+  });
+  Object.defineProperty(window, 'visualViewport', {
+    configurable: true,
+    writable: true,
+    value: visualViewportMock,
   });
 
   window.matchMedia = ((query: string): MediaQueryList => ({
@@ -84,6 +130,11 @@ export function mockViewport(options: MockViewportOptions): () => void {
       configurable: true,
       writable: true,
       value: originalInnerHeight,
+    });
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      writable: true,
+      value: originalVisualViewport,
     });
     window.matchMedia = originalMatchMedia;
   };

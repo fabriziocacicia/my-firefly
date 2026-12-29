@@ -300,11 +300,11 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
   });
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6 lg:py-8 space-y-5 sm:space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-5 border-b border-slate-200 gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
             Canonical Items &amp; Firefly Sync
           </h1>
           <p className="text-sm text-slate-500 mt-1">
@@ -772,12 +772,13 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.01"
                     required
                     value={paidPrice}
                     onChange={e => setPaidPrice(e.target.value)}
                     placeholder="0.99"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold tabular-nums"
                   />
                 </div>
                 <div>
@@ -786,11 +787,12 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.01"
                     value={regularPrice}
                     onChange={e => setRegularPrice(e.target.value)}
                     placeholder="1.49"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums"
                   />
                 </div>
               </div>

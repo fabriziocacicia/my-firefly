@@ -37,7 +37,7 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
   ];
 
   return (
-    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-5">
+    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-4 sm:py-6 lg:py-8 space-y-5">
       <div className="flex items-start gap-3">
         <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
           <Zap className="w-5 h-5" aria-hidden="true" />

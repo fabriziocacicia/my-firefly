@@ -194,7 +194,7 @@ M2 uses a [Home Screen manifest](../../frontend/public/manifest.webmanifest), no
 - Returns `list[ProductPriceSummary]` (each entry containing `product_id`, `record_count`, `latest_recorded_date`, `latest_paid_price`, `latest_normalized_unit_price`, `normalized_unit_label`, `analysis: DealAnalysis | null`) so `/al-volo` renders accurate prices and deal badges across all products in one local request matching `GET /api/v1/prices/history/{product_id}` exactly.
 
 ### 4.7 UX Surface Contracts
-These are targets for M3–M6. M2 upgrades `PortalSelect` to Base UI `Popover` and tests nested overlays; it does not migrate the other modal surfaces.
+These are targets for M3–M6. M2 upgrades `PortalSelect` to Base UI `Popover` and tests nested overlays. M3 implements the Adaptive Shell (`AppShell`, `MobileMoreDrawer`), migrates `DevFireflyControl` to Base UI `Popover`, adds `Precision Light` input/safe-area styling and `visualViewport` keyboard auto-hide, and leaves the remaining modal surfaces for M4–M6.
 
 - **Adaptive Shell & `[DEV]` Chrome:**
   - *Mobile / Landscape-touch (`mobile-shell`):* Fixed 4-tab bottom bar (`Al Volo`, `Catalogo`, `Conti`, `Altro`), `>=44px` touch targets, `padding-bottom: env(safe-area-inset-bottom)`. Automatically hidden while an input opens the software keyboard (detected via `visualViewport` checking `viewport.height * viewport.scale < window.innerHeight * 0.8` so pinch-zoom never misfires). `Altro` opens a `@base-ui/react` `Drawer` containing `Receipt Workbench`, `Abbonamenti & Workflows`, `Music Orders`, `Sync History`, and Firefly status. When `APP_ENV=dev`, a compact sticky top bar (`padding-top: env(safe-area-inset-top)`) keeps `[DEV]` and `DevFireflyControl` unmistakable.
@@ -219,7 +219,7 @@ These are targets for M3–M6. M2 upgrades `PortalSelect` to Base UI `Popover` a
 
 ## 5. Project Structure (Key Additions & Touches)
 
-M1–M2:
+M1–M3:
 
 ```text
 docs/decisions/
@@ -228,28 +228,32 @@ docs/designs/
   mobile_and_desktop_ux_rethink.md                    # This specification
 frontend/
   public/                                             # manifest.webmanifest + PNG icons
-  index.html                                          # viewport-fit=cover, manifest & Apple meta
+  index.html                                          # viewport-fit=cover, min-h-dvh, manifest & Apple meta
   nginx.conf                                          # MIME, CSP/security headers, immutable /assets/, no-cache, SSE HTTP/1.1
   Dockerfile                                          # Drop v3 configs (m1), COPY public ./public (m2)
   src/
     App.tsx                                           # Root provider composition
-    index.css                                         # Tailwind v4 @import and @custom-variant
-    router.tsx                                        # @tanstack/react-router code-based tree
+    index.css                                         # Tailwind v4 @import, @custom-variant, coarse 16px inputs & tabular-nums
+    router.tsx                                        # @tanstack/react-router code-based tree wired into AppShell
     hooks/useRouteSearchInput.ts                      # Cancellable URL search debounce
     lib/
       queryClient.tsx                                 # Query clients, provider and metadata persister
       queryKeys.ts                                    # Keys and invalidation helpers
-      sectionMemory.ts                                # Navbar defaults and restore/reset rules
-      viewport.ts                                     # mobile-shell / desktop-shell matchMedia helpers
+      sectionMemory.ts                                # Navigation defaults and restore/reset rules
+      viewport.ts                                     # mobile-shell / desktop-shell / wide-desktop & virtualViewport helpers
     api/client.ts                                     # Accept: application/json, 401 SessionExpiredError, GET timeout
     context/
       DevEnvironmentContext.tsx                       # Single root [DEV] provider
       FireflySyncJobsContext.tsx                      # Single root SSE sync provider + cache invalidation
       ReceiptWorkbenchContext.tsx                     # Shared balances and local draft recovery
-    components/shell/SessionExpiredBanner.tsx         # Re-authentication prompt
-    components/common/PortalSelect.tsx                # Base UI Popover
+    components/
+      DevFireflyControl.tsx                           # Base UI Popover with compact/side/align props (m3)
+      shell/AppShell.tsx                              # Adaptive navigation shell (m3)
+      shell/MobileMoreDrawer.tsx                      # Base UI Drawer for secondary mobile destinations (m3)
+      shell/SessionExpiredBanner.tsx                  # Re-authentication prompt with safe-area padding
+      common/PortalSelect.tsx                         # Base UI Popover
     pages/AlVoloPage.tsx                              # Shortcut landing
-    test/testUtils.tsx                                # Viewport mock and virtualizer geometry
+    test/testUtils.tsx                                # Viewport + visualViewport mock and virtualizer geometry
 ```
 
 Planned additions:
@@ -258,8 +262,6 @@ Planned additions:
 backend/app/api/v1/prices.py                          # M4: GET /api/v1/prices/summary
 backend/tests/test_price_summary.py                   # M4: parity with /prices/history/{id}
 frontend/src/components/
-  shell/AppShell.tsx                                  # M3: adaptive navigation
-  shell/MobileMoreDrawer.tsx                          # M3: secondary destinations
   workflows/MealVoucherSplitterCard.tsx               # M4: shared by /al-volo and /workflows
   common/SmartTagFilterBar.tsx                        # M5: virtualized tag picker
   catalog/PriceHistoryDrawer.tsx                      # M5: full-height drawer and progressive rows
@@ -333,8 +335,8 @@ def get_product_price_summaries(session: Session = Depends(get_session)):
 - [x] `m1`: `React 19.2.x`, `Tailwind CSS 4.x` (`@tailwindcss/vite`) and `Vite 8.x` passed `python3 scripts/verify.py` and CI `linux/arm64` `docker-build` in [#135](https://github.com/fabriziocacicia/my-firefly/pull/135).
 - [x] `m2`: Visiting `/` redirects (`replace: true`) to `/al-volo` on mobile/landscape-touch and `/workbench` on desktop without overriding explicit page URLs or resize events. The navbar restores the last tab and URL filters until reload and resets the active section on re-selection.
 - [ ] `m2`: Verify standalone installation, SSE delivery and Authelia on the deployed stack. An HTTP `401` (including from `refreshJobs()` after an SSE error) shows the banner. Verify that re-login restores the saved receipt and attachment without replaying writes.
-- [ ] `m3`: Zero horizontal nav scrolling or clipping at `440px`, `768px`, `900px`, `956px`, and `1440px`; 100% of app features accessible on both mobile and desktop.
-- [ ] `m3`: Zero iOS WebKit input auto-zoom on iPhone 16 Pro Max in both portrait (`440×956`) and landscape (`956×440`); all mobile touch targets `>=44px`; full Dynamic Island & home-bar safe areas in both `prod` and `dev`; `[DEV]` chrome remains prominent on all shells.
+- [x] `m3`: Zero horizontal nav scrolling or clipping at `440px`, `768px`, `900px`, `956px`, and `1440px`; 100% of app features accessible on both mobile and desktop (automated via `AppShell.test.tsx` & `viewport.test.ts`; live iPhone check pending).
+- [ ] `m3`: Verify on physical iPhone 16 Pro Max (portrait `440×956` and landscape `956×440`): zero iOS WebKit input auto-zoom, Dynamic Island & home-bar safe areas in both `prod` and `dev`, software keyboard auto-hide, and `[DEV]` chrome visibility.
 - [ ] `m4`: `/al-volo` renders cached product prices & Deal Scores in `<50 ms` on repeat/cold loads; `GET /api/v1/prices/summary` matches `/api/v1/prices/history/{id}` across refund/merge/loose-weight cases with zero Firefly HTTP calls.
 - [ ] `m5`: `Tag Analytics` and `Catalog` no longer render an uncollapsed `285+` tag-pill wall; `PriceHistoryDrawer` uses `100dvh` (`720–800px` desktop) with working `← / →` navigation and progressive rows preserving inline `SplitPriceEditor` state and `"Show in timeline ↓"`.
 - [ ] `m6`: `Receipt Workbench` shows a compact collapsible header, auto-switches to `CardStreamView` on mobile-shell, previews/shares attachments in-app without trapping standalone iOS PWA users, and `ExpenseAccountsTab` keeps a full-width usable search input at `768–900px`.

@@ -377,12 +377,13 @@ export const SharedSubscriptionConfigModal: React.FC<SharedSubscriptionConfigMod
                 <input
                   id="sub-config-self-weight"
                   type="number"
+                  inputMode="numeric"
                   min={1}
                   step={1}
                   required
                   value={selfWeight}
                   onChange={(e) => setSelfWeight(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold tabular-nums focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none"
                 />
               </div>
             </div>

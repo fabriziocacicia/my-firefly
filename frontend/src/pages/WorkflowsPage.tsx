@@ -80,10 +80,10 @@ export const WorkflowsPage: React.FC = () => {
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-6 lg:py-8">
       {/* Header */}
-      <div className="pb-6 border-b border-slate-200">
-        <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Quick Workflows & Automation</h1>
+      <div className="pb-4 sm:pb-5 border-b border-slate-200">
+        <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Quick Workflows & Automation</h1>
         <p className="text-sm text-slate-500 mt-1">
           Eliminate repetitive financial math: manage shared subscriptions with live member/credit splitting, and balance meal vouchers with card remainders.
         </p>
@@ -137,21 +137,23 @@ export const WorkflowsPage: React.FC = () => {
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Total Cart Amount (€)</label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.01"
                     required
                     value={totalAmount}
                     onChange={e => setTotalAmount(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold tabular-nums"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Voucher Value (€)</label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.01"
                     value={ticketValue}
                     onChange={e => setTicketValue(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums"
                   />
                 </div>
               </div>
@@ -161,11 +163,12 @@ export const WorkflowsPage: React.FC = () => {
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Ticket Count (Quantity)</label>
                   <input
                     type="number"
+                    inputMode="numeric"
                     min="1"
                     max="10"
                     value={ticketCount}
                     onChange={e => setTicketCount(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums"
                   />
                 </div>
                 <div>
