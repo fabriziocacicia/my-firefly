@@ -17,6 +17,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,37 @@ _NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 _BACKTICK_RUN_RE = re.compile(r"`+")
 _ALLOWED_EVENTS = frozenset({"push", "workflow_dispatch"})
 _DEFAULT_API_URL = "https://api.github.com"
+
+
+@dataclass(frozen=True)
+class RunContext:
+    """Metadata of the failed workflow run, shared by every reported job."""
+
+    repo: str
+    workflow_name: str
+    run_id: int | str
+    run_attempt: int | str
+    run_url: str
+    head_sha: str
+    commit_message: str
+    actor: str
+
+    @property
+    def marker(self) -> str:
+        return _run_marker(self.run_id, self.run_attempt)
+
+
+@dataclass(frozen=True)
+class JobFailure:
+    """One failed job and the evidence extracted from its log."""
+
+    job_name: str
+    job_url: str
+    failed_steps: list[str]
+    failing_tests: list[str]
+    log_excerpt: str
+    fingerprint: str
+    log_unavailable: bool = False
 
 
 def should_report_event(event: dict[str, Any]) -> tuple[bool, str]:
@@ -212,96 +244,62 @@ def build_issue_title(
     return title
 
 
-def build_issue_body(
-    *,
-    workflow_name: str,
-    job_name: str,
-    job_url: str,
-    run_url: str,
-    run_id: int | str,
-    run_attempt: int | str,
-    head_sha: str,
-    commit_message: str,
-    actor: str,
-    failed_steps: list[str],
-    failing_tests: list[str],
-    log_excerpt: str,
-    fingerprint: str,
-    log_unavailable: bool = False,
-) -> str:
-    """Build the Markdown body for a newly created CI failure issue."""
-    short_sha = (head_sha or "")[:7]
-    subject = _format_commit_subject(commit_message)
-    steps_text = ", ".join(f"`{step}`" for step in failed_steps) if failed_steps else "_none reported_"
+def _format_details_lines(run: RunContext, failure: JobFailure) -> list[str]:
+    short_sha = (run.head_sha or "")[:7]
+    subject = _format_commit_subject(run.commit_message)
+    steps = failure.failed_steps
+    steps_text = ", ".join(f"`{step}`" for step in steps) if steps else "_none reported_"
 
-    lines = [
-        _fingerprint_marker(fingerprint),
-        _run_marker(run_id, run_attempt),
-        "",
-        f"Workflow **{workflow_name}** failed on `main` in job **`{job_name}`**.",
-        "",
-        f"- **Run**: {run_url} (attempt {run_attempt})",
-    ]
-    if job_url and job_url != run_url:
-        lines.append(f"- **Job**: {job_url}")
+    lines = [f"- **Run**: {run.run_url} (attempt {run.run_attempt})"]
+    if failure.job_url and failure.job_url != run.run_url:
+        lines.append(f"- **Job**: {failure.job_url}")
     lines.extend(
         [
             f"- **Commit**: `{short_sha}` — {subject}",
-            f"- **Actor**: `{actor or 'unknown'}`",
+            f"- **Actor**: `{run.actor or 'unknown'}`",
             f"- **Failed steps**: {steps_text}",
-            f"- **Fingerprint**: `{fingerprint}`",
-            "",
         ]
     )
-    lines.extend(_format_tests_section(failing_tests))
-    lines.extend(_format_excerpt_section(log_excerpt, log_unavailable))
-    lines.append(
+    return lines
+
+
+def _format_evidence_lines(failure: JobFailure) -> list[str]:
+    return [
+        *_format_tests_section(failure.failing_tests),
+        *_format_excerpt_section(failure.log_excerpt, failure.log_unavailable),
+    ]
+
+
+def build_issue_body(run: RunContext, failure: JobFailure) -> str:
+    """Build the Markdown body for a newly created CI failure issue."""
+    lines = [
+        _fingerprint_marker(failure.fingerprint),
+        run.marker,
+        "",
+        f"Workflow **{run.workflow_name}** failed on `main` in job **`{failure.job_name}`**.",
+        "",
+        *_format_details_lines(run, failure),
+        f"- **Fingerprint**: `{failure.fingerprint}`",
+        "",
+        *_format_evidence_lines(failure),
         "_Subsequent failures on `main` with the same fingerprint will be added as comments "
-        "until this issue is closed._"
-    )
+        "until this issue is closed._",
+    ]
     return "\n".join(lines)
 
 
-def build_comment_body(
-    *,
-    workflow_name: str,
-    job_name: str,
-    job_url: str,
-    run_url: str,
-    run_id: int | str,
-    run_attempt: int | str,
-    head_sha: str,
-    commit_message: str,
-    actor: str,
-    failed_steps: list[str],
-    failing_tests: list[str],
-    log_excerpt: str,
-    log_unavailable: bool = False,
-) -> str:
+def build_comment_body(run: RunContext, failure: JobFailure) -> str:
     """Build the Markdown comment body for a repeated failure matching an open issue."""
-    short_sha = (head_sha or "")[:7]
-    subject = _format_commit_subject(commit_message)
-    steps_text = ", ".join(f"`{step}`" for step in failed_steps) if failed_steps else "_none reported_"
-
     lines = [
-        _run_marker(run_id, run_attempt),
+        run.marker,
         "",
-        f"This failure occurred again in **{workflow_name}** / **`{job_name}`** on `main`.",
+        f"This failure occurred again in **{run.workflow_name}** / **`{failure.job_name}`** "
+        "on `main`.",
         "",
-        f"- **Run**: {run_url} (attempt {run_attempt})",
+        *_format_details_lines(run, failure),
+        "",
+        *_format_evidence_lines(failure),
     ]
-    if job_url and job_url != run_url:
-        lines.append(f"- **Job**: {job_url}")
-    lines.extend(
-        [
-            f"- **Commit**: `{short_sha}` — {subject}",
-            f"- **Actor**: `{actor or 'unknown'}`",
-            f"- **Failed steps**: {steps_text}",
-            "",
-        ]
-    )
-    lines.extend(_format_tests_section(failing_tests))
-    lines.extend(_format_excerpt_section(log_excerpt, log_unavailable))
     return "\n".join(lines).rstrip()
 
 
@@ -488,6 +486,53 @@ def _issue_has_run_marker(client: Any, repo: str, issue: dict[str, Any], marker:
     return any(marker in (comment.get("body") or "") for comment in comments)
 
 
+def _run_context(event: dict[str, Any]) -> RunContext:
+    repo = event["repository"]["full_name"]
+    workflow_run = event["workflow_run"]
+    run_id = workflow_run["id"]
+    return RunContext(
+        repo=repo,
+        workflow_name=workflow_run.get("name") or "Workflow",
+        run_id=run_id,
+        run_attempt=workflow_run.get("run_attempt") or 1,
+        run_url=workflow_run.get("html_url") or f"https://github.com/{repo}/actions/runs/{run_id}",
+        head_sha=workflow_run.get("head_sha") or "",
+        commit_message=(workflow_run.get("head_commit") or {}).get("message") or "",
+        actor=(workflow_run.get("actor") or {}).get("login") or "unknown",
+    )
+
+
+def _analyze_job(client: Any, run: RunContext, job: dict[str, Any]) -> JobFailure:
+    job_name = job.get("name") or "(unknown)"
+    failed_steps = [
+        step["name"]
+        for step in (job.get("steps") or [])
+        if step.get("conclusion") == "failure" and step.get("name")
+    ]
+
+    raw_log = client.get_job_log(run.repo, job["id"]) if job.get("id") is not None else None
+    failing_tests: list[str] = []
+    log_excerpt = ""
+    if raw_log is not None:
+        clean_log = strip_log_noise(raw_log)
+        failing_tests = extract_failing_tests(clean_log)
+        log_excerpt = extract_error_excerpt(clean_log)
+
+    return JobFailure(
+        job_name=job_name,
+        job_url=job.get("html_url") or run.run_url,
+        failed_steps=failed_steps,
+        failing_tests=failing_tests,
+        log_excerpt=log_excerpt,
+        fingerprint=compute_fingerprint(run.workflow_name, job_name, failed_steps, failing_tests),
+        log_unavailable=raw_log is None,
+    )
+
+
+def _action(kind: str, failure: JobFailure, **details: Any) -> dict[str, Any]:
+    return {"action": kind, "job": failure.job_name, "fingerprint": failure.fingerprint, **details}
+
+
 def report_workflow_failure(
     event: dict[str, Any],
     client: Any,
@@ -500,17 +545,8 @@ def report_workflow_failure(
         print(reason)
         return []
 
-    repo = event["repository"]["full_name"]
-    workflow_run = event["workflow_run"]
-    workflow_name = workflow_run.get("name") or "Workflow"
-    run_id = workflow_run["id"]
-    run_attempt = workflow_run.get("run_attempt") or 1
-    run_url = workflow_run.get("html_url") or f"https://github.com/{repo}/actions/runs/{run_id}"
-    head_sha = workflow_run.get("head_sha") or ""
-    commit_message = (workflow_run.get("head_commit") or {}).get("message") or ""
-    actor = (workflow_run.get("actor") or {}).get("login") or "unknown"
-
-    jobs = client.list_run_jobs(repo, run_id, run_attempt)
+    run = _run_context(event)
+    jobs = client.list_run_jobs(run.repo, run.run_id, run.run_attempt)
     failed_jobs = [job for job in jobs if job.get("conclusion") == "failure"]
     if not failed_jobs:
         failed_jobs = [
@@ -518,132 +554,63 @@ def report_workflow_failure(
                 "id": None,
                 "name": "(workflow)",
                 "conclusion": "failure",
-                "html_url": run_url,
+                "html_url": run.run_url,
                 "steps": [],
             }
         ]
 
-    issues_by_fp = _index_open_issues(client.list_open_issues(repo, label=LABEL_NAME))
-    run_marker = _run_marker(run_id, run_attempt)
+    issues_by_fp = _index_open_issues(client.list_open_issues(run.repo, label=LABEL_NAME))
     label_ready: bool | None = None
     actions: list[dict[str, Any]] = []
 
     for job in failed_jobs:
-        job_name = job.get("name") or "(unknown)"
-        job_url = job.get("html_url") or run_url
-        failed_steps = [
-            step["name"]
-            for step in (job.get("steps") or [])
-            if step.get("conclusion") == "failure" and step.get("name")
-        ]
-
-        raw_log = client.get_job_log(repo, job["id"]) if job.get("id") is not None else None
-        log_unavailable = raw_log is None
-        if raw_log is None:
-            failing_tests: list[str] = []
-            log_excerpt = ""
-        else:
-            clean_log = strip_log_noise(raw_log)
-            failing_tests = extract_failing_tests(clean_log)
-            log_excerpt = extract_error_excerpt(clean_log)
-
-        fingerprint = compute_fingerprint(workflow_name, job_name, failed_steps, failing_tests)
-        existing_issue = issues_by_fp.get(fingerprint)
+        failure = _analyze_job(client, run, job)
+        existing_issue = issues_by_fp.get(failure.fingerprint)
 
         if existing_issue is not None:
             issue_number = existing_issue["number"]
-            if _issue_has_run_marker(client, repo, existing_issue, run_marker):
-                actions.append(
-                    {
-                        "action": "skipped",
-                        "job": job_name,
-                        "fingerprint": fingerprint,
-                        "issue_number": issue_number,
-                    }
-                )
+            if _issue_has_run_marker(client, run.repo, existing_issue, run.marker):
+                actions.append(_action("skipped", failure, issue_number=issue_number))
                 continue
 
             if dry_run:
-                actions.append(
-                    {
-                        "action": "dry-run-comment",
-                        "job": job_name,
-                        "fingerprint": fingerprint,
-                        "issue_number": issue_number,
-                    }
-                )
+                actions.append(_action("dry-run-comment", failure, issue_number=issue_number))
                 continue
 
-            comment_body = build_comment_body(
-                workflow_name=workflow_name,
-                job_name=job_name,
-                job_url=job_url,
-                run_url=run_url,
-                run_id=run_id,
-                run_attempt=run_attempt,
-                head_sha=head_sha,
-                commit_message=commit_message,
-                actor=actor,
-                failed_steps=failed_steps,
-                failing_tests=failing_tests,
-                log_excerpt=log_excerpt,
-                log_unavailable=log_unavailable,
+            comment = client.create_comment(
+                run.repo, issue_number, build_comment_body(run, failure)
             )
-            comment = client.create_comment(repo, issue_number, comment_body)
             actions.append(
-                {
-                    "action": "commented",
-                    "job": job_name,
-                    "fingerprint": fingerprint,
-                    "issue_number": issue_number,
-                    "url": comment.get("html_url", ""),
-                }
+                _action(
+                    "commented",
+                    failure,
+                    issue_number=issue_number,
+                    url=comment.get("html_url", ""),
+                )
             )
             continue
 
-        title = build_issue_title(workflow_name, job_name, failing_tests, failed_steps)
+        title = build_issue_title(
+            run.workflow_name, failure.job_name, failure.failing_tests, failure.failed_steps
+        )
         if dry_run:
-            actions.append(
-                {
-                    "action": "dry-run-create",
-                    "job": job_name,
-                    "fingerprint": fingerprint,
-                    "title": title,
-                }
-            )
+            actions.append(_action("dry-run-create", failure, title=title))
             continue
 
         if label_ready is None:
             label_ready = bool(
-                client.ensure_label(repo, LABEL_NAME, LABEL_COLOR, LABEL_DESCRIPTION)
+                client.ensure_label(run.repo, LABEL_NAME, LABEL_COLOR, LABEL_DESCRIPTION)
             )
         labels = [LABEL_NAME] if label_ready else []
-        body = build_issue_body(
-            workflow_name=workflow_name,
-            job_name=job_name,
-            job_url=job_url,
-            run_url=run_url,
-            run_id=run_id,
-            run_attempt=run_attempt,
-            head_sha=head_sha,
-            commit_message=commit_message,
-            actor=actor,
-            failed_steps=failed_steps,
-            failing_tests=failing_tests,
-            log_excerpt=log_excerpt,
-            fingerprint=fingerprint,
-            log_unavailable=log_unavailable,
-        )
-        issue = client.create_issue(repo, title, body, labels)
-        issues_by_fp[fingerprint] = issue
+        issue = client.create_issue(run.repo, title, build_issue_body(run, failure), labels)
+        issues_by_fp[failure.fingerprint] = issue
         actions.append(
-            {
-                "action": "created",
-                "job": job_name,
-                "fingerprint": fingerprint,
-                "issue_number": issue["number"],
-                "url": issue.get("html_url", ""),
-            }
+            _action(
+                "created",
+                failure,
+                issue_number=issue["number"],
+                url=issue.get("html_url", ""),
+            )
         )
 
     return actions

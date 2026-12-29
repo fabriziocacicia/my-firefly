@@ -331,21 +331,25 @@ def test_build_issue_title_and_body_markers_and_length_cap() -> None:
     title_step = rcf.build_issue_title("CI", "docker-build", [], ["Build backend image"])
     assert "Build backend image" in title_step
 
-    body = rcf.build_issue_body(
+    run = rcf.RunContext(
+        repo="owner/my-firefly",
         workflow_name="CI",
-        job_name="backend",
-        job_url="https://github.com/owner/my-firefly/actions/runs/101/job/1",
-        run_url="https://github.com/owner/my-firefly/actions/runs/101",
         run_id=101,
         run_attempt=2,
+        run_url="https://github.com/owner/my-firefly/actions/runs/101",
         head_sha="abc1234567890",
         commit_message="fix: something\n\nmore detail",
         actor="octocat",
+    )
+    failure = rcf.JobFailure(
+        job_name="backend",
+        job_url="https://github.com/owner/my-firefly/actions/runs/101/job/1",
         failed_steps=["Run pytest"],
         failing_tests=["tests/test_a.py::test_1"],
         log_excerpt="FAILED tests/test_a.py::test_1",
         fingerprint="0123456789abcdef",
     )
+    body = rcf.build_issue_body(run, failure)
     assert "<!-- ci-failure-fingerprint: 0123456789abcdef -->" in body
     assert "<!-- ci-failure-run: 101:2 -->" in body
     assert "fix: something" in body
