@@ -182,11 +182,23 @@ def compute_fingerprint(
     return digest[:16]
 
 
+def _longest_backtick_run(text: str) -> int:
+    return max((len(match.group(0)) for match in _BACKTICK_RUN_RE.finditer(text)), default=0)
+
+
 def markdown_code_block(text: str, language: str = "text") -> str:
     """Wrap text in a fenced code block safe against embedded backtick runs."""
-    max_run = max((len(match.group(0)) for match in _BACKTICK_RUN_RE.finditer(text)), default=0)
-    fence = "`" * max(3, max_run + 1)
+    fence = "`" * max(3, _longest_backtick_run(text) + 1)
     return f"{fence}{language}\n{text}\n{fence}"
+
+
+def markdown_inline_code(text: str) -> str:
+    """Wrap single-line text in a code span safe against embedded backtick runs."""
+    fence = "`" * (_longest_backtick_run(text) + 1)
+    if text.startswith("`") or text.endswith("`"):
+        # CommonMark strips one space from each side, so the content renders unchanged.
+        text = f" {text} "
+    return f"{fence}{text}{fence}"
 
 
 def _run_marker(run_id: int | str, run_attempt: int | str) -> str:
@@ -198,7 +210,8 @@ def _fingerprint_marker(fingerprint: str) -> str:
 
 
 def _format_commit_subject(commit_message: str) -> str:
-    return (commit_message or "").splitlines()[0].strip() if commit_message else "(no message)"
+    first_line = commit_message.splitlines()[0].strip() if commit_message else ""
+    return first_line or "(no message)"
 
 
 def _format_tests_section(failing_tests: list[str]) -> list[str]:
@@ -206,7 +219,7 @@ def _format_tests_section(failing_tests: list[str]) -> list[str]:
         return []
     lines = ["### Failing tests"]
     for test_id in failing_tests[:MAX_LISTED_TESTS]:
-        lines.append(f"- `{test_id}`")
+        lines.append(f"- {markdown_inline_code(test_id)}")
     remaining = len(failing_tests) - MAX_LISTED_TESTS
     if remaining > 0:
         lines.append(f"- ... and {remaining} more")
@@ -251,9 +264,9 @@ def build_issue_title(
 
 def _format_details_lines(run: RunContext, failure: JobFailure) -> list[str]:
     short_sha = (run.head_sha or "")[:7]
-    subject = _format_commit_subject(run.commit_message)
+    subject = markdown_inline_code(_format_commit_subject(run.commit_message))
     steps = failure.failed_steps
-    steps_text = ", ".join(f"`{step}`" for step in steps) if steps else "_none reported_"
+    steps_text = ", ".join(map(markdown_inline_code, steps)) if steps else "_none reported_"
 
     lines = [f"- **Run**: {run.run_url} (attempt {run.run_attempt})"]
     if failure.job_url and failure.job_url != run.run_url:
@@ -281,7 +294,8 @@ def build_issue_body(run: RunContext, failure: JobFailure) -> str:
         _fingerprint_marker(failure.fingerprint),
         run.marker,
         "",
-        f"Workflow **{run.workflow_name}** failed on `main` in job **`{failure.job_name}`**.",
+        f"Workflow **{run.workflow_name}** failed on `main` in job "
+        f"**{markdown_inline_code(failure.job_name)}**.",
         "",
         *_format_details_lines(run, failure),
         f"- **Fingerprint**: `{failure.fingerprint}`",
@@ -298,8 +312,8 @@ def build_comment_body(run: RunContext, failure: JobFailure) -> str:
     lines = [
         run.marker,
         "",
-        f"This failure occurred again in **{run.workflow_name}** / **`{failure.job_name}`** "
-        "on `main`.",
+        f"This failure occurred again in **{run.workflow_name}** / "
+        f"**{markdown_inline_code(failure.job_name)}** on `main`.",
         "",
         *_format_details_lines(run, failure),
         "",

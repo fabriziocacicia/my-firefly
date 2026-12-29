@@ -377,6 +377,28 @@ def test_build_issue_title_and_body_markers_and_length_cap() -> None:
     assert "fix: something" in body
 
 
+def test_report_bodies_keep_untrusted_text_inside_code_spans() -> None:
+    # Commit subjects, step names and test names are untrusted: outside a code span an
+    # @mention would ping someone, and a stray backtick would break the surrounding markup.
+    client = FakeGitHubClient(
+        jobs_by_run={
+            (101, 1): [make_job(job_id=10, name="frontend", failed_steps=["Run `bun test`"])],
+            (102, 1): [make_job(job_id=20, name="frontend", failed_steps=["Run `bun test`"])],
+        },
+        logs_by_job={
+            job_id: "(fail) App > `loads` [5.00ms]\n##[error]Process completed with exit code 1."
+            for job_id in (10, 20)
+        },
+    )
+    rcf.report_workflow_failure(make_event(run_id=101, commit_message="fix: thanks @someone"), client)
+    rcf.report_workflow_failure(make_event(run_id=102, commit_message="fix: thanks @someone"), client)
+
+    for body in (client.created_issues[0]["body"], client.created_comments[0]["body"]):
+        assert "— `fix: thanks @someone`" in body
+        assert "**Failed steps**: `` Run `bun test` ``" in body
+        assert "- `` App > `loads` ``" in body
+
+
 # ---------------------------------------------------------------------------
 # Orchestration
 # ---------------------------------------------------------------------------
