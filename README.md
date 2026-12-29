@@ -171,7 +171,7 @@ The application uses unified (lockstep) SemVer across backend and frontend, star
 ### Cutting a Release (On-Demand)
 1. Go to GitHub **Actions → Release → Run workflow** on `main` (enable `dry_run: true` to validate GitHub App token generation, manifest sync, and render an explicit **Release Preview** of the computed version and curated release notes in the Job Summary without committing or tagging; or set `force` to override).
 2. [`python-semantic-release`](releaserc.toml) authenticates using a short-lived installation token generated from the repository's GitHub App (`RELEASE_APP_CLIENT_ID` variable and `RELEASE_APP_PRIVATE_KEY` secret, added to the `main` Ruleset bypass list with **Always**), computes the SemVer bump strictly from Conventional Commit PR titles (`parse_squash_commits = false`: `fix:` → patch, `feat:` → minor), promotes `CHANGELOG.md` `## [Unreleased]` via `scripts/release_changelog.py`, bumps `backend/pyproject.toml`, `backend/uv.lock`, and `frontend/package.json`, pushes the release commit and `vX.Y.Z` tag, and publishes a GitHub Release with the curated notes.
-3. For real releases (`dry_run: false` when a new version is published), the `publish-images` job runs on `ubuntu-24.04-arm` from the new `vX.Y.Z` tag, building and pushing `linux/arm64` Docker images to GHCR (`ghcr.io/fabriziocacicia/my-firefly-backend` and `ghcr.io/fabriziocacicia/my-firefly-frontend`, tagged `:vX.Y.Z` and `:latest`; never published on `:main`).
+3. For real releases (`dry_run: false` when a new version is published), the `publish-images` job runs on `ubuntu-24.04-arm` from the new `vX.Y.Z` Git tag, building and pushing `linux/arm64` Docker images to GHCR (`ghcr.io/fabriziocacicia/my-firefly-backend` and `ghcr.io/fabriziocacicia/my-firefly-frontend`, tagged `:X.Y.Z` and `:latest`; never published on `:main`).
 4. Update your home server (`prod` stack via GHCR, no git clone needed):
    ```bash
    docker compose -f docker-compose.prod.yml pull && docker compose -f docker-compose.prod.yml up -d
@@ -197,7 +197,7 @@ The repository supports running **`prod`** and **`dev`** side by side on the sam
 3. Open your browser:
    - **Frontend UI**: [http://localhost:5173](http://localhost:5173)
    - **Interactive API Docs (Swagger)**: [http://localhost:8000/docs](http://localhost:8000/docs)
-4. Read the backend logs with `docker logs firefly_companion_prod_backend`. Set `IMAGE_TAG=vX.Y.Z` in `.env` if you ever need to pin or roll back a specific release.
+4. Read the backend logs with `docker logs firefly_companion_prod_backend`. To pin or roll back both services, set `IMAGE_TAG=X.Y.Z` in `.env` before pulling. Images through `0.4.0` were published with a `v` prefix (e.g. `IMAGE_TAG=v0.4.0`); keep that prefix unless the numeric tag is available for both images.
 
 #### Development (`docker-compose.yml` — local PR builds with Firefly Read-Only Guard)
 
