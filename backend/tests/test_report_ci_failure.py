@@ -347,8 +347,8 @@ def test_build_issue_title_and_body_markers_and_length_cap() -> None:
     title_many = rcf.build_issue_title(
         "CI", "backend", ["tests/a.py::t1", "tests/b.py::t2", "tests/c.py::t3"], ["pytest"]
     )
-    assert "3" in title_many
-    assert "backend" in title_many
+    # pytest ERROR entries (collection or fixture errors) are counted too, not only failures.
+    assert title_many == "[CI] backend: 3 tests failed or errored (tests/a.py::t1, ...)"
 
     title_step = rcf.build_issue_title("CI", "docker-build", [], ["Build backend image"])
     assert "Build backend image" in title_step

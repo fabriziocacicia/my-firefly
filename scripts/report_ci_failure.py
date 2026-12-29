@@ -250,7 +250,7 @@ def build_issue_title(
     if len(failing_tests) == 1:
         suffix = failing_tests[0]
     elif len(failing_tests) > 1:
-        suffix = f"{len(failing_tests)} tests failed ({failing_tests[0]}, ...)"
+        suffix = f"{len(failing_tests)} tests failed or errored ({failing_tests[0]}, ...)"
     elif failed_steps:
         suffix = f"step failed ({', '.join(failed_steps)})"
     else:
