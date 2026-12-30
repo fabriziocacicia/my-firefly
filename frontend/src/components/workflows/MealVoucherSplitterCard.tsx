@@ -10,6 +10,7 @@ import {
   Ticket,
 } from 'lucide-react';
 import { api } from '../../api/client';
+import { parseDecimalInput } from '../../lib/decimalInput';
 import { queryKeys } from '../../lib/queryKeys';
 import type { FireflyAssetAccount } from '../../types';
 import { StoreCombobox } from '../common/StoreCombobox';
@@ -80,9 +81,18 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
     }
   }, [selectedTicketAccount, ticketValueEdited]);
 
-  const numericTotal = parseFloat(totalAmount) || 0;
+  const parsedTotal = parseDecimalInput(totalAmount);
+  const parsedTicketValue = parseDecimalInput(ticketValue);
+  const totalInvalid =
+    totalAmount.trim() !== '' && (parsedTotal === null || parsedTotal <= 0);
+  const ticketValueInvalid =
+    ticketValue.trim() !== '' &&
+    (parsedTicketValue === null || parsedTicketValue <= 0);
+
+  const numericTotal = parsedTotal !== null && parsedTotal > 0 ? parsedTotal : 0;
   const count = parseInt(ticketCount, 10) || 0;
-  const singleValue = parseFloat(ticketValue) || 5.16;
+  const singleValue =
+    parsedTicketValue !== null && parsedTicketValue > 0 ? parsedTicketValue : 0;
   const calculatedTicketTotal = Math.min(
     numericTotal,
     Math.round(count * singleValue * 100) / 100
@@ -119,7 +129,12 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
     Boolean(destAccountId) &&
     hasTicketAccount &&
     hasCardAccount &&
-    numericTotal > 0;
+    !totalInvalid &&
+    !ticketValueInvalid &&
+    parsedTotal !== null &&
+    parsedTotal > 0 &&
+    parsedTicketValue !== null &&
+    parsedTicketValue > 0;
 
   const handleExecuteMealVoucher = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -231,13 +246,18 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
               </label>
               <input
                 id={totalInputId}
-                type="number"
+                type="text"
                 inputMode="decimal"
-                step="0.01"
+                autoComplete="off"
                 required
+                aria-invalid={totalInvalid || undefined}
                 value={totalAmount}
                 onChange={(e) => setTotalAmount(e.target.value)}
-                className="w-full min-h-[44px] sm:min-h-0 px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold tabular-nums"
+                className={`w-full min-h-[44px] sm:min-h-0 px-3 py-2 border rounded-lg text-sm font-semibold tabular-nums ${
+                  totalInvalid
+                    ? 'border-rose-400 focus:ring-rose-500'
+                    : 'border-slate-300'
+                }`}
               />
             </div>
 
@@ -247,15 +267,20 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
               </label>
               <input
                 id={valueInputId}
-                type="number"
+                type="text"
                 inputMode="decimal"
-                step="0.01"
+                autoComplete="off"
+                aria-invalid={ticketValueInvalid || undefined}
                 value={ticketValue}
                 onChange={(e) => {
                   setTicketValueEdited(true);
                   setTicketValue(e.target.value);
                 }}
-                className="w-full min-h-[44px] sm:min-h-0 px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums"
+                className={`w-full min-h-[44px] sm:min-h-0 px-3 py-2 border rounded-lg text-sm tabular-nums ${
+                  ticketValueInvalid
+                    ? 'border-rose-400 focus:ring-rose-500'
+                    : 'border-slate-300'
+                }`}
               />
             </div>
 

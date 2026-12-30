@@ -224,7 +224,19 @@ describe('AlVoloPage', () => {
     expect(within(drawer).getByText('Buoni Pasto / Split Payment Wizard')).toBeTruthy();
     expect(within(drawer).getByText('7 usable · €36.12')).toBeTruthy();
 
-    fireEvent.click(within(drawer).getByRole('button', { name: 'Max (2)' }));
+    const totalInput = within(drawer).getByLabelText<HTMLInputElement>('Total Cart Amount (€)');
+    fireEvent.change(totalInput, { target: { value: '23,' } });
+    expect(totalInput.value).toBe('23,');
+    expect(within(drawer).getByText('€23.00')).toBeTruthy();
+
+    fireEvent.change(totalInput, { target: { value: '23,80' } });
+    const valueInput = within(drawer).getByLabelText<HTMLInputElement>('Voucher Value (€)');
+    fireEvent.change(valueInput, { target: { value: '5,20' } });
+
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Max (4)' }));
+    expect(within(drawer).getByText('€20.80')).toBeTruthy();
+    expect(within(drawer).getByText('€3.00')).toBeTruthy();
+    expect(within(drawer).getByText('€23.80')).toBeTruthy();
     fireEvent.click(within(drawer).getByRole('button', { name: 'Post split to Firefly III' }));
 
     const storeInput = within(drawer).getByPlaceholderText('Search store / expense account...');
@@ -253,14 +265,16 @@ describe('AlVoloPage', () => {
     expect(screen.getByRole('dialog')).toBeTruthy();
 
     resolveSplit(
-      Response.json({ ticket_amount: 10.32, card_remainder: 4.68 }, { status: 201 })
+      Response.json({ ticket_amount: 20.8, card_remainder: 3.0 }, { status: 201 })
     );
     await within(drawer).findByText(/Successfully created 2 split transactions in Firefly!/);
 
     const splitPost = calls.find((c) => c.url === '/api/v1/workflows/meal-voucher-split');
     expect(splitPost?.body).toMatchObject({
       destination_account_id: 301,
-      ticket_count: 2,
+      ticket_count: 4,
+      ticket_unit_value: 5.2,
+      total_amount: 23.8,
     });
 
     fireEvent.click(within(drawer).getByRole('button', { name: 'Close meal voucher drawer' }));
