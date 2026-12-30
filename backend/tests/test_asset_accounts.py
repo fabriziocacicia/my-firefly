@@ -1,6 +1,8 @@
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
+from unittest.mock import patch
 
 import sqlalchemy as sa
 from alembic import command
@@ -12,6 +14,7 @@ from app.models.asset_account import (
     AssetAccountMetadata,
     AssetAccountType,
 )
+from app.models.firefly_cache import FireflySyncedSplit
 from app.services.vouchers import (
     compute_voucher_balance_status,
     max_vouchers_for_total,
@@ -175,6 +178,45 @@ class AssetAccountsApiTests(unittest.TestCase):
     def tearDown(self):
         self.app.dependency_overrides.clear()
         SQLModel.metadata.drop_all(self.engine)
+
+    @patch("app.api.v1.firefly.firefly_client.get_all_asset_accounts")
+    def test_preferred_voucher_counts_distinct_withdrawals_then_recency_then_name(self, assets):
+        assets.return_value = [
+            {"id": str(i), "attributes": {"name": name}}
+            for i, name in [(1, "Bank"), (2, "Beta"), (3, "Alpha")]
+        ]
+
+        def preferred():
+            response = self.client.get("/api/v1/firefly/asset-accounts")
+            self.assertEqual(response.status_code, 200)
+            return [a["id"] for a in response.json() if a["is_preferred_voucher"]]
+
+        def split(journal, tx, source, hour, kind="withdrawal"):
+            return FireflySyncedSplit(
+                transaction_journal_id=journal, firefly_transaction_id=tx,
+                firefly_source_account_id=source, tx_type=kind,
+                tx_date=date(2026, 1, 1), tx_time=f"{hour}:00:00",
+                amount_cents=500, description="Shop", normalized_description="shop",
+            )
+
+        with Session(self.engine) as session:
+            for account_id in (2, 3):
+                session.add(AssetAccountMetadata(
+                    firefly_account_id=account_id, asset_type=AssetAccountType.MEAL_VOUCHER,
+                    voucher_unit_value=5,
+                ))
+            session.commit()
+            self.assertEqual(preferred(), [3])
+            session.add_all([
+                split(1, 10, 2, 12), split(2, 10, 2, 12), split(3, 10, 2, 12),
+                split(4, 11, 3, 11), split(5, 12, 3, 13, "transfer"),
+                split(6, 13, 1, 14),
+            ])
+            session.commit()
+            self.assertEqual(preferred(), [2])
+            session.add(split(7, 14, 3, 10))
+            session.commit()
+            self.assertEqual(preferred(), [3])
 
     def test_put_asset_account_metadata_validation_and_persistence(self):
         # Default GET returns standard fallback

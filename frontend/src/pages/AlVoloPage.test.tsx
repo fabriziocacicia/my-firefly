@@ -212,6 +212,9 @@ describe('AlVoloPage', () => {
     const drawer = await screen.findByRole('dialog');
     expect(within(drawer).getByText('Buoni Pasto Calculator')).toBeTruthy();
     expect(within(drawer).getByText('7 usable · €36.12')).toBeTruthy();
+    expect(within(drawer).getByText('Ticket Restaurant')).toBeTruthy();
+    expect(within(drawer).queryByRole('combobox')).toBeNull();
+    expect(within(drawer).getByLabelText<HTMLInputElement>('Voucher Value (€)').readOnly).toBe(true);
 
     // No Firefly posting controls inside the read-only checkout calculator
     expect(within(drawer).queryByRole('button', { name: /Post split to Firefly III/i })).toBeNull();
@@ -226,13 +229,26 @@ describe('AlVoloPage', () => {
     expect(within(drawer).getByText('€23.00')).toBeTruthy();
 
     fireEvent.change(totalInput, { target: { value: '23,80' } });
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Generic vouchers' }));
     const valueInput = within(drawer).getByLabelText<HTMLInputElement>('Voucher Value (€)');
+    expect(valueInput.readOnly).toBe(false);
+    fireEvent.change(valueInput, { target: { value: '5,125' } });
+    expect(valueInput.getAttribute('aria-invalid')).toBe('true');
     fireEvent.change(valueInput, { target: { value: '5,20' } });
 
     fireEvent.click(within(drawer).getByRole('button', { name: 'Max (4)' }));
     expect(within(drawer).getByText('€20.80')).toBeTruthy();
     expect(within(drawer).getByText('€3.00')).toBeTruthy();
     expect(within(drawer).getByText('€23.80')).toBeTruthy();
+
+    const available = within(drawer).getByLabelText('Available vouchers (optional)');
+    fireEvent.change(available, { target: { value: '2' } });
+    expect(within(drawer).getByRole('button', { name: 'Max (2)' })).toBeTruthy();
+    expect(within(drawer).getByText('€13.40')).toBeTruthy();
+    fireEvent.change(available, { target: { value: '0' } });
+    expect(within(drawer).getByRole('button', { name: 'Max (0)' })).toBeTruthy();
+    fireEvent.change(available, { target: { value: '' } });
+    expect(within(drawer).getByRole('button', { name: 'Max (4)' })).toBeTruthy();
 
     // Negative ticket count clamps voucher amount to €0.00 and flags invalid state
     const countInput = within(drawer).getByLabelText<HTMLInputElement>('Ticket Count');
@@ -247,6 +263,64 @@ describe('AlVoloPage', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull();
     });
+  });
+
+  it('selects the preferred voucher account and respects a switch to zero balance', async () => {
+    renderAlVolo((url) => url.endsWith('/asset-accounts') ? Response.json([
+      { ...ASSETS[0], current_balance: '0.00', usable_vouchers: 0 },
+      ASSETS[1],
+      { ...ASSETS[0], id: 12, name: 'Lunch', voucher_unit_value: 5, current_balance: '20.00',
+        usable_vouchers: 4, is_preferred_voucher: true },
+    ]) : undefined);
+    fireEvent.click(await screen.findByRole('button', { name: /Buoni Pasto 4/ }));
+    const drawer = within(await screen.findByRole('dialog'));
+    const select = drawer.getByRole('combobox', { name: 'Voucher Account' });
+    expect(select.textContent).toContain('Lunch');
+    fireEvent.change(drawer.getByLabelText('Total Cart Amount (€)'), { target: { value: '41' } });
+    fireEvent.change(drawer.getByLabelText('Ticket Count'), { target: { value: '6' } });
+    expect(drawer.getByText('€21.00', { selector: 'strong' })).toBeTruthy();
+    expect(drawer.getByRole('alert').textContent).toContain('Only 4 available');
+    fireEvent.change(drawer.getByLabelText('Total Cart Amount (€)'), { target: { value: '15' } });
+    fireEvent.click(drawer.getByRole('button', { name: 'Max (3)' }));
+    fireEvent.click(drawer.getByRole('button', { name: 'My vouchers' }));
+    expect(drawer.getByLabelText<HTMLInputElement>('Ticket Count').value).toBe('3');
+    fireEvent.click(select);
+    const option = await screen.findByRole('option', { name: /Ticket Restaurant/ });
+    expect(screen.queryByRole('option', { name: /Revolut/ })).toBeNull();
+    fireEvent.mouseDown(option);
+    expect(drawer.getByRole('button', { name: 'Max (0)' })).toBeTruthy();
+    expect(drawer.getByText('€0.00', { selector: 'strong' })).toBeTruthy();
+    expect(drawer.getByText('€15.00', { selector: 'strong' })).toBeTruthy();
+    expect(drawer.getByLabelText<HTMLInputElement>('Voucher Value (€)').value).toBe('5.16');
+  });
+
+  it('opens in generic mode without voucher accounts and does not impose a 99-ticket cap', async () => {
+    renderAlVolo(url => url.endsWith('/asset-accounts') ? Response.json([ASSETS[1]]) : undefined);
+    await screen.findByText('Caffè Espresso');
+    fireEvent.click(screen.getByRole('button', { name: /Buoni Pasto/ }));
+    const drawer = within(await screen.findByRole('dialog'));
+    expect(drawer.queryByRole('combobox')).toBeNull();
+    expect(drawer.getByLabelText('Available vouchers (optional)')).toBeTruthy();
+    fireEvent.change(drawer.getByLabelText('Total Cart Amount (€)'), { target: { value: '516' } });
+    expect(drawer.getByRole('button', { name: 'Max (100)' })).toBeTruthy();
+  });
+
+  it('offers generic calculation and retry when only balances fail', async () => {
+    let offline = true;
+    renderAlVolo(url => url.endsWith('/asset-accounts') && offline
+      ? Response.json({ detail: 'offline' }, { status: 502 }) : undefined);
+    await screen.findByText('€2.99');
+    fireEvent.click(screen.getByRole('button', { name: /Buoni Pasto/ }));
+    const drawer = within(await screen.findByRole('dialog'));
+    expect((await drawer.findByRole('alert')).textContent).toContain('offline');
+    fireEvent.change(drawer.getByLabelText('Voucher Value (€)'), { target: { value: '8' } });
+    offline = false;
+    fireEvent.click(drawer.getByRole('button', { name: 'Retry' }));
+    const myVouchers = await drawer.findByRole('button', { name: 'My vouchers' });
+    expect(drawer.getByLabelText<HTMLInputElement>('Voucher Value (€)').value).toBe('8');
+    fireEvent.click(myVouchers);
+    expect(drawer.getByLabelText<HTMLInputElement>('Voucher Value (€)').value).toBe('5.16');
+    expect(drawer.queryByRole('alert')).toBeNull();
   });
 
   it('shows loading placeholder instead of "No price yet" while summaries are pending', async () => {
@@ -290,6 +364,13 @@ describe('AlVoloPage', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
+  it('does not present a catalog request failure as an empty catalog', async () => {
+    renderAlVolo(url => url.startsWith('/api/v1/products/')
+      ? Response.json({ detail: 'Catalog offline' }, { status: 502 }) : undefined);
+    expect((await screen.findByRole('alert')).textContent).toContain('Catalog offline');
+    expect(screen.queryByText('No catalog products yet.')).toBeNull();
+  });
+
   it('renders error alert with Retry button when summaries request fails', async () => {
     renderAlVolo((url) => {
       if (url === '/api/v1/prices/summary') {
@@ -301,5 +382,9 @@ describe('AlVoloPage', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Database locked');
     expect(within(alert).getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(screen.queryByText('No price yet')).toBeNull();
+    expect(screen.getAllByText('Price unavailable')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Deals only' }));
+    expect(screen.queryByText('No matching products are currently on deal.')).toBeNull();
   });
 });

@@ -99,7 +99,9 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
   });
 
   const products = productsQuery.data ?? [];
-  const assetAccounts = assetsQuery.data ?? [];
+  const voucherAccounts = assetsQuery.isError
+    ? []
+    : (assetsQuery.data ?? []).filter(account => account.asset_type === 'meal_voucher');
 
   const summariesByProductId = useMemo(() => {
     const map = new Map<number, ProductPriceSummary>();
@@ -109,16 +111,8 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
     return map;
   }, [summariesQuery.data]);
 
-  const totalUsableVouchers = useMemo(
-    () =>
-      assetAccounts.reduce(
-        (sum, acc) =>
-          acc.asset_type === 'meal_voucher' && typeof acc.usable_vouchers === 'number'
-            ? sum + acc.usable_vouchers
-            : sum,
-        0
-      ),
-    [assetAccounts]
+  const totalUsableVouchers = voucherAccounts.reduce(
+    (sum, account) => sum + (account.usable_vouchers ?? 0), 0
   );
 
   const filteredProducts = useMemo(
@@ -134,10 +128,11 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
   const hasMoreToReveal = !isFiltering && !showAllItems && filteredProducts.length > INITIAL_VISIBLE_LIMIT;
 
   const loadError = productsQuery.error ?? summariesQuery.error ?? null;
+  const waitingForDeals = dealsOnly && !summariesQuery.data;
+  const canShowResults = productsQuery.data !== undefined && !waitingForDeals;
   const handleRetry = () => {
     if (productsQuery.isError) void productsQuery.refetch();
     if (summariesQuery.isError) void summariesQuery.refetch();
-    if (assetsQuery.isError) void assetsQuery.refetch();
   };
 
   const shortcuts: Array<{
@@ -243,7 +238,7 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
             <span>Deals only</span>
           </button>
 
-          {!productsQuery.isPending && (
+          {canShowResults && (
             <span className="text-xs text-slate-500 tabular-nums">
               {filteredProducts.length}{' '}
               {filteredProducts.length === 1 ? 'product' : 'products'}
@@ -261,7 +256,7 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
           <span className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" aria-hidden="true" />
             <span className="truncate">
-              Failed to load prices: {loadError instanceof Error ? loadError.message : 'Unknown error'}
+              Failed to load {productsQuery.error ? 'products' : 'prices'}: {loadError.message}
             </span>
           </span>
           <button
@@ -276,7 +271,7 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
 
       {/* Product list */}
       <div className="space-y-2.5">
-        {productsQuery.isPending ? (
+        {productsQuery.isPending || (waitingForDeals && summariesQuery.isPending) ? (
           <div role="status" aria-busy="true" className="space-y-2.5">
             {Array.from({ length: 3 }).map((_, idx) => (
               <div
@@ -285,7 +280,7 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
               />
             ))}
           </div>
-        ) : visibleProducts.length === 0 ? (
+        ) : !canShowResults ? null : visibleProducts.length === 0 ? (
           <div
             role="status"
             className="p-6 rounded-xl bg-white border border-slate-200 text-center space-y-2"
@@ -361,7 +356,7 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
                             </div>
                           )}
                         </>
-                      ) : summariesQuery.isPending && !summariesQuery.isError ? (
+                      ) : summariesQuery.isPending ? (
                         <div
                           role="status"
                           aria-label="Loading price"
@@ -369,7 +364,7 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
                         />
                       ) : (
                         <div className="text-xs font-medium text-slate-400">
-                          No price yet
+                          {summary ? 'No price yet' : 'Price unavailable'}
                         </div>
                       )}
                     </div>
@@ -442,7 +437,10 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
       <MealVoucherDrawer
         open={voucherDrawerOpen}
         onOpenChange={setVoucherDrawerOpen}
-        assetAccounts={assetAccounts}
+        voucherAccounts={voucherAccounts}
+        loading={assetsQuery.isPending}
+        error={assetsQuery.error}
+        onRetry={() => void assetsQuery.refetch()}
       />
 
       {historyProduct && (

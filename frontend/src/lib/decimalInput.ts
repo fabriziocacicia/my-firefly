@@ -26,3 +26,9 @@ export function parseDecimalInput(
   if (!Number.isFinite(parsed)) return null;
   return parsed === 0 ? 0 : parsed;
 }
+
+export function parseMoneyInput(raw: string): number | null {
+  if (/[.,]\d{3}/.test(raw)) return null;
+  const value = parseDecimalInput(raw);
+  return value !== null && Number.isSafeInteger(Math.round(value * 100)) ? value : null;
+}

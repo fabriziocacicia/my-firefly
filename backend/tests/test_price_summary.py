@@ -102,6 +102,24 @@ class PriceSummaryEndpointTests(unittest.TestCase):
         self._assert_matches_history(ids[1], summaries[ids[1]], "€/L")
         self._assert_matches_history(ids[2], summaries[ids[2]], "€/pc")
 
+    def test_latest_visible_price_uses_its_own_unit_not_the_catalog_default(self):
+        with Session(self.engine) as session:
+            product = Product(name="Melon", default_unit="pcs")
+            session.add(product)
+            session.flush()
+            pid = product.id
+            for day, unit, quantity in [(2, "kg", 2), (1, "pcs", 1)]:
+                session.add(PriceRecord(
+                    product_id=pid, firefly_account_id=20, recorded_date=date(2026, 4, day),
+                    paid_price=6, regular_price=6, quantity=quantity, unit=unit,
+                    normalized_unit_price=6 / quantity, source_type="manual",
+                ))
+            session.commit()
+
+        summary = self._fetch_summaries()[pid]
+        self.assertEqual(summary["latest_normalized_unit_price"], 3)
+        self._assert_matches_history(pid, summary, "€/kg")
+
     def test_deal_ratings_and_multipack_normalization_parity(self):
         with Session(self.engine) as session:
             p_atl = Product(name="Cola", default_unit="ml", sale_mode="packaged", pack_count=6, unit_size=330, package_size=1980)

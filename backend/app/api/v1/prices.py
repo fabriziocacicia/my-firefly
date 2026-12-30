@@ -203,18 +203,13 @@ def get_product_price_summaries(session: Session = Depends(get_session)):
     for product in products:
         if product.id is None:
             continue
-        label = normalized_unit_label(product.default_unit)
         prod_records = records_by_product.get(product.id, [])
         if not prod_records:
             summaries.append(
                 ProductPriceSummary(
                     product_id=product.id,
                     record_count=0,
-                    latest_recorded_date=None,
-                    latest_paid_price=None,
-                    latest_normalized_unit_price=None,
-                    normalized_unit_label=label,
-                    analysis=None,
+                    normalized_unit_label=normalized_unit_label(product.default_unit),
                 )
             )
             continue
@@ -231,7 +226,7 @@ def get_product_price_summaries(session: Session = Depends(get_session)):
                 latest_recorded_date=latest_rec.recorded_date,
                 latest_paid_price=latest_price.paid_price,
                 latest_normalized_unit_price=latest_price.normalized_unit_price,
-                normalized_unit_label=label,
+                normalized_unit_label=normalized_unit_label(latest_rec.unit or product.default_unit),
                 analysis=DealAnalysisRead(**analysis_dict),
             )
         )

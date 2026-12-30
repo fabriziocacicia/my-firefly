@@ -4,8 +4,9 @@ from typing import Optional, List
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
+from sqlalchemy import String, cast, func
 from sqlalchemy.orm import selectinload
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 from app.core.database import get_session
 from app.services.firefly import firefly_client
 from app.services.classification import (
@@ -15,6 +16,7 @@ from app.services.classification import (
 from app.models.company import CompanyAccountLink
 from app.models.account_metadata import AccountMetadata, AccountRole
 from app.models.asset_account import AssetAccountMetadata, AssetAccountType
+from app.models.firefly_cache import FireflySyncedSplit
 from app.models.person import PersonAccountType
 from app.services.people import load_person_link_map
 from app.services.vouchers import compute_voucher_balance_status, to_cents
@@ -213,6 +215,7 @@ class FireflyAssetAccount(BaseModel):
     default_recharge_description: Optional[str] = None
     notes: Optional[str] = None
     usable_vouchers: Optional[int] = None
+    is_preferred_voucher: bool = False
     is_exact_multiple: bool = True
     balance_discrepancy: float = 0.0
 
@@ -293,6 +296,36 @@ class FireflyBillBrief(BaseModel):
     repeat_freq: Optional[str] = None
 
 
+def _mark_preferred_voucher(session: Session, accounts: list[FireflyAssetAccount]) -> None:
+    vouchers = [a for a in accounts if a.asset_type == AssetAccountType.MEAL_VOUCHER]
+    if not vouchers:
+        return
+    if len(vouchers) == 1:
+        vouchers[0].is_preferred_voucher = True
+        return
+
+    source = col(FireflySyncedSplit.firefly_source_account_id)
+    timestamp = cast(FireflySyncedSplit.tx_date, String) + " " + func.coalesce(
+        FireflySyncedSplit.tx_time, ""
+    )
+    rows = session.exec(
+        select(
+            source,
+            func.count(col(FireflySyncedSplit.firefly_transaction_id).distinct()),
+            func.max(timestamp),
+        )
+        .where(
+            FireflySyncedSplit.tx_type == "withdrawal",
+            source.in_([a.id for a in vouchers]),
+        )
+        .group_by(source)
+    )
+    usage = {account_id: (count, latest) for account_id, count, latest in rows}
+    vouchers.sort(key=lambda a: (a.name.casefold(), a.id))
+    preferred = max(vouchers, key=lambda a: usage.get(a.id, (0, "")))
+    preferred.is_preferred_voucher = True
+
+
 @router.get("/asset-accounts", response_model=List[FireflyAssetAccount])
 async def list_asset_accounts(session: Session = Depends(get_session)):
     try:
@@ -370,6 +403,7 @@ async def list_asset_accounts(session: Session = Depends(get_session)):
                 balance_discrepancy=balance_discrepancy,
             )
         )
+    _mark_preferred_voucher(session, results)
     return results
 
 
