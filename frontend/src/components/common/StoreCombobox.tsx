@@ -245,6 +245,9 @@ export const StoreCombobox: React.FC<StoreComboboxProps> = ({
         break;
       case 'Escape':
         e.preventDefault();
+        e.nativeEvent.preventDefault?.();
+        e.stopPropagation();
+        e.nativeEvent.stopPropagation?.();
         setIsOpen(false);
         setActiveIndex(-1);
         setInputValue(selectedName);

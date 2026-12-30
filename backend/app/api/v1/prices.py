@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 import httpx
@@ -7,11 +8,13 @@ from sqlmodel import Session, select
 from app.core.database import get_session
 from app.models.firefly_cache import FireflySyncedSplit
 from app.models.price import (
+    DealAnalysisRead,
     PriceRecord,
     PriceRecordCreate,
     PriceRecordMergeRequest,
     PriceRecordRead,
     PriceRecordUpdate,
+    ProductPriceSummary,
     SplitMergeGroup,
 )
 from app.models.product import Product
@@ -25,6 +28,7 @@ from app.services.pricing import (
     compute_deal_analysis,
     compute_linked_initial_pricing,
     normalize_unit_price,
+    normalized_unit_label,
     recompute_normalized_prices,
 )
 from app.services.refund_eligibility import (
@@ -33,7 +37,7 @@ from app.services.refund_eligibility import (
     refund_adjusted_price,
     refund_merge_groups,
 )
-from app.services.receipt_refunds import receipt_refunds
+from app.services.receipt_refunds import ReceiptRefunds, receipt_refunds
 
 router = APIRouter(prefix="/prices", tags=["Price Intelligence & History"])
 
@@ -146,6 +150,94 @@ async def _serialize_price_record(
     return _build_price_record_read(record, store_name, meta)
 
 
+def _compute_product_price_analysis(
+    product: Product,
+    records: Sequence[PriceRecord],
+    refunds: ReceiptRefunds,
+) -> tuple[list[PurchasePrice], dict]:
+    prices = [refund_adjusted_price(r, refunds) for r in records]
+    paid_prices = [p.paid_price for p in prices]
+    reg_prices = [p.regular_price for p in prices]
+    norm_paid_prices = [
+        p.normalized_unit_price
+        for p in prices
+        if p.normalized_unit_price is not None
+    ]
+    norm_reg_prices = [
+        norm_reg
+        for r, p in zip(records, prices)
+        if (norm_reg := _resolve_normalized_regular_price(r, product, p)) is not None
+    ]
+    latest = prices[-1]
+    analysis = compute_deal_analysis(
+        current_price=latest.paid_price,
+        regular_price=latest.regular_price,
+        history_prices=paid_prices,
+        history_regular_prices=reg_prices,
+        normalized_current_price=latest.normalized_unit_price,
+        normalized_prices=norm_paid_prices,
+        normalized_regular_prices=norm_reg_prices,
+    )
+    return prices, analysis
+
+
+@router.get("/summary", response_model=list[ProductPriceSummary])
+def get_product_price_summaries(session: Session = Depends(get_session)):
+    products = session.exec(select(Product).order_by(Product.id.asc())).all()
+    refunds = receipt_refunds(session)
+    visible_records = session.exec(
+        select(PriceRecord)
+        .where(is_visible_purchase_price(refunds))
+        .order_by(
+            PriceRecord.product_id.asc(),
+            PriceRecord.recorded_date.asc(),
+            PriceRecord.id.asc(),
+        )
+    ).all()
+
+    records_by_product: dict[int, list[PriceRecord]] = {}
+    for rec in visible_records:
+        records_by_product.setdefault(rec.product_id, []).append(rec)
+
+    summaries: list[ProductPriceSummary] = []
+    for product in products:
+        if product.id is None:
+            continue
+        label = normalized_unit_label(product.default_unit)
+        prod_records = records_by_product.get(product.id, [])
+        if not prod_records:
+            summaries.append(
+                ProductPriceSummary(
+                    product_id=product.id,
+                    record_count=0,
+                    latest_recorded_date=None,
+                    latest_paid_price=None,
+                    latest_normalized_unit_price=None,
+                    normalized_unit_label=label,
+                    analysis=None,
+                )
+            )
+            continue
+
+        prices, analysis_dict = _compute_product_price_analysis(
+            product, prod_records, refunds
+        )
+        latest_rec = prod_records[-1]
+        latest_price = prices[-1]
+        summaries.append(
+            ProductPriceSummary(
+                product_id=product.id,
+                record_count=len(prod_records),
+                latest_recorded_date=latest_rec.recorded_date,
+                latest_paid_price=latest_price.paid_price,
+                latest_normalized_unit_price=latest_price.normalized_unit_price,
+                normalized_unit_label=label,
+                analysis=DealAnalysisRead(**analysis_dict),
+            )
+        )
+    return summaries
+
+
 @router.get("/history/{product_id}")
 async def get_product_price_history(
     product_id: int, session: Session = Depends(get_session)
@@ -184,30 +276,7 @@ async def get_product_price_history(
             "records": [],
         }
 
-    prices = [refund_adjusted_price(r, refunds) for r in records]
-    paid_prices = [p.paid_price for p in prices]
-    reg_prices = [p.regular_price for p in prices]
-    norm_paid_prices = [
-        p.normalized_unit_price
-        for p in prices
-        if p.normalized_unit_price is not None
-    ]
-    norm_reg_prices = [
-        norm_reg
-        for r, p in zip(records, prices)
-        if (norm_reg := _resolve_normalized_regular_price(r, product, p)) is not None
-    ]
-    latest = prices[-1]
-
-    analysis = compute_deal_analysis(
-        current_price=latest.paid_price,
-        regular_price=latest.regular_price,
-        history_prices=paid_prices,
-        history_regular_prices=reg_prices,
-        normalized_current_price=latest.normalized_unit_price,
-        normalized_prices=norm_paid_prices,
-        normalized_regular_prices=norm_reg_prices,
-    )
+    prices, analysis = _compute_product_price_analysis(product, records, refunds)
 
     account_ids = {r.firefly_account_id for r in records if r.firefly_account_id}
     resolved_names = await firefly_client.resolve_expense_account_names(account_ids)

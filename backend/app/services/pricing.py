@@ -2,6 +2,15 @@ import statistics
 from typing import Optional
 
 
+def normalized_unit_label(default_unit: str) -> str:
+    clean = (default_unit or "").lower().strip()
+    if clean in ("g", "kg"):
+        return "€/kg"
+    if clean in ("ml", "l"):
+        return "€/L"
+    return "€/pc"
+
+
 def normalize_unit_price(
     price: float,
     quantity: float = 1.0,

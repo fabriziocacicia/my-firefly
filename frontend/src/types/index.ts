@@ -203,6 +203,21 @@ export interface DealAnalysis {
   normalized_baseline_regular_price?: number | null;
 }
 
+export interface ProductPriceSummary {
+  product_id: number;
+  record_count: number;
+  latest_recorded_date?: string | null;
+  latest_paid_price?: number | null;
+  latest_normalized_unit_price?: number | null;
+  normalized_unit_label: string;
+  analysis: DealAnalysis | null;
+}
+
+export interface MealVoucherSplitResponse {
+  ticket_amount: number;
+  card_remainder: number;
+}
+
 export interface FireflyExpenseAccountBrief {
   id: number;
   name: string;

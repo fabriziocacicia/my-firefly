@@ -8,7 +8,8 @@ import {
   FireflyLiabilityAccount, RefundAccountMapping, RefundProposal, RefundReviewPage, PartialRefundAnswer,
   AccountMetadata, AccountMetadataUpdate, AssetAccountMetadataUpdate,
   VoucherRechargeRequest, VoucherRechargeResponse,
-  ProductPriceHistoryResponse, ReceiptCreatePayload, ReceiptRecord, ReceiptAttachment,
+  ProductPriceHistoryResponse, ProductPriceSummary, MealVoucherSplitResponse,
+  ReceiptCreatePayload, ReceiptRecord, ReceiptAttachment,
   MusicStoreInfo, MusicOrderParseResponse, MusicOrderCreateRequest, MusicOrderRead,
   MusicOrderUpdateRequest, MusicOrderSyncResponse,
   Person, PersonCreatePayload, PersonUpdatePayload, PersonAccountLinkCreate, PersonSuggestion,
@@ -549,6 +550,8 @@ export const api = {
   },
 
   prices: {
+    getSummaries: (options?: { signal?: AbortSignal }) =>
+      request<ProductPriceSummary[]>('/prices/summary', { signal: options?.signal }),
     record: (data: {
       product_id: number;
       firefly_account_id: number;
@@ -630,7 +633,7 @@ export const api = {
       card_account_id: number;
       total_amount: number;
       description?: string;
-    }) => request<any>('/workflows/meal-voucher-split', { method: 'POST', body: JSON.stringify(data) }),
+    }) => request<MealVoucherSplitResponse>('/workflows/meal-voucher-split', { method: 'POST', body: JSON.stringify(data) }),
   },
 
   sharedSubscriptions: {
