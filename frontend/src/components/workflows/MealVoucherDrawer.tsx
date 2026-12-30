@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import { Drawer } from '@base-ui/react/drawer';
 import { Ticket, X } from 'lucide-react';
 import type { FireflyAssetAccount } from '../../types';
-import { MealVoucherSplitterCard } from './MealVoucherSplitterCard';
+import { MealVoucherCalculator } from './MealVoucherCalculator';
 
 export interface MealVoucherDrawerProps {
   open: boolean;
@@ -82,12 +82,7 @@ export const MealVoucherDrawer: React.FC<MealVoucherDrawerProps> = ({
                   </Drawer.Close>
                 </div>
 
-                <MealVoucherSplitterCard
-                  assetAccounts={assetAccounts}
-                  compact
-                  inDrawer
-                  calculatorOnly
-                />
+                <MealVoucherCalculator assetAccounts={assetAccounts} />
               </Drawer.Content>
             </Drawer.Popup>
           </Drawer.Viewport>

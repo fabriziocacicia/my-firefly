@@ -58,57 +58,64 @@ export function filterAndRankAlVoloProducts(
   const normalizedQuery = normalizeSearchText(query);
   const tokens = normalizedQuery ? normalizedQuery.split(/\s+/).filter(Boolean) : [];
 
-  const filtered = products.filter((product) => {
-    if (dealsOnly) {
-      const rating = summariesByProductId.get(product.id)?.analysis?.deal_rating;
-      if (!isDealRating(rating)) {
-        return false;
-      }
-    }
-    if (tokens.length === 0) {
-      return true;
-    }
-    const haystack = `${normalizeSearchText(product.name)} ${getSecondarySearchText(product)}`;
-    return tokens.every((token) => haystack.includes(token));
-  });
+  const matched: Array<{
+    product: Product;
+    rank: number;
+    hasPrices: boolean;
+    latestDate: string;
+  }> = [];
 
-  if (tokens.length === 0) {
-    return filtered.sort((a, b) => {
-      const sa = summariesByProductId.get(a.id);
-      const sb = summariesByProductId.get(b.id);
-      const aHasPrices = (sa?.record_count ?? 0) > 0;
-      const bHasPrices = (sb?.record_count ?? 0) > 0;
-      if (aHasPrices !== bHasPrices) {
-        return aHasPrices ? -1 : 1;
-      }
-      if (aHasPrices && bHasPrices) {
-        const dateA = sa?.latest_recorded_date ?? '';
-        const dateB = sb?.latest_recorded_date ?? '';
-        if (dateA !== dateB) {
-          return dateB.localeCompare(dateA);
-        }
-      }
-      return compareAlphabetical(a, b);
-    });
+  for (const product of products) {
+    const summary = summariesByProductId.get(product.id);
+    if (dealsOnly && !isDealRating(summary?.analysis?.deal_rating)) {
+      continue;
+    }
+
+    const hasPrices = (summary?.record_count ?? 0) > 0;
+    const latestDate = summary?.latest_recorded_date ?? '';
+
+    if (tokens.length === 0) {
+      matched.push({ product, rank: 0, hasPrices, latestDate });
+      continue;
+    }
+
+    const normName = normalizeSearchText(product.name);
+    const haystack = `${normName} ${getSecondarySearchText(product)}`;
+    if (!tokens.every((token) => haystack.includes(token))) {
+      continue;
+    }
+
+    let rank = 3;
+    if (normName.startsWith(normalizedQuery)) {
+      rank = 0;
+    } else if (normName.includes(normalizedQuery)) {
+      rank = 1;
+    } else if (tokens.every((t) => normName.includes(t))) {
+      rank = 2;
+    }
+
+    matched.push({ product, rank, hasPrices, latestDate });
   }
 
-  const getRank = (product: Product): number => {
-    const normName = normalizeSearchText(product.name);
-    if (normName.startsWith(normalizedQuery)) return 0;
-    if (normName.includes(normalizedQuery)) return 1;
-    if (tokens.every((t) => normName.includes(t))) return 2;
-    return 3;
-  };
-
-  return filtered.sort((a, b) => {
-    const rankDiff = getRank(a) - getRank(b);
-    if (rankDiff !== 0) return rankDiff;
-
-    const aHasPrices = (summariesByProductId.get(a.id)?.record_count ?? 0) > 0;
-    const bHasPrices = (summariesByProductId.get(b.id)?.record_count ?? 0) > 0;
-    if (aHasPrices !== bHasPrices) {
-      return aHasPrices ? -1 : 1;
+  matched.sort((a, b) => {
+    if (tokens.length === 0) {
+      if (a.hasPrices !== b.hasPrices) {
+        return a.hasPrices ? -1 : 1;
+      }
+      if (a.hasPrices && b.hasPrices && a.latestDate !== b.latestDate) {
+        return b.latestDate.localeCompare(a.latestDate);
+      }
+      return compareAlphabetical(a.product, b.product);
     }
-    return compareAlphabetical(a, b);
+
+    if (a.rank !== b.rank) {
+      return a.rank - b.rank;
+    }
+    if (a.hasPrices !== b.hasPrices) {
+      return a.hasPrices ? -1 : 1;
+    }
+    return compareAlphabetical(a.product, b.product);
   });
+
+  return matched.map((entry) => entry.product);
 }

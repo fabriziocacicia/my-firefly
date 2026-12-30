@@ -234,6 +234,13 @@ describe('AlVoloPage', () => {
     expect(within(drawer).getByText('€3.00')).toBeTruthy();
     expect(within(drawer).getByText('€23.80')).toBeTruthy();
 
+    // Negative ticket count clamps voucher amount to €0.00 and flags invalid state
+    const countInput = within(drawer).getByLabelText<HTMLInputElement>('Ticket Count');
+    fireEvent.change(countInput, { target: { value: '-2' } });
+    expect(countInput.getAttribute('aria-invalid')).toBe('true');
+    expect(within(drawer).getByText('€0.00')).toBeTruthy();
+    expect(within(drawer).getAllByText('€23.80').length).toBe(2);
+
     expect(calls.some((c) => c.url === '/api/v1/workflows/meal-voucher-split')).toBe(false);
 
     fireEvent.click(within(drawer).getByRole('button', { name: 'Close meal voucher drawer' }));
@@ -242,11 +249,41 @@ describe('AlVoloPage', () => {
     });
   });
 
+  it('shows loading placeholder instead of "No price yet" while summaries are pending', async () => {
+    let resolveSummaries!: (res: Response) => void;
+    spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.startsWith('/api/v1/products/')) return Response.json(PRODUCTS);
+      if (url === '/api/v1/prices/summary') {
+        return new Promise<Response>((resolve) => {
+          resolveSummaries = resolve;
+        });
+      }
+      if (url === '/api/v1/firefly/asset-accounts') return Response.json(ASSETS);
+      return Response.json({});
+    });
+
+    const client = createTestQueryClient();
+    render(
+      <AppQueryProvider client={client} disablePersistence>
+        <AlVoloPage />
+      </AppQueryProvider>
+    );
+
+    expect(await screen.findByText('Caffè Espresso')).toBeTruthy();
+    expect(screen.getAllByRole('status', { name: 'Loading price' }).length).toBe(2);
+    expect(screen.queryByText('No price yet')).toBeNull();
+
+    resolveSummaries(Response.json(SUMMARIES));
+    expect(await screen.findByText('€2.99')).toBeTruthy();
+    expect(screen.queryByRole('status', { name: 'Loading price' })).toBeNull();
+  });
+
   it('lazy-loads PriceHistoryModal on History click', async () => {
     renderAlVolo();
     await screen.findByText('Caffè Espresso');
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'History' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'History for Caffè Espresso' }));
     const historyDialog = await screen.findByRole('dialog');
     expect(within(historyDialog).getByText('Caffè Espresso')).toBeTruthy();
     fireEvent.click(within(historyDialog).getByRole('button', { name: 'Close modal' }));

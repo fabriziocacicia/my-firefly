@@ -221,7 +221,7 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
               type="button"
               aria-label="Clear product search"
               onClick={() => setSearchQuery('')}
-              className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700"
+              className="absolute right-0.5 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700"
             >
               <X className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -233,7 +233,7 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
             type="button"
             aria-pressed={dealsOnly}
             onClick={() => setDealsOnly((prev) => !prev)}
-            className={`min-h-[36px] px-3 py-1 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
+            className={`min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 ${
               dealsOnly
                 ? 'bg-emerald-600 text-white border-emerald-700'
                 : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -267,7 +267,7 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
           <button
             type="button"
             onClick={handleRetry}
-            className="min-h-[36px] px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold shrink-0"
+            className="min-h-[44px] sm:min-h-[36px] px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold shrink-0"
           >
             Retry
           </button>
@@ -304,7 +304,7 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
                   setSearchQuery('');
                   setDealsOnly(false);
                 }}
-                className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className="min-h-[44px] px-3.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Reset filters
               </button>
@@ -361,6 +361,12 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
                             </div>
                           )}
                         </>
+                      ) : summariesQuery.isPending && !summariesQuery.isError ? (
+                        <div
+                          role="status"
+                          aria-label="Loading price"
+                          className="h-5 w-14 rounded bg-slate-200/70 animate-pulse ml-auto"
+                        />
                       ) : (
                         <div className="text-xs font-medium text-slate-400">
                           No price yet
@@ -383,6 +389,7 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
+                        aria-label={`History for ${product.name}`}
                         onClick={() => setHistoryProduct(product)}
                         className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1"
                       >

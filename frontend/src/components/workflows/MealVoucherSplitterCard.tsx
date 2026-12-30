@@ -4,8 +4,6 @@ import {
   AlertCircle,
   Calculator,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Send,
   Ticket,
 } from 'lucide-react';
@@ -14,23 +12,18 @@ import { parseDecimalInput } from '../../lib/decimalInput';
 import { queryKeys } from '../../lib/queryKeys';
 import type { FireflyAssetAccount } from '../../types';
 import { StoreCombobox } from '../common/StoreCombobox';
+import { computeMealVoucherSplit } from './MealVoucherCalculator';
 
 export interface MealVoucherSplitterCardProps {
   assetAccounts: FireflyAssetAccount[];
   assetAccountsLoading?: boolean;
   onMutation?: () => Promise<unknown> | void;
-  compact?: boolean;
-  inDrawer?: boolean;
-  calculatorOnly?: boolean;
 }
 
 export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = ({
   assetAccounts,
   assetAccountsLoading = false,
   onMutation,
-  compact = false,
-  inDrawer = false,
-  calculatorOnly = false,
 }) => {
   const queryClient = useQueryClient();
   const baseId = useId();
@@ -39,7 +32,6 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
   const countInputId = `${baseId}-count`;
   const ticketSelectId = `${baseId}-ticket`;
   const cardSelectId = `${baseId}-card`;
-  const postSectionId = `${baseId}-post-section`;
 
   const [destAccountId, setDestAccountId] = useState<number | ''>('');
   const [destAccountName, setDestAccountName] = useState<string>('');
@@ -52,7 +44,6 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
   const [voucherSubmitting, setVoucherSubmitting] = useState(false);
   const [voucherSuccess, setVoucherSuccess] = useState<string | null>(null);
   const [voucherError, setVoucherError] = useState<string | null>(null);
-  const [postExpanded, setPostExpanded] = useState(!compact);
 
   useEffect(() => {
     if (!assetAccounts.length) return;
@@ -90,17 +81,11 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
     (parsedTicketValue === null || parsedTicketValue <= 0);
 
   const numericTotal = parsedTotal !== null && parsedTotal > 0 ? parsedTotal : 0;
-  const count = parseInt(ticketCount, 10) || 0;
+  const parsedCount = parseInt(ticketCount, 10);
+  const countInvalid =
+    ticketCount.trim() !== '' && (Number.isNaN(parsedCount) || parsedCount < 0);
   const singleValue =
     parsedTicketValue !== null && parsedTicketValue > 0 ? parsedTicketValue : 0;
-  const calculatedTicketTotal = Math.min(
-    numericTotal,
-    Math.round(count * singleValue * 100) / 100
-  );
-  const calculatedCardRemainder = Math.max(
-    0,
-    Math.round((numericTotal - calculatedTicketTotal) * 100) / 100
-  );
 
   const usableVouchers =
     selectedTicketAccount?.asset_type === 'meal_voucher' &&
@@ -108,12 +93,16 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
       ? selectedTicketAccount.usable_vouchers
       : null;
 
-  const maxFitCount = Math.max(
-    0,
-    Math.min(
-      usableVouchers ?? 99,
-      singleValue > 0 ? Math.floor((numericTotal + 1e-9) / singleValue) : 0
-    )
+  const {
+    count,
+    maxFitCount,
+    voucherAmount: calculatedTicketTotal,
+    cardRemainder: calculatedCardRemainder,
+  } = computeMealVoucherSplit(
+    numericTotal,
+    singleValue,
+    Number.isNaN(parsedCount) ? 0 : parsedCount,
+    usableVouchers
   );
 
   const voucherAccounts = assetAccounts.filter((a) => a.asset_type === 'meal_voucher');
@@ -131,6 +120,7 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
     hasCardAccount &&
     !totalInvalid &&
     !ticketValueInvalid &&
+    !countInvalid &&
     parsedTotal !== null &&
     parsedTotal > 0 &&
     parsedTicketValue !== null &&
@@ -138,7 +128,7 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
 
   const handleExecuteMealVoucher = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (calculatorOnly || !canSubmit) return;
+    if (!canSubmit) return;
 
     // Query notifications can reach React after the cache has already changed.
     const latest = queryClient.getQueryData<FireflyAssetAccount[]>(queryKeys.assetAccounts.all);
@@ -179,46 +169,32 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
   };
 
   return (
-    <div
-      className={
-        inDrawer
-          ? 'space-y-4'
-          : `${
-              compact ? 'p-4 sm:p-5' : 'max-w-2xl p-6'
-            } bg-white rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between`
-      }
-    >
-      <div className={inDrawer ? 'space-y-4' : undefined}>
-        {!inDrawer && (
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-slate-100">
-            <div className="flex items-center space-x-3 min-w-0">
-              <div className={`${compact ? 'p-2' : 'p-2.5'} rounded-xl bg-amber-50 text-amber-700 shrink-0`}>
-                <Ticket className={compact ? 'w-5 h-5' : 'w-6 h-6'} aria-hidden="true" />
-              </div>
-              <div className="min-w-0">
-                <h2 className="text-base font-bold text-slate-900">
-                  Buoni Pasto / Split Payment Wizard
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Auto-balances voucher limit + card remainder into 2 Firefly transactions
-                </p>
-              </div>
+    <div className="max-w-2xl p-6 bg-white rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+      <div>
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-slate-100">
+          <div className="flex items-center space-x-3 min-w-0">
+            <div className="p-2.5 rounded-xl bg-amber-50 text-amber-700 shrink-0">
+              <Ticket className="w-6 h-6" aria-hidden="true" />
             </div>
-
-            {pillAccount && typeof pillAccount.usable_vouchers === 'number' && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900 tabular-nums shrink-0">
-                {pillAccount.usable_vouchers} usable · €{pillAccount.current_balance}
-              </span>
-            )}
+            <div className="min-w-0">
+              <h2 className="text-base font-bold text-slate-900">
+                Buoni Pasto / Split Payment Wizard
+              </h2>
+              <p className="text-xs text-slate-500">
+                Auto-balances voucher limit + card remainder into 2 Firefly transactions
+              </p>
+            </div>
           </div>
-        )}
+
+          {pillAccount && typeof pillAccount.usable_vouchers === 'number' && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900 tabular-nums shrink-0">
+              {pillAccount.usable_vouchers} usable · €{pillAccount.current_balance}
+            </span>
+          )}
+        </div>
 
         {voucherSuccess && (
-          <div
-            className={`${
-              inDrawer ? '' : 'mt-4 '
-            }p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-start space-x-2`}
-          >
+          <div className="mt-4 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-start space-x-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
             <span>{voucherSuccess}</span>
           </div>
@@ -227,16 +203,14 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
         {voucherError && (
           <div
             role="alert"
-            className={`${
-              inDrawer ? '' : 'mt-4 '
-            }p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start space-x-2`}
+            className="mt-4 p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start space-x-2"
           >
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" aria-hidden="true" />
             <span>{voucherError}</span>
           </div>
         )}
 
-        <form onSubmit={handleExecuteMealVoucher} className={`${inDrawer ? '' : 'mt-4 '}space-y-4`}>
+        <form onSubmit={handleExecuteMealVoucher} className="mt-4 space-y-4">
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <div className="col-span-2 sm:col-span-1">
               <label htmlFor={totalInputId} className="block text-xs font-semibold text-slate-700 mb-1">
@@ -301,9 +275,14 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
                 inputMode="numeric"
                 min="0"
                 max={usableVouchers ?? 99}
+                aria-invalid={countInvalid || undefined}
                 value={ticketCount}
                 onChange={(e) => setTicketCount(e.target.value)}
-                className="w-full min-h-[44px] sm:min-h-0 px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums"
+                className={`w-full min-h-[44px] sm:min-h-0 px-3 py-2 border rounded-lg text-sm tabular-nums ${
+                  countInvalid
+                    ? 'border-rose-400 focus:ring-rose-500'
+                    : 'border-slate-300'
+                }`}
               />
             </div>
           </div>
@@ -312,14 +291,14 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
           <div className="p-3.5 bg-amber-50/60 rounded-xl border border-amber-200/80 text-xs">
             <span className="font-semibold text-amber-900 mb-1.5 flex items-center">
               <Calculator className="w-3.5 h-3.5 mr-1 shrink-0" aria-hidden="true" />
-              {calculatorOnly ? 'Split Preview' : 'Firefly Split Preview'}
+              Firefly Split Preview
             </span>
             <div className="flex justify-between py-0.5 text-slate-700">
-              <span>{calculatorOnly ? '1. Meal Vouchers:' : '1. Ticket Account Withdrawal:'}</span>
+              <span>1. Ticket Account Withdrawal:</span>
               <strong className="tabular-nums">€{calculatedTicketTotal.toFixed(2)}</strong>
             </div>
             <div className="flex justify-between py-0.5 text-slate-700">
-              <span>{calculatorOnly ? '2. Card / Cash Remainder:' : '2. Card Account Remainder:'}</span>
+              <span>2. Card Account Remainder:</span>
               <strong className="tabular-nums">€{calculatedCardRemainder.toFixed(2)}</strong>
             </div>
             <div className="mt-1 pt-1 border-t border-amber-200/60 flex justify-between font-bold text-slate-900">
@@ -328,25 +307,7 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
             </div>
           </div>
 
-          {!calculatorOnly && compact && (
-            <button
-              type="button"
-              aria-expanded={postExpanded}
-              aria-controls={postSectionId}
-              onClick={() => setPostExpanded((prev) => !prev)}
-              className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 flex items-center justify-between transition"
-            >
-              <span>Post split to Firefly III</span>
-              {postExpanded ? (
-                <ChevronUp className="w-4 h-4 text-slate-500" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="w-4 h-4 text-slate-500" aria-hidden="true" />
-              )}
-            </button>
-          )}
-
-          {!calculatorOnly && postExpanded && (
-            <div id={postSectionId} className="space-y-4">
+          <div className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Supermarket / Expense Account
@@ -428,8 +389,7 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
                     : 'Create Both Transactions in Firefly'}
                 </span>
               </button>
-            </div>
-          )}
+          </div>
         </form>
       </div>
     </div>

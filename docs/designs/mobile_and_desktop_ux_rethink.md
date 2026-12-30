@@ -124,7 +124,7 @@ cd frontend && bun --bun run dev
 - [`router.tsx`](../../frontend/src/router.tsx) defines `@tanstack/react-router` routes without a Vite codegen plugin or `routeTree.gen.ts`. [`App.tsx`](../../frontend/src/App.tsx) mounts the Query, environment, sync-job and receipt providers above the router so navigation does not recreate them.
 - Routes:
   - `/` and unknown paths → `/al-volo` when `mobile-shell` matches, `/workbench` otherwise (`replace: true`). The viewport rule never overrides an explicit page URL or redirects on resize.
-  - `/al-volo` — instant product price, normalized unit-rate, and Deal Score lookup (`GET /api/v1/prices/summary`), lazy `PriceHistoryModal`, header-triggered `MealVoucherDrawer` adaptive sheet wrapping shared `MealVoucherSplitterCard`, and quick links to `/workbench`, `/catalog/items`, and `/workflows` (M4 implemented).
+  - `/al-volo` — instant product price, normalized unit-rate, and Deal Score lookup (`GET /api/v1/prices/summary`), lazy `PriceHistoryModal`, header-triggered `MealVoucherDrawer` adaptive sheet wrapping standalone `MealVoucherCalculator`, and quick links to `/workbench`, `/catalog/items`, and `/workflows` (M4 implemented).
   - `/workbench` — restores the draft's entry mode. Without a saved mode, start in Card Stream below `768px` wide and Grid otherwise. Both modes remain selectable; automatic `mobile-shell` switching is planned for M6.
   - `/catalog` → `/catalog/items` (`replace: true`). Items uses `q`, `cat` and the first valid `tagIds` entry. `/catalog/backlog` uses `q`, `cat` and `status` (`unassociated`, `linked`, `ignored`, `needs_attention`) without filtering the products available for linking. `/catalog/tags` and `/catalog/analytics` have their own paths. The shared validator accepts `start`, `end` and `productId`, but they do not set dates or open a drawer in M2.
   - `/accounts` and legacy `/stores` → `/accounts/expenses` (`replace: true`). Expenses uses `q` and a validated role `filter`, e.g. `/accounts/expenses?q=Market&filter=chains`. Other tabs: `/accounts/chains`, `/accounts/people`, `/accounts/assets`, `/accounts/refunds`.
@@ -203,7 +203,7 @@ These are targets for M3–M6. M2 upgrades `PortalSelect` to Base UI `Popover` a
 - **`/al-volo` Supermarket View:**
   - Instant search box at top (reuse `products` and `prices.summaries` from memory when available; `<50 ms` local filtering). A cold start needs a network read under the M2 storage policy.
   - Compact product rows showing brand/name, packaging badge, latest paid price, normalized unit rate (`€/kg`, `€/L`, `€/pc`), all-time low, Deal Score pill, and 1-tap `History` trigger.
-  - Header **`Buoni Pasto`** action opens `MealVoucherDrawer` (adaptive Base UI `Drawer` sheet) wrapping the shared `<MealVoucherSplitterCard compact inDrawer calculatorOnly />` showing available usable vouchers and read-only checkout split math (`Vouchers × €unit + Card remainder`), **without** Firefly posting or monthly Spotify/iCloud+ cards.
+  - Header **`Buoni Pasto`** action opens `MealVoucherDrawer` (adaptive Base UI `Drawer` sheet) wrapping the read-only `<MealVoucherCalculator />` showing available usable vouchers (with an account selector when multiple voucher accounts exist) and checkout split math (`Vouchers × €unit + Card remainder`), **without** Firefly posting or monthly Spotify/iCloud+ cards.
 - **`PriceHistoryDrawer` & `SmartTagFilterBar`:**
   - `@base-ui/react` `Drawer` sized `100dvh`, `720–800px` wide on desktop (full-height keyboard-aware sheet via `<Drawer.VirtualKeyboardProvider>` on mobile).
   - Header includes `← Prev` / `Next →` buttons cycling through the parent view's filtered product list (prompting or pausing if an inline `SplitPriceEditor` has unsaved changes or merge checkboxes are selected).
@@ -251,8 +251,9 @@ frontend/
       ReceiptWorkbenchContext.tsx                     # Shared balances and local draft recovery
     components/
       DevFireflyControl.tsx                           # Base UI Popover with compact/side/align props (m3)
+      workflows/MealVoucherCalculator.tsx             # M4: pure split math + read-only checkout calculator
       workflows/MealVoucherDrawer.tsx                 # M4: Base UI adaptive calculator sheet with keyboard provider
-      workflows/MealVoucherSplitterCard.tsx           # M4: shared by /al-volo (inDrawer/compact) and /workflows
+      workflows/MealVoucherSplitterCard.tsx           # M4: WorkflowsPage Firefly wizard reusing computeMealVoucherSplit
       shell/AppShell.tsx                              # Adaptive navigation shell (m3)
       shell/MobileMoreDrawer.tsx                      # Base UI Drawer for secondary mobile destinations (m3)
       shell/SessionExpiredBanner.tsx                  # Re-authentication prompt with safe-area padding
@@ -339,7 +340,7 @@ def get_product_price_summaries(session: Session = Depends(get_session)):
 - [ ] `m2`: Verify standalone installation, SSE delivery and Authelia on the deployed stack. An HTTP `401` (including from `refreshJobs()` after an SSE error) shows the banner. Verify that re-login restores the saved receipt and attachment without replaying writes.
 - [x] `m3`: Zero horizontal nav scrolling or clipping at `440px`, `768px`, `900px`, `956px`, and `1440px`; 100% of app features accessible on both mobile and desktop (automated via `AppShell.test.tsx` & `viewport.test.ts`; live iPhone check pending).
 - [ ] `m3`: Verify on physical iPhone 16 Pro Max (portrait `440×956` and landscape `956×440`): zero iOS WebKit input auto-zoom, Dynamic Island & home-bar safe areas in both `prod` and `dev`, software keyboard auto-hide, and `[DEV]` chrome visibility.
-- [x] `m4`: `GET /api/v1/prices/summary` matches `/api/v1/prices/history/{id}` across refund/merge/loose-weight cases with zero Firefly HTTP calls (verified in `test_price_summary.py`); `/al-volo` renders instant local search, Deal Scores, lazy `PriceHistoryModal`, and header-triggered `MealVoucherDrawer` wrapping shared `MealVoucherSplitterCard` (verified in `AlVoloPage.test.tsx`; live iPhone timing check pending).
+- [x] `m4`: `GET /api/v1/prices/summary` matches `/api/v1/prices/history/{id}` across refund/merge/loose-weight cases with zero Firefly HTTP calls (verified in `test_price_summary.py`); `/al-volo` renders instant local search, Deal Scores, lazy `PriceHistoryModal`, and header-triggered `MealVoucherDrawer` wrapping `MealVoucherCalculator` (verified in `AlVoloPage.test.tsx`; live iPhone timing check pending).
 - [ ] `m5`: `Tag Analytics` and `Catalog` no longer render an uncollapsed `285+` tag-pill wall; `PriceHistoryDrawer` uses `100dvh` (`720–800px` desktop) with working `← / →` navigation and progressive rows preserving inline `SplitPriceEditor` state and `"Show in timeline ↓"`.
 - [ ] `m6`: `Receipt Workbench` shows a compact collapsible header, auto-switches to `CardStreamView` on mobile-shell, previews/shares attachments in-app without trapping standalone iOS PWA users, and `ExpenseAccountsTab` keeps a full-width usable search input at `768–900px`.
 
