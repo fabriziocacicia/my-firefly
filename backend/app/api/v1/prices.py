@@ -135,7 +135,7 @@ def _build_price_record_read(
 
 
 async def _serialize_price_record(
-    record: PriceRecord, session: Optional[Session] = None
+    record: PriceRecord, session: Session
 ) -> PriceRecordRead:
     resolved_names = await firefly_client.resolve_expense_account_names(
         {record.firefly_account_id}
@@ -144,7 +144,7 @@ async def _serialize_price_record(
         record.firefly_account_id,
         f"Account #{record.firefly_account_id}",
     )
-    meta = _hydrate_price_metadata(session, [record]) if session is not None else {}
+    meta = _hydrate_price_metadata(session, [record])
     return _build_price_record_read(record, store_name, meta)
 
 

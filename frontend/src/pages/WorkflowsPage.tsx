@@ -25,8 +25,7 @@ export const WorkflowsPage: React.FC = () => {
         </p>
       </div>
 
-      <div className="mt-8 space-y-10">
-        {/* SHARED SUBSCRIPTIONS */}
+      <div className="mt-8">
         <SharedSubscriptionsSection
           assetAccounts={assetAccounts}
           assetAccountsLoading={assets.isPending}

@@ -115,23 +115,6 @@ describe('WorkflowsPage', () => {
       if (url === '/api/v1/firefly/bills') return jsonResponse([]);
       if (url === '/api/v1/firefly/categories') return jsonResponse([]);
       if (url === '/api/v1/firefly/tags') return jsonResponse([]);
-      if (url === '/api/v1/shared-subscriptions/spotify/preview') {
-        return jsonResponse({
-          description: 'Abbonamento Spotify Dicembre 2026',
-          charge_timestamp: '2026-12-30T10:00:00',
-          total_amount_cents: 2099,
-          credit_amount_cents: 0,
-          card_amount_cents: 2099,
-          unit_ceil_cents: 2099,
-          remainder_cents: 0,
-          active_rounding_target_person_id: null,
-          shares: [],
-          planned_transactions: [],
-          warnings: [],
-          duplicate_matches: [],
-          requires_duplicate_confirmation: false,
-        });
-      }
       return jsonResponse({ detail: `Unhandled ${url}` }, 404);
     });
 
