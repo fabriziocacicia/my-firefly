@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React from 'react';
 import { Drawer } from '@base-ui/react/drawer';
 import { Ticket, X } from 'lucide-react';
 import type { FireflyAssetAccount } from '../../types';
@@ -7,37 +7,20 @@ import { MealVoucherCalculator } from './MealVoucherCalculator';
 export interface MealVoucherDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  assetAccounts: FireflyAssetAccount[];
+  voucherAccounts: FireflyAssetAccount[];
+  loading: boolean;
+  error: Error | null;
+  onRetry: () => void;
 }
 
 export const MealVoucherDrawer: React.FC<MealVoucherDrawerProps> = ({
   open,
   onOpenChange,
-  assetAccounts,
+  voucherAccounts,
+  loading,
+  error,
+  onRetry,
 }) => {
-  const voucherBadgeText = useMemo(() => {
-    const voucherAccounts = assetAccounts.filter(
-      (account) => account.asset_type === 'meal_voucher'
-    );
-    if (
-      voucherAccounts.length === 1 &&
-      typeof voucherAccounts[0].usable_vouchers === 'number'
-    ) {
-      return `${voucherAccounts[0].usable_vouchers} usable · €${voucherAccounts[0].current_balance}`;
-    }
-    const countable = voucherAccounts.filter(
-      (account) => typeof account.usable_vouchers === 'number'
-    );
-    if (countable.length > 0) {
-      const totalUsable = countable.reduce(
-        (sum, account) => sum + (account.usable_vouchers ?? 0),
-        0
-      );
-      return `${totalUsable} usable`;
-    }
-    return null;
-  }, [assetAccounts]);
-
   return (
     <Drawer.Root
       open={open}
@@ -66,11 +49,6 @@ export const MealVoucherDrawer: React.FC<MealVoucherDrawerProps> = ({
                       <Drawer.Description className="text-xs text-slate-500 mt-0.5">
                         Calculate how many vouchers to use and the card remainder at checkout.
                       </Drawer.Description>
-                      {voucherBadgeText && (
-                        <span className="mt-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900 tabular-nums">
-                          {voucherBadgeText}
-                        </span>
-                      )}
                     </div>
                   </div>
 
@@ -82,7 +60,16 @@ export const MealVoucherDrawer: React.FC<MealVoucherDrawerProps> = ({
                   </Drawer.Close>
                 </div>
 
-                <MealVoucherCalculator assetAccounts={assetAccounts} />
+                {error && (
+                  <div role="alert" className="flex items-center justify-between gap-3 text-xs text-rose-800">
+                    <span>Voucher balances unavailable: {error.message}</span>
+                    <button type="button" onClick={onRetry} className="min-h-[44px] px-3 rounded-lg bg-rose-100 font-semibold">
+                      Retry
+                    </button>
+                  </div>
+                )}
+                {loading && <p role="status" className="text-sm text-slate-600">Loading voucher balances...</p>}
+                <MealVoucherCalculator voucherAccounts={voucherAccounts} />
               </Drawer.Content>
             </Drawer.Popup>
           </Drawer.Viewport>

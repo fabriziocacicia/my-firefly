@@ -1,7 +1,8 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useId, useState } from 'react';
 import { Calculator } from 'lucide-react';
-import { parseDecimalInput } from '../../lib/decimalInput';
+import { parseMoneyInput } from '../../lib/decimalInput';
 import type { FireflyAssetAccount } from '../../types';
+import { PortalSelect } from '../common/PortalSelect';
 
 export interface MealVoucherSplitCalculation {
   count: number;
@@ -21,208 +22,205 @@ export function computeMealVoucherSplit(
   rawCount: number,
   usableVouchers: number | null
 ): MealVoucherSplitCalculation {
-  const safeTotal = Number.isFinite(numericTotal) && numericTotal > 0 ? numericTotal : 0;
-  const safeUnitValue = Number.isFinite(singleValue) && singleValue > 0 ? singleValue : 0;
+  const totalCents = Number.isFinite(numericTotal) ? Math.max(0, Math.round(numericTotal * 100)) : 0;
+  const unitCents = Number.isFinite(singleValue) ? Math.max(0, Math.round(singleValue * 100)) : 0;
   const count = Number.isFinite(rawCount) ? Math.max(0, Math.trunc(rawCount)) : 0;
   const maxAllowed =
     usableVouchers !== null && Number.isFinite(usableVouchers)
       ? Math.max(0, Math.trunc(usableVouchers))
-      : 99;
-  const maxFitCount =
-    safeTotal > 0 && safeUnitValue > 0
-      ? Math.max(0, Math.min(maxAllowed, Math.floor((safeTotal + 1e-9) / safeUnitValue)))
-      : 0;
-  const voucherAmount = Math.min(
-    safeTotal,
-    Math.round(count * safeUnitValue * 100) / 100
-  );
-  const cardRemainder = Math.max(
-    0,
-    Math.round((safeTotal - voucherAmount) * 100) / 100
-  );
-  return { count, maxFitCount, voucherAmount, cardRemainder };
+      : Infinity;
+  const maxFitCount = unitCents ? Math.min(maxAllowed, Math.floor(totalCents / unitCents)) : 0;
+  const voucherCents = Math.min(totalCents, count * unitCents);
+  return {
+    count,
+    maxFitCount,
+    voucherAmount: voucherCents / 100,
+    cardRemainder: (totalCents - voucherCents) / 100,
+  };
 }
 
 export interface MealVoucherCalculatorProps {
-  assetAccounts: FireflyAssetAccount[];
+  voucherAccounts: FireflyAssetAccount[];
 }
 
+function parseCount(raw: string): number | null {
+  return /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
+}
+
+const fieldClass = 'w-full min-w-0 min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums aria-invalid:border-rose-500';
+const labelClass = 'block text-xs font-semibold text-slate-700 mb-1';
+const modeClass = 'flex-1 min-h-[44px] rounded-lg text-sm font-semibold text-slate-600 aria-pressed:bg-white aria-pressed:text-amber-900 aria-pressed:shadow-xs';
+
 export const MealVoucherCalculator: React.FC<MealVoucherCalculatorProps> = ({
-  assetAccounts,
+  voucherAccounts,
 }) => {
   const baseId = useId();
-  const accountSelectId = `${baseId}-account`;
   const totalInputId = `${baseId}-total`;
   const valueInputId = `${baseId}-value`;
   const countInputId = `${baseId}-count`;
-
-  const voucherAccounts = useMemo(
-    () => assetAccounts.filter((a) => a.asset_type === 'meal_voucher'),
-    [assetAccounts]
-  );
-
-  const [selectedAccountId, setSelectedAccountId] = useState<number | ''>('');
+  const availableInputId = `${baseId}-available`;
+  const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null);
+  const [generic, setGeneric] = useState(false);
   const [totalAmount, setTotalAmount] = useState('15.00');
-  const [ticketCount, setTicketCount] = useState('1');
-  const [ticketValue, setTicketValue] = useState('5.16');
-  const [ticketValueEdited, setTicketValueEdited] = useState(false);
-
-  useEffect(() => {
-    if (!voucherAccounts.length) return;
-    setSelectedAccountId((current) =>
-      voucherAccounts.some((acc) => acc.id === current) ? current : voucherAccounts[0].id
-    );
-  }, [voucherAccounts]);
-
-  const selectedVoucherAccount =
-    voucherAccounts.find((a) => a.id === selectedAccountId) ?? voucherAccounts[0] ?? null;
-
-  useEffect(() => {
-    if (
-      !ticketValueEdited &&
-      selectedVoucherAccount?.voucher_unit_value &&
-      selectedVoucherAccount.voucher_unit_value > 0
-    ) {
-      setTicketValue(selectedVoucherAccount.voucher_unit_value.toFixed(2));
-    }
-  }, [selectedVoucherAccount, ticketValueEdited]);
-
-  const parsedTotal = parseDecimalInput(totalAmount);
-  const parsedTicketValue = parseDecimalInput(ticketValue);
-  const totalInvalid =
-    totalAmount.trim() !== '' && (parsedTotal === null || parsedTotal <= 0);
-  const ticketValueInvalid =
-    ticketValue.trim() !== '' &&
-    (parsedTicketValue === null || parsedTicketValue <= 0);
-
-  const parsedCount = parseInt(ticketCount, 10);
-  const countInvalid =
-    ticketCount.trim() !== '' && (Number.isNaN(parsedCount) || parsedCount < 0);
-
-  const numericTotal = parsedTotal !== null && parsedTotal > 0 ? parsedTotal : 0;
-  const singleValue =
-    parsedTicketValue !== null && parsedTicketValue > 0 ? parsedTicketValue : 0;
-  const usableVouchers =
-    typeof selectedVoucherAccount?.usable_vouchers === 'number'
-      ? selectedVoucherAccount.usable_vouchers
-      : null;
-
+  const [ticketCount, setTicketCount] = useState<string | null>(null);
+  const [genericValue, setGenericValue] = useState('5.16');
+  const [available, setAvailable] = useState('');
+  const selectedAccount =
+    voucherAccounts.find(a => a.id === selectedAccountId) ??
+    voucherAccounts.find(a => a.is_preferred_voucher) ??
+    voucherAccounts[0];
+  const account = generic ? undefined : selectedAccount;
+  const ticketValue = account ? account.voucher_unit_value?.toFixed(2) ?? '' : genericValue;
+  const numericTotal = parseMoneyInput(totalAmount) ?? 0;
+  const singleValue = parseMoneyInput(ticketValue) ?? 0;
+  const manualLimit = parseCount(available);
+  const availableInvalid = !account && available !== '' && manualLimit === null;
+  const limit = account ? account.usable_vouchers ?? 0 : availableInvalid ? 0 : manualLimit;
+  const countText = ticketCount ?? (limit === 0 ? '0' : '1');
+  const parsedCount = parseCount(countText);
+  const overLimit = limit !== null && parsedCount !== null && parsedCount > limit;
   const { maxFitCount, voucherAmount, cardRemainder } = computeMealVoucherSplit(
-    numericTotal,
-    singleValue,
-    Number.isNaN(parsedCount) ? 0 : parsedCount,
-    usableVouchers
+    numericTotal, singleValue, overLimit ? limit : parsedCount ?? 0, limit
   );
+
+  function changeMode(useGeneric: boolean) {
+    if (generic === useGeneric) return;
+    setGeneric(useGeneric);
+    setTicketCount(null);
+  }
+
+  function updateCount(value: string) {
+    if (!account) setGeneric(true);
+    setTicketCount(value);
+  }
 
   return (
     <div className="space-y-4">
-      {voucherAccounts.length > 1 && (
-        <div>
-          <label
-            htmlFor={accountSelectId}
-            className="block text-xs font-semibold text-slate-700 mb-1"
-          >
-            Voucher Account
-          </label>
-          <select
-            id={accountSelectId}
-            value={selectedVoucherAccount?.id ?? ''}
-            onChange={(e) => {
-              setTicketValueEdited(false);
-              setSelectedAccountId(Number(e.target.value));
-            }}
-            className="w-full min-h-[44px] sm:min-h-0 px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
-          >
-            {voucherAccounts.map((acc) => (
-              <option key={acc.id} value={acc.id}>
-                {acc.name}
-                {typeof acc.usable_vouchers === 'number'
-                  ? ` (${acc.usable_vouchers} usable · €${acc.current_balance})`
-                  : ''}
-              </option>
-            ))}
-          </select>
+      {voucherAccounts.length > 0 ? (
+        <div role="group" aria-label="Voucher source" className="flex gap-1 p-1 rounded-xl bg-slate-100">
+          <button type="button" className={modeClass} aria-pressed={!generic} onClick={() => changeMode(false)}>
+            My vouchers
+          </button>
+          <button type="button" className={modeClass} aria-pressed={generic} onClick={() => changeMode(true)}>
+            Generic vouchers
+          </button>
+        </div>
+      ) : (
+        <p className="text-sm font-semibold text-slate-700">Generic vouchers</p>
+      )}
+
+      {account && (
+        <div className="space-y-1.5 text-sm font-semibold text-slate-800">
+          {voucherAccounts.length === 1 ? <p>{account.name}</p> : (
+            <PortalSelect
+              ariaLabel="Voucher Account"
+              listboxLabel="Voucher accounts"
+              buttonClassName="min-h-[44px]"
+              options={voucherAccounts.map(a => ({
+                value: String(a.id), label: a.name, description: `€${a.current_balance}`,
+              }))}
+              value={String(account.id)}
+              onChange={id => {
+                if (Number(id) === account.id) return;
+                setSelectedAccountId(Number(id));
+                setTicketCount(null);
+              }}
+            />
+          )}
+          {account.usable_vouchers == null || !singleValue ? (
+            <p role="alert" className="text-xs text-rose-700">Voucher details unavailable. Use generic vouchers instead.</p>
+          ) : (
+            <p className="text-xs text-amber-900 tabular-nums">{limit} usable · €{account.current_balance}</p>
+          )}
         </div>
       )}
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-        <div className="col-span-2 sm:col-span-1">
-          <label
-            htmlFor={totalInputId}
-            className="block text-xs font-semibold text-slate-700 mb-1"
-          >
-            Total Cart Amount (€)
-          </label>
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label htmlFor={totalInputId} className={labelClass}>Total Cart Amount (€)</label>
           <input
             id={totalInputId}
             type="text"
             inputMode="decimal"
             autoComplete="off"
-            aria-invalid={totalInvalid || undefined}
+            aria-invalid={!numericTotal || undefined}
             value={totalAmount}
             onChange={(e) => setTotalAmount(e.target.value)}
-            className={`w-full min-h-[44px] sm:min-h-0 px-3 py-2 border rounded-lg text-sm font-semibold tabular-nums ${
-              totalInvalid ? 'border-rose-400 focus:ring-rose-500' : 'border-slate-300'
-            }`}
+            className={`${fieldClass} font-semibold`}
           />
         </div>
 
         <div>
-          <label
-            htmlFor={valueInputId}
-            className="block text-xs font-semibold text-slate-700 mb-1"
-          >
-            Voucher Value (€)
-          </label>
+          <label htmlFor={valueInputId} className={labelClass}>Voucher Value (€)</label>
           <input
             id={valueInputId}
             type="text"
             inputMode="decimal"
             autoComplete="off"
-            aria-invalid={ticketValueInvalid || undefined}
+            readOnly={Boolean(account)}
+            aria-invalid={!singleValue || undefined}
             value={ticketValue}
-            onChange={(e) => {
-              setTicketValueEdited(true);
-              setTicketValue(e.target.value);
+            onChange={account ? undefined : (e) => {
+              setGeneric(true);
+              setGenericValue(e.target.value);
             }}
-            className={`w-full min-h-[44px] sm:min-h-0 px-3 py-2 border rounded-lg text-sm tabular-nums ${
-              ticketValueInvalid
-                ? 'border-rose-400 focus:ring-rose-500'
-                : 'border-slate-300'
-            }`}
+            className={`${fieldClass} read-only:bg-slate-100`}
           />
         </div>
 
-        <div>
-          <div className="flex items-center justify-between gap-1 mb-1">
-            <label
-              htmlFor={countInputId}
-              className="block text-xs font-semibold text-slate-700 truncate"
-            >
-              Ticket Count
+        {!account && (
+          <div className="col-span-2">
+            <label htmlFor={availableInputId} className={labelClass}>
+              Available vouchers (optional)
             </label>
-            <button
-              type="button"
-              onClick={() => setTicketCount(String(maxFitCount))}
-              className="text-[11px] font-semibold text-amber-800 hover:text-amber-950 bg-amber-100/80 hover:bg-amber-200/80 px-1.5 py-0.5 rounded transition shrink-0 tabular-nums"
-            >
-              Max ({maxFitCount})
-            </button>
+            <input
+              id={availableInputId}
+              type="text"
+              inputMode="numeric"
+              placeholder="No limit"
+              value={available}
+              aria-invalid={availableInvalid || undefined}
+              onChange={e => {
+                setGeneric(true);
+                setAvailable(e.target.value);
+              }}
+              className={fieldClass}
+            />
+            {limit !== null && !availableInvalid && singleValue > 0 && (
+              <p className="mt-1 text-xs text-slate-600">Available: €{(limit * singleValue).toFixed(2)}</p>
+            )}
           </div>
+        )}
+      </div>
+      <div>
+        <label htmlFor={countInputId} className={labelClass}>Ticket Count</label>
+        <div className="flex gap-2">
           <input
             id={countInputId}
-            type="number"
+            type="text"
             inputMode="numeric"
-            min="0"
-            max={usableVouchers ?? 99}
-            aria-invalid={countInvalid || undefined}
-            value={ticketCount}
-            onChange={(e) => setTicketCount(e.target.value)}
-            className={`w-full min-h-[44px] sm:min-h-0 px-3 py-2 border rounded-lg text-sm tabular-nums ${
-              countInvalid ? 'border-rose-400 focus:ring-rose-500' : 'border-slate-300'
-            }`}
+            aria-invalid={parsedCount === null || overLimit || undefined}
+            value={countText}
+            onChange={e => updateCount(e.target.value)}
+            className={fieldClass}
           />
+          <button
+            type="button"
+            onClick={() => updateCount(String(maxFitCount))}
+            className="min-w-[44px] min-h-[44px] text-sm font-semibold text-amber-900 bg-amber-100 hover:bg-amber-200 px-3 rounded-lg shrink-0 tabular-nums"
+          >
+            Max ({maxFitCount})
+          </button>
         </div>
+        {(!numericTotal || (!account && !singleValue)) && (
+          <p role="alert" className="mt-1 text-xs text-rose-700">Enter positive amounts with at most two decimal places.</p>
+        )}
+        {(availableInvalid || parsedCount === null) && (
+          <p role="alert" className="mt-1 text-xs text-rose-700">Use whole voucher counts of zero or more.</p>
+        )}
+        {overLimit && !availableInvalid && (
+          <p role="alert" className="mt-1 text-xs text-rose-700">Only {limit} available. Preview limited to {limit}.</p>
+        )}
       </div>
 
       <div className="p-3.5 bg-amber-50/60 rounded-xl border border-amber-200/80 text-xs">
