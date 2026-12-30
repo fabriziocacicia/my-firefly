@@ -2,7 +2,6 @@ import React from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { invalidateAfterAssetOrSubscriptionMutation, queryKeys } from '../lib/queryKeys';
-import { MealVoucherSplitterCard } from '../components/workflows/MealVoucherSplitterCard';
 import { SharedSubscriptionsSection } from '../components/workflows/SharedSubscriptionsSection';
 
 export const WorkflowsPage: React.FC = () => {
@@ -22,23 +21,16 @@ export const WorkflowsPage: React.FC = () => {
           Quick Workflows & Automation
         </h1>
         <p className="text-sm text-slate-500 mt-1">
-          Eliminate repetitive financial math: manage shared subscriptions with live member/credit splitting, and balance meal vouchers with card remainders.
+          Eliminate repetitive financial math: manage shared subscriptions with live member and credit splitting.
         </p>
       </div>
 
       <div className="mt-8 space-y-10">
-        {/* WORKFLOW 1: SHARED SUBSCRIPTIONS */}
+        {/* SHARED SUBSCRIPTIONS */}
         <SharedSubscriptionsSection
           assetAccounts={assetAccounts}
           assetAccountsLoading={assets.isPending}
           assetAccountsError={assets.error?.message ?? null}
-          onMutation={refreshBalances}
-        />
-
-        {/* WORKFLOW 2: BUONI PASTO SPLITTER */}
-        <MealVoucherSplitterCard
-          assetAccounts={assetAccounts}
-          assetAccountsLoading={assets.isPending}
           onMutation={refreshBalances}
         />
       </div>

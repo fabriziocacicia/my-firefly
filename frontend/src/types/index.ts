@@ -213,11 +213,6 @@ export interface ProductPriceSummary {
   analysis: DealAnalysis | null;
 }
 
-export interface MealVoucherSplitResponse {
-  ticket_amount: number;
-  card_remainder: number;
-}
-
 export interface FireflyExpenseAccountBrief {
   id: number;
   name: string;

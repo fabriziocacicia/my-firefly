@@ -140,9 +140,6 @@ function renderAlVolo(
     if (url.startsWith('/api/v1/firefly/expense-accounts/search')) {
       return Response.json([{ id: 301, name: 'Esselunga' }]);
     }
-    if (url === '/api/v1/prices/' && method === 'POST') {
-      return Response.json({ id: 99 }, { status: 201 });
-    }
     if (url.startsWith('/api/v1/prices/history/')) {
       return Response.json({
         product_id: 1,
@@ -153,9 +150,6 @@ function renderAlVolo(
         records: [],
         refund_merge_groups: [],
       });
-    }
-    if (url === '/api/v1/workflows/meal-voucher-split' && method === 'POST') {
-      return Response.json({ ticket_amount: 10.32, card_remainder: 4.68 }, { status: 201 });
     }
     return Response.json({});
   });
@@ -257,7 +251,7 @@ describe('AlVoloPage', () => {
     expect(within(drawer).getByText('€0.00')).toBeTruthy();
     expect(within(drawer).getAllByText('€23.80').length).toBe(2);
 
-    expect(calls.some((c) => c.url === '/api/v1/workflows/meal-voucher-split')).toBe(false);
+    expect(calls.every((c) => c.method === 'GET')).toBe(true);
 
     fireEvent.click(within(drawer).getByRole('button', { name: 'Close meal voucher drawer' }));
     await waitFor(() => {
