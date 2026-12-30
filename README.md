@@ -50,6 +50,8 @@ Opening `/` takes you to **Al Volo** if the window is at most 767 px wide or if 
 
 **Al Volo** provides instant product price, unit-rate (`€/kg`, `€/L`, `€/pc`), and Deal Score lookup with a `Deals only` filter, a lazy **History** view, a **Buoni Pasto** calculator sheet in the header for balance checks and checkout split math, plus quick links to **Receipt Workbench**, **Full Catalog**, and **All Workflows**. Navigation adapts to the viewport: phones (and short touch-first landscape screens) use a 4-tab bottom bar (**Al Volo**, **Catalogo**, **Conti**, and **Altro** for **Receipt Workbench**, **Abbonamenti & Workflows**, **Music Orders**, and **Sync History**) that hides while the software keyboard is open; narrow desktop windows (`768–1023px`) show a `64px` icon rail with tooltips; wide desktop screens (`>=1024px`) show a collapsible `220px` sidebar whose state is remembered locally. The main navigation remembers each section's last tab and URL filters. Select the active section again to return to its default tab and clear those filters. After a reload, the app remembers only the tab and filters in the current URL.
 
+The number on **Altro** (mobile) or **Products & Prices** (desktop) shows unacknowledged sync errors in red, otherwise active jobs in blue. The Workbench grid adapts to the space beside the sidebar without clearing the line being entered.
+
 On iPhone, open the production site over HTTPS in Safari, sign in and choose **Share → Add to Home Screen**. The manifest requests a standalone launch at `/al-volo`. There is no service worker or offline mode.
 
 ### Browser storage
