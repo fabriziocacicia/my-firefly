@@ -1,3 +1,4 @@
+import { parseDecimalInput, parseMoneyInput } from '../../lib/decimalInput';
 import {
   DraftReceiptItem,
   MeasureUnit,
@@ -88,8 +89,8 @@ export function computePriceFromInput(
   rawPrice: string,
   qty: number
 ): { paidPrice: number; totalPrice?: number; lineTotal: number } | null {
-  const parsed = parseFloat(rawPrice);
-  if (isNaN(parsed) || parsed < 0 || qty <= 0) return null;
+  const parsed = parseMoneyInput(rawPrice);
+  if (parsed === null || qty <= 0) return null;
   if (priceMode === 'total') {
     const unitPrice = round4(parsed / qty);
     return {
@@ -110,6 +111,27 @@ export function getEffectivePriceInputMode(
   chosenMode: PriceInputMode
 ): PriceInputMode {
   return saleMode === 'loose_weight' ? 'total' : chosenMode;
+}
+
+export function parseReceiptLineInputs(
+  saleMode: SaleMode | undefined,
+  priceMode: PriceInputMode,
+  qty: string,
+  priceValue: string,
+  regularPrice: string
+) {
+  const quantity = parseDecimalInput(qty);
+  const parsedQty = quantity !== null && quantity >= 0.001 &&
+    (saleMode === 'loose_weight' || Number.isInteger(quantity)) ? quantity : null;
+  const mode = getEffectivePriceInputMode(saleMode, priceMode);
+  const computed = parsedQty === null ? null : computePriceFromInput(mode, priceValue, parsedQty);
+  const parsedReg = regularPrice === '' ? undefined : parseMoneyInput(regularPrice);
+  return {
+    parsedQty,
+    parsedReg,
+    computed,
+    priceInvalid: priceValue !== '' && computed === null && parseMoneyInput(priceValue) === null,
+  };
 }
 
 function isFiniteNumber(value: unknown): value is number {

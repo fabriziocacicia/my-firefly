@@ -3,6 +3,7 @@ import { AlertCircle, X } from 'lucide-react';
 import { api } from '../../api/client';
 import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
 import { useModalKeyboard } from '../../hooks/useModalKeyboard';
+import { parseMoneyInput } from '../../lib/decimalInput';
 import {
   AssetAccountType,
   FireflyAssetAccount,
@@ -47,22 +48,16 @@ export const AssetAccountConfigModal: React.FC<AssetAccountConfigModalProps> = (
     [revenueAccounts]
   );
 
+  const unitValue = assetType === 'meal_voucher' ? parseMoneyInput(unitValueStr) : null;
+  const unitValueInvalid = assetType === 'meal_voucher' && (unitValue === null || unitValue < 0.01);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
-    let unitValue: number | null = null;
-    if (assetType === 'meal_voucher') {
-      const parsed = parseFloat(unitValueStr.replace(',', '.'));
-      if (!Number.isFinite(parsed) || parsed <= 0) {
-        setError('Voucher unit value must be greater than €0.00.');
-        return;
-      }
-      unitValue = Math.round(parsed * 100) / 100;
-      if (unitValue <= 0) {
-        setError('Voucher unit value must be at least €0.01.');
-        return;
-      }
+    if (unitValueInvalid) {
+      setError('Enter a voucher value of at least €0.01 with up to two decimal places.');
+      return;
     }
 
     setSaving(true);
@@ -172,14 +167,14 @@ export const AssetAccountConfigModal: React.FC<AssetAccountConfigModalProps> = (
                 </label>
                 <input
                   id="voucher-unit-value"
-                  type="number"
+                  type="text"
                   inputMode="decimal"
-                  step="0.01"
-                  min="0.01"
+                  autoComplete="off"
+                  aria-invalid={unitValueInvalid || undefined}
                   required
                   value={unitValueStr}
                   onChange={(e) => setUnitValueStr(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500 aria-invalid:border-rose-500"
                 />
               </div>
 

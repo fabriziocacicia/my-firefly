@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useReceiptWorkbench } from '../../context/ReceiptWorkbenchContext';
+import { parseMoneyInput } from '../../lib/decimalInput';
 import { StoreCombobox } from '../common/StoreCombobox';
 import { DraftConflictDialog } from './DraftConflictDialog';
 
@@ -83,20 +84,20 @@ export const WorkbenchHeader: React.FC = () => {
     basketDiscount > 0 ? String(basketDiscount) : ''
   );
   const [voucherUnitText, setVoucherUnitText] = useState(String(voucherUnitValue));
+  const discountInvalid = discountText !== '' && parseMoneyInput(discountText) === null;
+  const voucherInvalid = !parseMoneyInput(voucherUnitText);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Sync local text fields on clearDraft or external updates
   useEffect(() => {
-    const parsed = parseFloat(discountText) || 0;
-    if (Math.abs(parsed - basketDiscount) > 0.001) {
+    if (parseMoneyInput(discountText) !== basketDiscount) {
       setDiscountText(basketDiscount > 0 ? String(basketDiscount) : '');
     }
   }, [basketDiscount]);
 
   useEffect(() => {
-    const parsed = parseFloat(voucherUnitText) || 0;
-    if (Math.abs(parsed - voucherUnitValue) > 0.001) {
+    if (parseMoneyInput(voucherUnitText) !== voucherUnitValue) {
       setVoucherUnitText(String(voucherUnitValue));
     }
   }, [voucherUnitValue]);
@@ -349,23 +350,27 @@ export const WorkbenchHeader: React.FC = () => {
         </div>
 
         <div className="md:col-span-2">
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
+          <label htmlFor="basket-discount" className="block text-xs font-semibold text-slate-700 mb-1">
             Basket Discount (€)
           </label>
           <input
-            type="number"
+            id="basket-discount"
+            type="text"
             inputMode="decimal"
-            step="0.01"
-            min="0"
+            autoComplete="off"
+            aria-invalid={discountInvalid || undefined}
             placeholder="0.00"
             value={discountText}
             onChange={e => {
               const raw = e.target.value;
               setDiscountText(raw);
-              const n = parseFloat(raw);
-              setBasketDiscount(!isNaN(n) && n >= 0 ? n : 0);
+              const n = raw === '' ? 0 : parseMoneyInput(raw);
+              if (n !== null) setBasketDiscount(n);
             }}
-            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
+            onBlur={() => {
+              if (discountInvalid) setDiscountText(basketDiscount > 0 ? String(basketDiscount) : '');
+            }}
+            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500 aria-invalid:border-rose-500"
           />
         </div>
 
@@ -491,7 +496,7 @@ export const WorkbenchHeader: React.FC = () => {
                   )}
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor="receipt-voucher-value" className="block text-xs font-semibold text-slate-700 mb-1">
                     Voucher Unit Value (€)
                   </label>
                   {isSelectedVoucherFlagged ? (
@@ -501,18 +506,22 @@ export const WorkbenchHeader: React.FC = () => {
                     </div>
                   ) : (
                     <input
-                      type="number"
+                      id="receipt-voucher-value"
+                      type="text"
                       inputMode="decimal"
-                      step="0.01"
-                      min="0.01"
+                      autoComplete="off"
+                      aria-invalid={voucherInvalid || undefined}
                       value={voucherUnitText}
                       onChange={e => {
                         const raw = e.target.value;
                         setVoucherUnitText(raw);
-                        const n = parseFloat(raw);
-                        if (!isNaN(n) && n > 0) setVoucherUnitValue(n);
+                        const n = parseMoneyInput(raw);
+                        if (n !== null && n > 0) setVoucherUnitValue(n);
                       }}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white tabular-nums"
+                      onBlur={() => {
+                        if (voucherInvalid) setVoucherUnitText(String(voucherUnitValue));
+                      }}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white tabular-nums aria-invalid:border-rose-500"
                     />
                   )}
                 </div>

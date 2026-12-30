@@ -1,16 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Plus, Tag, Trash2 } from 'lucide-react';
 import { DraftItemInput, useReceiptWorkbench } from '../../context/ReceiptWorkbenchContext';
-import { DraftReceiptItem, MeasureUnit, Product } from '../../types';
+import { parseDecimalInput } from '../../lib/decimalInput';
+import { MeasureUnit, Product } from '../../types';
 import { ProductCombobox, type NewItemEditor } from './ProductCombobox';
 import {
   PriceInputMode,
   computeDiscountFlag,
-  computePriceFromInput,
   formatPackagingLabel,
   formatPassiveUnitRate,
   getEditablePaidPrice,
-  getEffectivePriceInputMode,
+  parseReceiptLineInputs,
   toMeasureUnit,
 } from './productUtils';
 
@@ -20,7 +20,6 @@ interface CommittedNumberInputProps {
   allowEmpty?: boolean;
   integerOnly?: boolean;
   min?: number;
-  step?: string;
   placeholder?: string;
   className?: string;
   title?: string;
@@ -32,62 +31,40 @@ const CommittedNumberInput: React.FC<CommittedNumberInputProps> = ({
   allowEmpty = false,
   integerOnly = false,
   min = 0,
-  step = '0.01',
   placeholder,
-  className,
+  className = '',
   title,
 }) => {
-  const [draft, setDraft] = useState(value !== undefined ? String(value) : '');
-  const [focused, setFocused] = useState(false);
-
-  useEffect(() => {
-    if (!focused) {
-      setDraft(value !== undefined ? String(value) : '');
-    }
-  }, [value, focused]);
+  const [draft, setDraft] = useState<string | null>(null);
+  const parseValue = (raw: string) => {
+    const parsed = parseDecimalInput(raw);
+    if (parsed === null || parsed < min || (integerOnly && !Number.isInteger(parsed))) return null;
+    return parsed;
+  };
+  const invalid = draft !== null && !(allowEmpty && draft === '') && parseValue(draft) === null;
 
   return (
     <input
-      type="number"
-      inputMode={step === '1' || integerOnly ? 'numeric' : 'decimal'}
-      step={step}
-      min={min}
+      type={integerOnly ? 'number' : 'text'}
+      inputMode={integerOnly ? 'numeric' : 'decimal'}
+      autoComplete="off"
+      aria-invalid={invalid || undefined}
+      min={integerOnly ? min : undefined}
       placeholder={placeholder}
       title={title}
-      value={draft}
-      onFocus={() => setFocused(true)}
+      value={draft ?? value ?? ''}
       onChange={e => {
         const raw = e.target.value;
         setDraft(raw);
-        if (raw.trim() === '') {
-          if (allowEmpty) onCommit(undefined);
+        if (allowEmpty && raw === '') {
+          onCommit(undefined);
           return;
         }
-        const parsed = parseFloat(raw);
-        if (isNaN(parsed) || parsed < min) return;
-        if (integerOnly && !Number.isInteger(parsed)) return;
-        onCommit(parsed);
+        const parsed = parseValue(raw);
+        if (parsed !== null) onCommit(parsed);
       }}
-      onBlur={() => {
-        setFocused(false);
-        if (draft.trim() === '') {
-          if (allowEmpty) {
-            onCommit(undefined);
-          } else {
-            setDraft(value !== undefined ? String(value) : '');
-          }
-          return;
-        }
-        const parsed = parseFloat(draft);
-        if (
-          isNaN(parsed) ||
-          parsed < min ||
-          (integerOnly && !Number.isInteger(parsed))
-        ) {
-          setDraft(value !== undefined ? String(value) : '');
-        }
-      }}
-      className={className}
+      onBlur={() => setDraft(null)}
+      className={`${className} tabular-nums aria-invalid:border-rose-500`}
     />
   );
 };
@@ -130,31 +107,33 @@ export const TabularGridView: React.FC = () => {
     window.setTimeout(() => qtyInputRef.current?.focus(), 0);
   };
 
+  const activeIsLoose = selectedProduct?.sale_mode === 'loose_weight';
+  const { parsedQty, parsedReg, computed, priceInvalid } =
+    parseReceiptLineInputs(selectedProduct?.sale_mode, priceMode, qty, priceValue, regularPrice);
+  const activeLineTotal = computed?.lineTotal ?? 0;
+  const activeUnitRateHint = activeIsLoose && parsedQty !== null
+    ? formatPassiveUnitRate(activeLineTotal, parsedQty, toMeasureUnit(selectedProduct.default_unit))
+    : null;
+
   const commitActiveRow = () => {
     if (!selectedProduct) {
       setActiveRowError('Select an item first.');
       productInputRef.current?.focus();
       return;
     }
-    const parsedQty = parseFloat(qty);
-    if (isNaN(parsedQty) || parsedQty <= 0) {
-      setActiveRowError('Quantity / weight must be > 0.');
-      return;
-    }
-    if (selectedProduct.sale_mode !== 'loose_weight' && !Number.isInteger(parsedQty)) {
-      setActiveRowError('Packaged items require a whole pack quantity (1, 2, ...).');
+    if (parsedQty === null) {
+      setActiveRowError(activeIsLoose
+        ? 'Enter a weight of at least 0.001.'
+        : 'Packaged items require a whole pack quantity (1, 2, ...).');
       return;
     }
 
-    const activeModeForItem = getEffectivePriceInputMode(selectedProduct.sale_mode, priceMode);
-    const computed = computePriceFromInput(activeModeForItem, priceValue, parsedQty);
     if (!computed) {
       setActiveRowError('Enter a valid price.');
       return;
     }
 
-    const parsedReg = regularPrice.trim() !== '' ? parseFloat(regularPrice) : undefined;
-    if (parsedReg !== undefined && (isNaN(parsedReg) || parsedReg < 0)) {
+    if (parsedReg === null) {
       setActiveRowError('Regular price must be >= 0.');
       return;
     }
@@ -197,41 +176,6 @@ export const TabularGridView: React.FC = () => {
       e.preventDefault();
       commitActiveRow();
     }
-  };
-
-  const activeIsLoose = selectedProduct?.sale_mode === 'loose_weight';
-  const effectivePriceMode = getEffectivePriceInputMode(selectedProduct?.sale_mode, priceMode);
-  const parsedActiveQty = parseFloat(qty) || 0;
-  const activeComputed = computePriceFromInput(effectivePriceMode, priceValue, parsedActiveQty);
-  const activeLineTotal = activeComputed ? activeComputed.lineTotal : 0;
-  const activeUnitRateHint =
-    activeIsLoose && selectedProduct && activeComputed
-      ? formatPassiveUnitRate(
-          activeComputed.lineTotal,
-          parsedActiveQty,
-          toMeasureUnit(selectedProduct.default_unit)
-        )
-      : null;
-
-  const updateExistingNumber = (
-    item: DraftReceiptItem,
-    field: 'quantity' | 'paid_price' | 'total_price' | 'regular_price',
-    raw: string
-  ) => {
-    if (field === 'regular_price' && raw.trim() === '') {
-      updateItem(item.temp_id, { regular_price: undefined });
-      return;
-    }
-    const parsed = parseFloat(raw);
-    if (isNaN(parsed)) return;
-    if (field === 'quantity') {
-      if (parsed <= 0) return;
-      if (item.sale_mode !== 'loose_weight' && !Number.isInteger(parsed)) return;
-    }
-    if ((field === 'paid_price' || field === 'total_price' || field === 'regular_price') && parsed < 0) {
-      return;
-    }
-    updateItem(item.temp_id, { [field]: parsed });
   };
 
   return (
@@ -306,12 +250,12 @@ export const TabularGridView: React.FC = () => {
                   <span className="@[38rem]:hidden">Qty / Weight</span>
                   <div className="flex items-center gap-1 @max-[60rem]:flex-col">
                     <CommittedNumberInput
-                      step={isLooseRow ? 'any' : '1'}
                       min={isLooseRow ? 0.001 : 1}
                       integerOnly={!isLooseRow}
+                      title={isLooseRow ? 'Weight' : 'Quantity (packs)'}
                       value={item.quantity}
                       onCommit={next => {
-                        if (next !== undefined) updateExistingNumber(item, 'quantity', String(next));
+                        if (next !== undefined) updateItem(item.temp_id, { quantity: next });
                       }}
                       className="w-full px-2 py-1 border border-slate-200 rounded-md text-xs"
                     />
@@ -325,16 +269,10 @@ export const TabularGridView: React.FC = () => {
                 <td className="px-2 py-2">
                   <span className="@[38rem]:hidden">Price (€)</span>
                   <CommittedNumberInput
-                    step="0.01"
-                    min={0}
                     value={getEditablePaidPrice(item)}
                     onCommit={next => {
                       if (next !== undefined) {
-                        updateExistingNumber(
-                          item,
-                          isLooseRow ? 'total_price' : 'paid_price',
-                          String(next)
-                        );
+                        updateItem(item.temp_id, isLooseRow ? { total_price: next } : { paid_price: next });
                       }
                     }}
                     className="w-full px-2 py-1 border border-slate-200 rounded-md text-xs font-semibold"
@@ -344,14 +282,10 @@ export const TabularGridView: React.FC = () => {
                 <td className="px-2 py-2">
                   <span className="@[38rem]:hidden">Regular (€)</span>
                   <CommittedNumberInput
-                    step="0.01"
-                    min={0}
                     allowEmpty
                     placeholder="Same"
                     value={item.regular_price}
-                    onCommit={next =>
-                      updateExistingNumber(item, 'regular_price', next !== undefined ? String(next) : '')
-                    }
+                    onCommit={next => updateItem(item.temp_id, { regular_price: next })}
                     className="w-full px-2 py-1 border border-slate-200 rounded-md text-xs"
                     title={isLooseRow ? 'Regular price for this weight (€)' : 'Regular unit price (€)'}
                   />
@@ -449,13 +383,15 @@ export const TabularGridView: React.FC = () => {
                 <div className="flex items-center gap-1 @max-[60rem]:flex-col">
                   <input
                     ref={qtyInputRef}
-                    type="number"
+                    type={activeIsLoose ? 'text' : 'number'}
                     inputMode={activeIsLoose ? 'decimal' : 'numeric'}
-                    step={activeIsLoose ? 'any' : '1'}
-                    min={activeIsLoose ? '0.001' : '1'}
+                    autoComplete="off"
+                    min={activeIsLoose ? undefined : 1}
+                    aria-label={activeIsLoose ? 'Weight' : 'Quantity (packs)'}
+                    aria-invalid={parsedQty === null || undefined}
                     value={qty}
                     onChange={e => setQty(e.target.value)}
-                    className="w-full px-2 py-1.5 border border-slate-300 rounded-md text-xs bg-white tabular-nums"
+                    className="w-full px-2 py-1.5 border border-slate-300 rounded-md text-xs bg-white tabular-nums aria-invalid:border-rose-500"
                   />
                   {activeIsLoose && (
                     <span className="text-[11px] font-semibold text-slate-600">
@@ -468,16 +404,16 @@ export const TabularGridView: React.FC = () => {
                 <span className="@[38rem]:hidden">Price (€)</span>
                 <div className="flex items-center gap-1 @max-[60rem]:flex-col">
                   <input
-                    type="number"
+                    type="text"
                     inputMode="decimal"
-                    step="0.01"
-                    min="0"
+                    autoComplete="off"
+                    aria-invalid={priceInvalid || undefined}
                     placeholder="0.00"
                     value={priceValue}
                     onChange={e => setPriceValue(e.target.value)}
                     onKeyDown={handlePriceKeyDown}
-                    title={activeIsLoose ? 'Total price paid (€)' : undefined}
-                    className="w-full min-w-20 px-2 py-1.5 border border-slate-300 rounded-md text-xs font-semibold bg-white tabular-nums"
+                    title={activeIsLoose || priceMode === 'total' ? 'Total price paid (€)' : 'Unit price (€)'}
+                    className="w-full min-w-20 px-2 py-1.5 border border-slate-300 rounded-md text-xs font-semibold bg-white tabular-nums aria-invalid:border-rose-500"
                   />
                   {!activeIsLoose && (
                     <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden shrink-0 text-[10px] font-semibold">
@@ -512,16 +448,16 @@ export const TabularGridView: React.FC = () => {
               <td className="px-2 py-2.5">
                 <span className="@[38rem]:hidden">Regular (€)</span>
                 <input
-                  type="number"
+                  type="text"
                   inputMode="decimal"
-                  step="0.01"
-                  min="0"
+                  autoComplete="off"
+                  aria-invalid={parsedReg === null || undefined}
                   placeholder="Same"
                   value={regularPrice}
                   onChange={e => setRegularPrice(e.target.value)}
                   onKeyDown={handlePriceKeyDown}
                   title={activeIsLoose ? 'Regular price for this weight (€)' : 'Regular unit price (€)'}
-                  className="w-full px-2 py-1.5 border border-slate-300 rounded-md text-xs bg-white tabular-nums"
+                  className="w-full px-2 py-1.5 border border-slate-300 rounded-md text-xs bg-white tabular-nums aria-invalid:border-rose-500"
                 />
               </td>
               <td className="px-2 py-2.5 text-center">

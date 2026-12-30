@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, Package, RefreshCw } from 'lucide-react';
 import { api } from '../../api/client';
 import { useModalBackdropClose } from '../../hooks/useModalBackdropClose';
 import { useModalKeyboard } from '../../hooks/useModalKeyboard';
+import { parseDecimalInput } from '../../lib/decimalInput';
 import {
   Brand,
   FireflyCategoryBrief,
@@ -179,17 +180,19 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
     return brands.find(b => String(b.id) === selectedBrandId)?.name || null;
   }, [showNewBrand, newBrandName, brands, selectedBrandId]);
 
+  const parsedUnitSize = saleMode === 'loose_weight' ? 1 : parseDecimalInput(unitSize);
+  const unitSizeInvalid = parsedUnitSize === null || parsedUnitSize < 0.001;
   const fireflyPreview = useMemo(
     () =>
-      formatFireflyDescriptionPreview({
+      !unitSizeInvalid && formatFireflyDescriptionPreview({
         name,
         brandName: activeBrandName,
         saleMode,
         packCount: parseInt(packCount, 10) || 1,
-        unitSize: parseFloat(unitSize) || 1,
+        unitSize: parsedUnitSize,
         defaultUnit,
       }),
-    [name, activeBrandName, saleMode, packCount, unitSize, defaultUnit]
+    [name, activeBrandName, saleMode, packCount, parsedUnitSize, unitSizeInvalid, defaultUnit]
   );
 
   const brandOptions = useMemo<PortalSelectOption[]>(
@@ -237,17 +240,13 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
     if (!name.trim()) return;
 
     const parsedPackCount = saleMode === 'loose_weight' ? 1 : parseInt(packCount, 10);
-    const parsedUnitSize = saleMode === 'loose_weight' ? 1 : parseFloat(unitSize);
-
-    if (saleMode === 'packaged') {
-      if (isNaN(parsedPackCount) || parsedPackCount < 1) {
-        setError('Pack count must be at least 1.');
-        return;
-      }
-      if (isNaN(parsedUnitSize) || parsedUnitSize <= 0) {
-        setError('Unit size must be greater than zero.');
-        return;
-      }
+    if (isNaN(parsedPackCount) || parsedPackCount < 1) {
+      setError('Pack count must be at least 1.');
+      return;
+    }
+    if (unitSizeInvalid) {
+      setError('Unit size must be at least 0.001.');
+      return;
     }
 
     setSubmitting(true);
@@ -547,18 +546,19 @@ export const ItemEditorModal: React.FC<ItemEditorModalProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    <label htmlFor="item-unit-size" className="block text-[11px] font-semibold text-slate-600 mb-1">
                       Size / Unit
                     </label>
                     <input
-                      type="number"
+                      id="item-unit-size"
+                      type="text"
                       inputMode="decimal"
-                      step="any"
-                      min="0.001"
+                      autoComplete="off"
+                      aria-invalid={unitSizeInvalid || undefined}
                       required
                       value={unitSize}
                       onChange={e => setUnitSize(e.target.value)}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white tabular-nums"
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white tabular-nums aria-invalid:border-rose-500"
                     />
                   </div>
                   <div>

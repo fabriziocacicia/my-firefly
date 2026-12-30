@@ -189,6 +189,8 @@ describe('productUtils draft pricing properties', () => {
           const parsed = parseFloat(raw);
           const res = computePriceFromInput(mode, raw, qty);
           expect(res).not.toBeNull();
+          expect(computePriceFromInput(mode, raw.replace('.', ','), qty)).toEqual(res);
+          expect(computePriceFromInput(mode, '15,,5', qty)).toBeNull();
           if (!res) return;
 
           if (mode === 'total') {

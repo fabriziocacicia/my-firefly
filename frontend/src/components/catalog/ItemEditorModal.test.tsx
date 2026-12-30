@@ -15,6 +15,23 @@ describe('ItemEditorModal', () => {
 
   afterEach(() => { vi.restoreAllMocks(); });
 
+  it('previews and saves a comma unit size without truncating malformed input', async () => {
+    const create = vi.spyOn(api.products, 'create').mockResolvedValue({ id: 1, name: 'Pasta' } as Product);
+    await act(async () => {
+      render(<ItemEditorModal isOpen initialName="Pasta" onClose={vi.fn()} onSaved={vi.fn()} />);
+    });
+    const size = screen.getByLabelText('Size / Unit');
+    const save = screen.getByRole('button', { name: 'Create Item' });
+    fireEvent.change(size, { target: { value: '15,,5' } });
+    expect(size.getAttribute('aria-invalid')).toBe('true');
+    fireEvent.click(save);
+    expect(create).not.toHaveBeenCalled();
+    fireEvent.change(size, { target: { value: '15,50' } });
+    expect(screen.getByText('Pasta 15.5g')).toBeTruthy();
+    await act(async () => { fireEvent.click(save); });
+    expect(create.mock.calls[0][0].unit_size).toBe(15.5);
+  });
+
   it('keeps the opened listbox inside the modal and closes it before the editor', async () => {
     const onClose = vi.fn();
     await act(async () => {

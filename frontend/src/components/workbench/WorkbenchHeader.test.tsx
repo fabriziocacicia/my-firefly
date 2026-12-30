@@ -32,6 +32,33 @@ afterEach(() => {
 });
 
 describe('WorkbenchHeader local draft autosave status', () => {
+  it('preserves decimal drafts and only autosaves valid discount and voucher amounts', async () => {
+    spyOn(storage, 'get').mockResolvedValue(undefined);
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ paymentMode: 'split_vouchers' }));
+    renderWorkbenchHeader();
+    const discount = await screen.findByPlaceholderText<HTMLInputElement>('0.00');
+    const voucher = screen.getByDisplayValue<HTMLInputElement>('5.16');
+    for (const field of [discount, voucher]) {
+      expect(field.type).toBe('text');
+      expect(field.inputMode).toBe('decimal');
+      expect(field.autocomplete).toBe('off');
+      fireEvent.change(field, { target: { value: '15,' } });
+      expect(field.value).toBe('15,');
+      expect(field.hasAttribute('aria-invalid')).toBe(false);
+      fireEvent.change(field, { target: { value: '15,50' } });
+      expect(field.value).toBe('15,50');
+      fireEvent.change(field, { target: { value: '15,,5' } });
+      expect(field.getAttribute('aria-invalid')).toBe('true');
+    }
+    expect(screen.getByLabelText('Computed receipt total').textContent).toBe('-€15.50');
+    await waitForDebounce();
+    expect(JSON.parse(window.localStorage.getItem(DRAFT_KEY)!)).toMatchObject({
+      basketDiscount: 15.5, voucherUnitValue: 15.5,
+    });
+    fireEvent.change(discount, { target: { value: '' } });
+    expect(screen.getByLabelText('Computed receipt total').textContent).toBe('€0.00');
+  });
+
   it('shows an actionable alert on quota error, keeps edits in memory, and recovers only after a successful write', async () => {
     spyOn(storage, 'get').mockResolvedValue(undefined);
     spyOn(console, 'error').mockImplementation(() => {});
