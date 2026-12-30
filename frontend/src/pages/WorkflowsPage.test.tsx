@@ -146,6 +146,14 @@ describe('WorkflowsPage', () => {
     const submitBtn = screen.getByRole('button', {
       name: 'Create Both Transactions in Firefly',
     }) as HTMLButtonElement;
+    for (const label of ['Total Cart Amount (€)', 'Voucher Value (€)']) {
+      const field = screen.getByLabelText<HTMLInputElement>(label);
+      const original = field.value;
+      fireEvent.change(field, { target: { value: '5,125' } });
+      expect(submitBtn.disabled).toBe(true);
+      expect(field.getAttribute('aria-invalid')).toBe('true');
+      fireEvent.change(field, { target: { value: original } });
+    }
     expect(submitBtn.disabled).toBe(false);
     fireEvent.submit(submitBtn.closest('form') as HTMLFormElement);
 

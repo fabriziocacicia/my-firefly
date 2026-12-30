@@ -8,7 +8,7 @@ import {
   Ticket,
 } from 'lucide-react';
 import { api } from '../../api/client';
-import { parseDecimalInput } from '../../lib/decimalInput';
+import { parseMoneyInput } from '../../lib/decimalInput';
 import { queryKeys } from '../../lib/queryKeys';
 import type { FireflyAssetAccount } from '../../types';
 import { StoreCombobox } from '../common/StoreCombobox';
@@ -72,8 +72,8 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
     }
   }, [selectedTicketAccount, ticketValueEdited]);
 
-  const parsedTotal = parseDecimalInput(totalAmount);
-  const parsedTicketValue = parseDecimalInput(ticketValue);
+  const parsedTotal = parseMoneyInput(totalAmount);
+  const parsedTicketValue = parseMoneyInput(ticketValue);
   const totalInvalid =
     totalAmount.trim() !== '' && (parsedTotal === null || parsedTotal <= 0);
   const ticketValueInvalid =
@@ -102,7 +102,7 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
     numericTotal,
     singleValue,
     Number.isNaN(parsedCount) ? 0 : parsedCount,
-    usableVouchers
+    usableVouchers ?? 99
   );
 
   const voucherAccounts = assetAccounts.filter((a) => a.asset_type === 'meal_voucher');
@@ -264,7 +264,7 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
                 <button
                   type="button"
                   onClick={() => setTicketCount(String(maxFitCount))}
-                  className="text-[11px] font-semibold text-amber-800 hover:text-amber-950 bg-amber-100/80 hover:bg-amber-200/80 px-1.5 py-0.5 rounded transition shrink-0 tabular-nums"
+                  className="min-h-[44px] min-w-[44px] text-[11px] font-semibold text-amber-800 hover:text-amber-950 bg-amber-100/80 hover:bg-amber-200/80 px-1.5 py-0.5 rounded transition shrink-0 tabular-nums"
                 >
                   Max ({maxFitCount})
                 </button>
@@ -286,6 +286,12 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
               />
             </div>
           </div>
+
+          {(totalInvalid || ticketValueInvalid) && (
+            <p role="alert" className="text-xs text-rose-700">
+              Enter positive amounts with at most two decimal places.
+            </p>
+          )}
 
           {/* Live Calculation Preview */}
           <div className="p-3.5 bg-amber-50/60 rounded-xl border border-amber-200/80 text-xs">
