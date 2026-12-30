@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Check, CheckCircle2, Pencil, X } from 'lucide-react';
 import { api } from '../../api/client';
-import { parseDecimalInput, parseMoneyInput } from '../../lib/decimalInput';
+import { parseDecimalInput } from '../../lib/decimalInput';
 import { MeasureUnit, PriceRecord, VerificationStatus } from '../../types';
 import {
   computeNormalizedUnitPrice,
@@ -91,7 +91,7 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
   const parsedQty = parseDecimalInput(qtyInput);
   const parsedUnitPrice = parseDecimalInput(unitPriceInput);
   const unitPriceInvalid = unitPriceInput !== '' && (parsedUnitPrice === null || parsedUnitPrice <= 0);
-  const parsedRegular = discountChecked ? parseMoneyInput(regularInput) : undefined;
+  const parsedRegular = discountChecked ? parseDecimalInput(regularInput) : undefined;
 
   const handleQtyChange = (val: string) => {
     setQtyInput(val);

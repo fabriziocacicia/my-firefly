@@ -43,6 +43,19 @@ describe('SplitPriceEditor', () => {
       { quantity: 2.5, unit: 'pcs', is_discount: true, regular_price: 15.5, confirm_verified: true }]);
   });
 
+  it('re-verifies a stored per-kg regular price with more than two decimals', async () => {
+    const update = vi.spyOn(api.prices, 'update').mockResolvedValue({} as PriceRecord);
+    // Receipts store regular_price as round(regular_total / quantity, 4): EUR 18.50 for 0.775 kg.
+    render(<SplitPriceEditor priceRecordId={9} paidPrice={20} regularPrice={23.871} isDiscount
+      quantity={0.775} unit="kg" normalizedUnitPrice={20} onSaved={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /edit/i }));
+    expect(screen.getByLabelText('Regular price').getAttribute('aria-invalid')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /save & verify/i }));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update.mock.calls[0]).toEqual([9,
+      { quantity: 0.775, unit: 'kg', is_discount: true, regular_price: 23.871, confirm_verified: true }]);
+  });
+
   it('does not verify a stale quantity after a malformed unit price', () => {
     const update = vi.spyOn(api.prices, 'update').mockResolvedValue({} as PriceRecord);
     openEditor();
