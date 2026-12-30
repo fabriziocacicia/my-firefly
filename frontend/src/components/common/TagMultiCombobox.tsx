@@ -149,6 +149,10 @@ export const TagMultiCombobox: React.FC<TagMultiComboboxProps> = ({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape' || e.key === 'Tab') {
+      if (e.key === 'Escape' && isOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
       setIsOpen(false);
       return;
     }

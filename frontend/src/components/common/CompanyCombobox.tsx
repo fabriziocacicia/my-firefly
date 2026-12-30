@@ -170,7 +170,9 @@ export const CompanyCombobox: React.FC<CompanyComboboxProps> = ({
         }
         break;
       case 'Escape':
+        if (!isOpen) break;
         e.preventDefault();
+        e.stopPropagation();
         setIsOpen(false);
         setActiveIndex(-1);
         setInputValue(selectedName);
