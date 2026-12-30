@@ -8,7 +8,6 @@ from app.api.v1 import (
     products,
     prices,
     tags,
-    workflows,
     receipts,
     accounts,
     asset_accounts,
@@ -28,7 +27,6 @@ api_router.include_router(companies.router)
 api_router.include_router(products.router)
 api_router.include_router(prices.router)
 api_router.include_router(tags.router)
-api_router.include_router(workflows.router)
 api_router.include_router(receipts.router)
 api_router.include_router(accounts.router)
 api_router.include_router(asset_accounts.router)
