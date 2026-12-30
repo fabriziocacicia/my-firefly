@@ -21,7 +21,7 @@ export interface MealVoucherSplitterCardProps {
   onMutation?: () => Promise<unknown> | void;
   compact?: boolean;
   inDrawer?: boolean;
-  onBusyChange?: (busy: boolean) => void;
+  calculatorOnly?: boolean;
 }
 
 export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = ({
@@ -30,7 +30,7 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
   onMutation,
   compact = false,
   inDrawer = false,
-  onBusyChange,
+  calculatorOnly = false,
 }) => {
   const queryClient = useQueryClient();
   const baseId = useId();
@@ -138,7 +138,7 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
 
   const handleExecuteMealVoucher = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canSubmit) return;
+    if (calculatorOnly || !canSubmit) return;
 
     // Query notifications can reach React after the cache has already changed.
     const latest = queryClient.getQueryData<FireflyAssetAccount[]>(queryKeys.assetAccounts.all);
@@ -151,7 +151,6 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
     }
 
     setVoucherSubmitting(true);
-    onBusyChange?.(true);
     setVoucherSuccess(null);
     setVoucherError(null);
     try {
@@ -176,7 +175,6 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
     } finally {
       await onMutation?.();
       setVoucherSubmitting(false);
-      onBusyChange?.(false);
     }
   };
 
@@ -314,14 +312,14 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
           <div className="p-3.5 bg-amber-50/60 rounded-xl border border-amber-200/80 text-xs">
             <span className="font-semibold text-amber-900 mb-1.5 flex items-center">
               <Calculator className="w-3.5 h-3.5 mr-1 shrink-0" aria-hidden="true" />
-              Firefly Split Preview
+              {calculatorOnly ? 'Split Preview' : 'Firefly Split Preview'}
             </span>
             <div className="flex justify-between py-0.5 text-slate-700">
-              <span>1. Ticket Account Withdrawal:</span>
+              <span>{calculatorOnly ? '1. Meal Vouchers:' : '1. Ticket Account Withdrawal:'}</span>
               <strong className="tabular-nums">€{calculatedTicketTotal.toFixed(2)}</strong>
             </div>
             <div className="flex justify-between py-0.5 text-slate-700">
-              <span>2. Card Account Remainder:</span>
+              <span>{calculatorOnly ? '2. Card / Cash Remainder:' : '2. Card Account Remainder:'}</span>
               <strong className="tabular-nums">€{calculatedCardRemainder.toFixed(2)}</strong>
             </div>
             <div className="mt-1 pt-1 border-t border-amber-200/60 flex justify-between font-bold text-slate-900">
@@ -330,7 +328,7 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
             </div>
           </div>
 
-          {compact && (
+          {!calculatorOnly && compact && (
             <button
               type="button"
               aria-expanded={postExpanded}
@@ -347,7 +345,7 @@ export const MealVoucherSplitterCard: React.FC<MealVoucherSplitterCardProps> = (
             </button>
           )}
 
-          {postExpanded && (
+          {!calculatorOnly && postExpanded && (
             <div id={postSectionId} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">

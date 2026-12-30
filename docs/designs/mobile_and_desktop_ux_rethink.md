@@ -203,7 +203,7 @@ These are targets for M3–M6. M2 upgrades `PortalSelect` to Base UI `Popover` a
 - **`/al-volo` Supermarket View:**
   - Instant search box at top (reuse `products` and `prices.summaries` from memory when available; `<50 ms` local filtering). A cold start needs a network read under the M2 storage policy.
   - Compact product rows showing brand/name, packaging badge, latest paid price, normalized unit rate (`€/kg`, `€/L`, `€/pc`), all-time low, Deal Score pill, and 1-tap `History` trigger.
-  - Header **`Buoni Pasto`** action opens `MealVoucherDrawer` (adaptive Base UI `Drawer` sheet) wrapping the shared `<MealVoucherSplitterCard compact inDrawer />` showing available usable vouchers and quick split math (`Vouchers × €unit + Card remainder`), **without** monthly Spotify/iCloud+ cards.
+  - Header **`Buoni Pasto`** action opens `MealVoucherDrawer` (adaptive Base UI `Drawer` sheet) wrapping the shared `<MealVoucherSplitterCard compact inDrawer calculatorOnly />` showing available usable vouchers and read-only checkout split math (`Vouchers × €unit + Card remainder`), **without** Firefly posting or monthly Spotify/iCloud+ cards.
 - **`PriceHistoryDrawer` & `SmartTagFilterBar`:**
   - `@base-ui/react` `Drawer` sized `100dvh`, `720–800px` wide on desktop (full-height keyboard-aware sheet via `<Drawer.VirtualKeyboardProvider>` on mobile).
   - Header includes `← Prev` / `Next →` buttons cycling through the parent view's filtered product list (prompting or pausing if an inline `SplitPriceEditor` has unsaved changes or merge checkboxes are selected).
@@ -251,7 +251,7 @@ frontend/
       ReceiptWorkbenchContext.tsx                     # Shared balances and local draft recovery
     components/
       DevFireflyControl.tsx                           # Base UI Popover with compact/side/align props (m3)
-      workflows/MealVoucherDrawer.tsx                 # M4: Base UI adaptive sheet with keyboard provider & busy lock
+      workflows/MealVoucherDrawer.tsx                 # M4: Base UI adaptive calculator sheet with keyboard provider
       workflows/MealVoucherSplitterCard.tsx           # M4: shared by /al-volo (inDrawer/compact) and /workflows
       shell/AppShell.tsx                              # Adaptive navigation shell (m3)
       shell/MobileMoreDrawer.tsx                      # Base UI Drawer for secondary mobile destinations (m3)

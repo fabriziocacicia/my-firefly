@@ -183,7 +183,7 @@ describe('AlVoloPage', () => {
     expect(voucherBtn.textContent).toContain('7');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(
-      screen.queryByRole('heading', { name: 'Buoni Pasto / Split Payment Wizard' })
+      screen.queryByRole('heading', { name: /Buoni Pasto/i })
     ).toBeNull();
 
     // Never renders + Log Price or monthly subscriptions on /al-volo
@@ -203,26 +203,22 @@ describe('AlVoloPage', () => {
     expect(screen.queryByText('Pasta Fusilli')).toBeNull();
   });
 
-  it('opens MealVoucherDrawer, protects nested StoreCombobox Escape, locks while posting, and submits split', async () => {
-    let resolveSplit!: (res: Response) => void;
-    const { calls } = renderAlVolo((url, init) => {
-      if (
-        url === '/api/v1/workflows/meal-voucher-split' &&
-        (init?.method ?? 'GET') === 'POST'
-      ) {
-        return new Promise<Response>((resolve) => {
-          resolveSplit = resolve;
-        });
-      }
-      return undefined;
-    });
+  it('opens MealVoucherDrawer calculator, handles Italian comma decimals, computes Max split, and omits Firefly posting', async () => {
+    const { calls } = renderAlVolo();
 
     await screen.findByText('Caffè Espresso');
     fireEvent.click(screen.getByRole('button', { name: /Buoni Pasto/i }));
 
     const drawer = await screen.findByRole('dialog');
-    expect(within(drawer).getByText('Buoni Pasto / Split Payment Wizard')).toBeTruthy();
+    expect(within(drawer).getByText('Buoni Pasto Calculator')).toBeTruthy();
     expect(within(drawer).getByText('7 usable · €36.12')).toBeTruthy();
+
+    // No Firefly posting controls inside the read-only checkout calculator
+    expect(within(drawer).queryByRole('button', { name: /Post split to Firefly III/i })).toBeNull();
+    expect(
+      within(drawer).queryByRole('button', { name: /Create Both Transactions in Firefly/i })
+    ).toBeNull();
+    expect(within(drawer).queryByPlaceholderText('Search store / expense account...')).toBeNull();
 
     const totalInput = within(drawer).getByLabelText<HTMLInputElement>('Total Cart Amount (€)');
     fireEvent.change(totalInput, { target: { value: '23,' } });
@@ -237,45 +233,8 @@ describe('AlVoloPage', () => {
     expect(within(drawer).getByText('€20.80')).toBeTruthy();
     expect(within(drawer).getByText('€3.00')).toBeTruthy();
     expect(within(drawer).getByText('€23.80')).toBeTruthy();
-    fireEvent.click(within(drawer).getByRole('button', { name: 'Post split to Firefly III' }));
 
-    const storeInput = within(drawer).getByPlaceholderText('Search store / expense account...');
-    storeInput.focus();
-    fireEvent.change(storeInput, { target: { value: 'Esselunga' } });
-    await within(drawer).findByRole('listbox', { name: 'Store suggestions' });
-
-    // First Escape closes only the StoreCombobox suggestions; Drawer stays open.
-    fireEvent.keyDown(storeInput, { key: 'Escape' });
-    expect(within(drawer).queryByRole('listbox', { name: 'Store suggestions' })).toBeNull();
-    expect(screen.getByRole('dialog')).toBeTruthy();
-
-    // Select store and submit split
-    storeInput.focus();
-    fireEvent.change(storeInput, { target: { value: 'Esselunga' } });
-    fireEvent.mouseDown(await within(drawer).findByRole('option', { name: /Esselunga/ }));
-
-    const submitBtn = within(drawer).getByRole<HTMLButtonElement>('button', {
-      name: 'Create Both Transactions in Firefly',
-    });
-    fireEvent.submit(submitBtn.form!);
-
-    // While posting, Escape cannot dismiss the drawer.
-    await within(drawer).findByRole('button', { name: 'Posting to Firefly...' });
-    fireEvent.keyDown(drawer, { key: 'Escape' });
-    expect(screen.getByRole('dialog')).toBeTruthy();
-
-    resolveSplit(
-      Response.json({ ticket_amount: 20.8, card_remainder: 3.0 }, { status: 201 })
-    );
-    await within(drawer).findByText(/Successfully created 2 split transactions in Firefly!/);
-
-    const splitPost = calls.find((c) => c.url === '/api/v1/workflows/meal-voucher-split');
-    expect(splitPost?.body).toMatchObject({
-      destination_account_id: 301,
-      ticket_count: 4,
-      ticket_unit_value: 5.2,
-      total_amount: 23.8,
-    });
+    expect(calls.some((c) => c.url === '/api/v1/workflows/meal-voucher-split')).toBe(false);
 
     fireEvent.click(within(drawer).getByRole('button', { name: 'Close meal voucher drawer' }));
     await waitFor(() => {

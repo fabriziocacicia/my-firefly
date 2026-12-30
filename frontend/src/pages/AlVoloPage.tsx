@@ -22,7 +22,6 @@ import {
   formatNormalizedUnitRate,
 } from '../lib/alVoloUtils';
 import {
-  invalidateAfterAssetOrSubscriptionMutation,
   invalidateAfterPriceMutation,
   queryKeys,
 } from '../lib/queryKeys';
@@ -437,8 +436,6 @@ export const AlVoloPage: React.FC<AlVoloPageProps> = ({ onNavigate }) => {
         open={voucherDrawerOpen}
         onOpenChange={setVoucherDrawerOpen}
         assetAccounts={assetAccounts}
-        assetAccountsLoading={assetsQuery.isPending}
-        onMutation={() => invalidateAfterAssetOrSubscriptionMutation(queryClient)}
       />
 
       {historyProduct && (

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import { Drawer } from '@base-ui/react/drawer';
 import { Ticket, X } from 'lucide-react';
 import type { FireflyAssetAccount } from '../../types';
@@ -8,25 +8,13 @@ export interface MealVoucherDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   assetAccounts: FireflyAssetAccount[];
-  assetAccountsLoading?: boolean;
-  onMutation?: () => Promise<unknown> | void;
 }
 
 export const MealVoucherDrawer: React.FC<MealVoucherDrawerProps> = ({
   open,
   onOpenChange,
   assetAccounts,
-  assetAccountsLoading = false,
-  onMutation,
 }) => {
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (!open) {
-      setBusy(false);
-    }
-  }, [open]);
-
   const voucherBadgeText = useMemo(() => {
     const voucherAccounts = assetAccounts.filter(
       (account) => account.asset_type === 'meal_voucher'
@@ -50,26 +38,10 @@ export const MealVoucherDrawer: React.FC<MealVoucherDrawerProps> = ({
     return null;
   }, [assetAccounts]);
 
-  const handleOpenChange = (
-    nextOpen: boolean,
-    eventDetails: Drawer.Root.ChangeEventDetails
-  ) => {
-    if (
-      !nextOpen &&
-      busy &&
-      (eventDetails.reason === 'escape-key' || eventDetails.reason === 'outside-press')
-    ) {
-      eventDetails.cancel();
-      return;
-    }
-    onOpenChange(nextOpen);
-  };
-
   return (
     <Drawer.Root
       open={open}
-      disablePointerDismissal={busy}
-      onOpenChange={handleOpenChange}
+      onOpenChange={(nextOpen) => onOpenChange(nextOpen)}
     >
       <Drawer.VirtualKeyboardProvider>
         <Drawer.Portal>
@@ -89,10 +61,10 @@ export const MealVoucherDrawer: React.FC<MealVoucherDrawerProps> = ({
                     </div>
                     <div className="min-w-0">
                       <Drawer.Title className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
-                        Buoni Pasto / Split Payment Wizard
+                        Buoni Pasto Calculator
                       </Drawer.Title>
                       <Drawer.Description className="text-xs text-slate-500 mt-0.5">
-                        Auto-balances voucher limit + card remainder into 2 Firefly transactions
+                        Calculate how many vouchers to use and the card remainder at checkout.
                       </Drawer.Description>
                       {voucherBadgeText && (
                         <span className="mt-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900 tabular-nums">
@@ -103,9 +75,8 @@ export const MealVoucherDrawer: React.FC<MealVoucherDrawerProps> = ({
                   </div>
 
                   <Drawer.Close
-                    disabled={busy}
                     aria-label="Close meal voucher drawer"
-                    className="p-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 disabled:opacity-40 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                    className="p-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
                   >
                     <X className="w-5 h-5" aria-hidden="true" />
                   </Drawer.Close>
@@ -113,11 +84,9 @@ export const MealVoucherDrawer: React.FC<MealVoucherDrawerProps> = ({
 
                 <MealVoucherSplitterCard
                   assetAccounts={assetAccounts}
-                  assetAccountsLoading={assetAccountsLoading}
-                  onMutation={onMutation}
                   compact
                   inDrawer
-                  onBusyChange={setBusy}
+                  calculatorOnly
                 />
               </Drawer.Content>
             </Drawer.Popup>

@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Al Volo Price Check & Meal Voucher Sheet**: check product prices, unit rates, and deal scores instantly on Al Volo, and open the Buoni Pasto sheet from the header to calculate or post meal-voucher splits without leaving the page.
+- **Al Volo Price Check & Meal Voucher Calculator**: check product prices, unit rates, and deal scores instantly on Al Volo, and open the Buoni Pasto calculator sheet from the header to compute voucher and card remainders at checkout.
 
 ## [v0.5.0] - 2026-12-29
 
