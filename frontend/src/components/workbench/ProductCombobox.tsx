@@ -144,7 +144,9 @@ export const ProductCombobox: React.FC<ProductComboboxProps> = ({
   const isSearchPending = isLoading || query.trim() !== settledQuery.trim();
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && isOpen) {
+      e.preventDefault();
+      e.stopPropagation();
       setIsOpen(false);
       return;
     }

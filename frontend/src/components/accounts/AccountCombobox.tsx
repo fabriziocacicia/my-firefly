@@ -74,8 +74,9 @@ export function AccountCombobox({ label, accounts, value, onChange, icon: Icon, 
       // Never let Enter in a search field submit the association form.
       event.preventDefault();
       if (open && matches[active]) choose(matches[active]);
-    } else if (event.key === 'Escape') {
+    } else if (event.key === 'Escape' && open) {
       event.preventDefault();
+      event.stopPropagation();
       close();
     }
   };

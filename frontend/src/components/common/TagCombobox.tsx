@@ -126,6 +126,10 @@ export const TagCombobox: React.FC<TagComboboxProps> = ({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape' || e.key === 'Tab') {
+      if (e.key === 'Escape' && isOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
       setIsOpen(false);
       setInputValue(selectedTag?.name || '');
       return;
