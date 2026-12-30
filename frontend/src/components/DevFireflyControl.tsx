@@ -94,7 +94,11 @@ export const DevFireflyControl: React.FC<DevFireflyControlProps> = ({
     ? `Writes enabled, DEV, ${connectionLabel}`
     : `Read-Only, DEV, ${connectionLabel}`;
 
-  const handleOpenChange = (nextOpen: boolean) => {
+  const handleOpenChange = (nextOpen: boolean, details: Popover.Root.ChangeEventDetails) => {
+    if (!nextOpen && isSubmitting) {
+      details.cancel();
+      return;
+    }
     setIsOpen(nextOpen);
     if (!nextOpen) {
       onClearError();
@@ -121,7 +125,7 @@ export const DevFireflyControl: React.FC<DevFireflyControlProps> = ({
           type="button"
           aria-haspopup="dialog"
           aria-label={triggerAriaLabel}
-          className={`flex items-center justify-center rounded-full border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 ${
+          className={`flex items-center justify-center mobile-shell:min-h-11 rounded-full border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 ${
             compact
               ? 'w-10 h-10 p-0 gap-0'
               : 'gap-1.5 px-2.5 py-1.5 w-full'
@@ -250,7 +254,7 @@ export const DevFireflyControl: React.FC<DevFireflyControlProps> = ({
                 onClick={handleToggleClick}
                 aria-disabled={isSubmitting}
                 aria-busy={isSubmitting}
-                className={`w-full px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer aria-disabled:opacity-60 aria-disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 ${
+                className={`w-full mobile-shell:min-h-11 px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer aria-disabled:opacity-60 aria-disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 ${
                   writesEnabled
                     ? 'bg-rose-600 text-white hover:bg-rose-700 focus-visible:ring-rose-600'
                     : 'bg-amber-900 text-amber-50 hover:bg-amber-950 focus-visible:ring-amber-700'
