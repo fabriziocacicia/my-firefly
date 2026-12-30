@@ -315,6 +315,7 @@ export interface FireflyAssetAccount {
   default_recharge_description?: string | null;
   notes?: string | null;
   usable_vouchers?: number | null;
+  is_preferred_voucher?: boolean;
   is_exact_multiple: boolean;
   balance_discrepancy: number;
 }
