@@ -236,22 +236,22 @@ export const TabularGridView: React.FC = () => {
 
   return (
     <div className="space-y-2">
-      <div className="overflow-x-auto bg-white rounded-2xl border border-slate-200 shadow-sm">
-        <table className="min-w-full divide-y divide-slate-200 text-xs">
-          <thead className="bg-slate-50 text-slate-600 uppercase tracking-wider text-[11px]">
+      <div className="@container overflow-x-auto bg-white rounded-2xl border border-slate-200 shadow-sm">
+        <table className="w-full table-fixed divide-y divide-slate-200 text-xs wrap-anywhere @max-[60rem]:[&_td]:px-1 @max-[60rem]:[&_th]:px-1 @max-[38rem]:block">
+          <thead className="bg-slate-50 text-slate-600 uppercase tracking-wider text-[11px] @max-[38rem]:sr-only">
             <tr>
-              <th className="px-3 py-3 text-left font-semibold w-10">#</th>
-              <th className="px-3 py-3 text-left font-semibold min-w-[260px]">Item</th>
-              <th className="px-2 py-3 text-left font-semibold w-28">Qty / Weight</th>
-              <th className="px-2 py-3 text-left font-semibold w-44">Price (€)</th>
-              <th className="px-2 py-3 text-left font-semibold w-28">Regular (€)</th>
-              <th className="px-2 py-3 text-center font-semibold w-20">Sale</th>
-              <th className="px-3 py-3 text-right font-semibold w-24">Line Total</th>
-              <th className="px-3 py-3 text-right font-semibold w-20">Actions</th>
+              <th className="px-3 py-3 text-left font-semibold w-6 @[60rem]:w-10">#</th>
+              <th className="px-3 py-3 text-left font-semibold">Item</th>
+              <th className="px-2 py-3 text-left font-semibold w-20 @[60rem]:w-28">Qty / Weight</th>
+              <th className="px-2 py-3 text-left font-semibold w-24 @[60rem]:w-44">Price (€)</th>
+              <th className="px-2 py-3 text-left font-semibold w-24 @[60rem]:w-28">Regular (€)</th>
+              <th className="px-2 py-3 text-center font-semibold w-16 @[60rem]:w-20">Sale</th>
+              <th className="px-3 py-3 text-right font-semibold w-16 @[60rem]:w-24">Line Total</th>
+              <th className="px-3 py-3 text-right font-semibold w-18 @[60rem]:w-24">Actions</th>
             </tr>
           </thead>
 
-          <tbody className="divide-y divide-slate-100">
+          <tbody className="divide-y divide-slate-100 @max-[38rem]:block @max-[38rem]:[&_tr]:grid @max-[38rem]:[&_tr]:grid-cols-3 @max-[38rem]:[&_td]:min-w-0">
             {draftItems.map((item, idx) => {
               const isLooseRow = item.sale_mode === 'loose_weight';
               const passiveRateHint = isLooseRow
@@ -274,8 +274,8 @@ export const TabularGridView: React.FC = () => {
                 }}
                 className="hover:bg-slate-50/80 transition"
               >
-                <td className="px-3 py-2 text-slate-400 font-mono">{idx + 1}</td>
-                <td className="px-3 py-2">
+                <td className="px-3 py-2 text-slate-400 font-mono @max-[38rem]:sr-only">{idx + 1}</td>
+                <td className="px-3 py-2 col-span-full">
                   <div className="font-semibold text-slate-900">{item.product_name}</div>
                   <div className="flex flex-wrap items-center gap-1 mt-0.5 text-[10px] text-slate-500">
                     <span className="bg-slate-100 px-1.5 py-0.5 rounded font-medium">
@@ -303,7 +303,8 @@ export const TabularGridView: React.FC = () => {
                   </div>
                 </td>
                 <td className="px-2 py-2">
-                  <div className="flex items-center space-x-1">
+                  <span className="@[38rem]:hidden">Qty / Weight</span>
+                  <div className="flex items-center gap-1 @max-[60rem]:flex-col">
                     <CommittedNumberInput
                       step={isLooseRow ? 'any' : '1'}
                       min={isLooseRow ? 0.001 : 1}
@@ -322,6 +323,7 @@ export const TabularGridView: React.FC = () => {
                   </div>
                 </td>
                 <td className="px-2 py-2">
+                  <span className="@[38rem]:hidden">Price (€)</span>
                   <CommittedNumberInput
                     step="0.01"
                     min={0}
@@ -340,6 +342,7 @@ export const TabularGridView: React.FC = () => {
                   />
                 </td>
                 <td className="px-2 py-2">
+                  <span className="@[38rem]:hidden">Regular (€)</span>
                   <CommittedNumberInput
                     step="0.01"
                     min={0}
@@ -354,6 +357,7 @@ export const TabularGridView: React.FC = () => {
                   />
                 </td>
                 <td className="px-2 py-2 text-center">
+                  <span className="@[38rem]:hidden">Sale </span>
                   <input
                     type="checkbox"
                     checked={item.is_discount}
@@ -399,8 +403,8 @@ export const TabularGridView: React.FC = () => {
                 }
               }}
             >
-              <td className="px-3 py-2.5 text-blue-600 font-bold">+</td>
-              <td className="px-3 py-2.5">
+              <td className="px-3 py-2.5 text-blue-600 font-bold @max-[38rem]:sr-only">+</td>
+              <td className="px-3 py-2.5 col-span-full">
                 <ProductCombobox
                   selectedProductName={productLabel}
                   onSelect={applyProductToActiveRow}
@@ -441,7 +445,8 @@ export const TabularGridView: React.FC = () => {
                 )}
               </td>
               <td className="px-2 py-2.5">
-                <div className="flex items-center space-x-1">
+                <span className="@[38rem]:hidden">Qty / Weight</span>
+                <div className="flex items-center gap-1 @max-[60rem]:flex-col">
                   <input
                     ref={qtyInputRef}
                     type="number"
@@ -460,7 +465,8 @@ export const TabularGridView: React.FC = () => {
                 </div>
               </td>
               <td className="px-2 py-2.5">
-                <div className="flex items-center space-x-1">
+                <span className="@[38rem]:hidden">Price (€)</span>
+                <div className="flex items-center gap-1 @max-[60rem]:flex-col">
                   <input
                     type="number"
                     inputMode="decimal"
@@ -471,7 +477,7 @@ export const TabularGridView: React.FC = () => {
                     onChange={e => setPriceValue(e.target.value)}
                     onKeyDown={handlePriceKeyDown}
                     title={activeIsLoose ? 'Total price paid (€)' : undefined}
-                    className="w-full min-w-0 px-2 py-1.5 border border-slate-300 rounded-md text-xs font-semibold bg-white tabular-nums"
+                    className="w-full min-w-20 px-2 py-1.5 border border-slate-300 rounded-md text-xs font-semibold bg-white tabular-nums"
                   />
                   {!activeIsLoose && (
                     <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden shrink-0 text-[10px] font-semibold">
@@ -504,6 +510,7 @@ export const TabularGridView: React.FC = () => {
                 </div>
               </td>
               <td className="px-2 py-2.5">
+                <span className="@[38rem]:hidden">Regular (€)</span>
                 <input
                   type="number"
                   inputMode="decimal"
