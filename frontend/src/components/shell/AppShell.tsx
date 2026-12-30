@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useState } from 'react';
+import React, { useContext, useEffect, useRef, useState } from 'react';
 import { Tooltip } from '@base-ui/react/tooltip';
 import {
   AlertCircle,
@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { FireflySyncJobsContext } from '../../context/FireflySyncJobsContext';
-import { isSyncJobActive } from '../../hooks/syncJobVisibility';
+import { hasDismissibleFinishedJobs } from '../../hooks/syncJobVisibility';
 import { useDevEnvironment } from '../../hooks/useDevEnvironment';
 import {
   useIsMobileShell,
@@ -158,12 +158,17 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
     readStoredSidebarCollapsed()
   );
-  const [moreOpen, setMoreOpen] = useState(false);
-  const [syncDrawerOpen, setSyncDrawerOpen] = useState(false);
+  const [mobileDrawer, setMobileDrawer] = useState<'more' | 'sync' | null>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
 
   const isMobileShell = useIsMobileShell();
   const isWideDesktop = useIsWideDesktop();
   const isKeyboardOpen = useVirtualKeyboardOpen(isMobileShell);
+  const effectiveCollapsed = !isWideDesktop || sidebarCollapsed;
+
+  useEffect(() => {
+    if (!isMobileShell) setMobileDrawer(null);
+  }, [isMobileShell]);
 
   // Read context directly instead of calling useFireflySyncJobs() so unit tests spying
   // on useFireflySyncJobs only throw inside CatalogPage (see App.test.tsx).
@@ -171,8 +176,20 @@ export const AppShell: React.FC<AppShellProps> = ({
   const syncJobs = syncJobsContext?.jobs ?? [];
   const activeSyncCount = syncJobsContext?.activeJobs.length ?? 0;
   const errorSyncCount = syncJobsContext?.unacknowledgedErrorCount ?? 0;
-  const hasDismissibleBanners = syncJobs.some(
-    (job) => !isSyncJobActive(job) && !job.dismissed_at
+  const badgeCount = errorSyncCount || activeSyncCount;
+  const syncBadge = badgeCount > 0 && (
+    <span
+      className={`min-w-4 rounded-full px-1 text-center text-[10px] leading-4 font-bold text-white ring-1 ring-white ${
+        isMobileShell || effectiveCollapsed ? 'absolute -top-2 -right-3' : 'ml-auto shrink-0'
+      } ${
+        errorSyncCount ? 'bg-rose-700' : 'bg-blue-700'
+      }`}
+    >
+      {badgeCount}
+      <span className="sr-only">
+        {errorSyncCount ? ` sync error${errorSyncCount === 1 ? '' : 's'}` : ' sync active'}
+      </span>
+    </span>
   );
 
   const {
@@ -233,7 +250,6 @@ export const AppShell: React.FC<AppShellProps> = ({
       activeTab === 'workbench' ||
       activeTab === 'workflows' ||
       activeTab === 'music-orders';
-    const hasSyncBadge = activeSyncCount > 0 || errorSyncCount > 0;
 
     const mobileTabBase =
       'flex flex-col items-center justify-center gap-0.5 min-h-[48px] px-2 py-1.5 rounded-xl text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset';
@@ -285,7 +301,9 @@ export const AppShell: React.FC<AppShellProps> = ({
         )}
 
         <div
-          className={`flex-1 flex flex-col min-w-0 ${
+          className={`flex-1 flex flex-col min-w-0 pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] ${
+            isDev ? '' : 'pt-[env(safe-area-inset-top)]'
+          } ${
             isKeyboardOpen ? '' : 'pb-[calc(4rem+env(safe-area-inset-bottom))]'
           }`}
         >
@@ -336,45 +354,31 @@ export const AppShell: React.FC<AppShellProps> = ({
               </button>
 
               <button
+                ref={moreTriggerRef}
                 type="button"
                 aria-haspopup="dialog"
-                aria-expanded={moreOpen}
-                onClick={() => setMoreOpen(true)}
+                aria-expanded={mobileDrawer === 'more'}
+                onClick={() => setMobileDrawer('more')}
                 className={`relative ${mobileTabBase} ${navFocusRingClass} ${
                   isMoreActive ? mobileActiveColor : mobileInactiveColor
                 }`}
               >
                 <span className="relative flex items-center justify-center">
                   <MoreHorizontal className="w-5 h-5 shrink-0" aria-hidden="true" />
-                  {hasSyncBadge && (
-                    <span
-                      aria-hidden="true"
-                      className={`absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full ring-2 ring-white ${
-                        errorSyncCount > 0 ? 'bg-rose-600' : 'bg-blue-600'
-                      }`}
-                    />
-                  )}
+                  {syncBadge}
                 </span>
-                <span>
-                  Altro
-                  {errorSyncCount > 0 && (
-                    <span className="sr-only"> ({errorSyncCount} sync errors)</span>
-                  )}
-                  {errorSyncCount === 0 && activeSyncCount > 0 && (
-                    <span className="sr-only"> ({activeSyncCount} sync active)</span>
-                  )}
-                </span>
+                <span>Altro</span>
               </button>
             </div>
           </nav>
         )}
 
         <MobileMoreDrawer
-          open={moreOpen}
-          onOpenChange={setMoreOpen}
+          open={mobileDrawer === 'more'}
+          onOpenChange={(open) => setMobileDrawer(open ? 'more' : null)}
           activeTab={activeTab}
           onSelectTab={onTabChange}
-          onOpenSyncHistory={() => setSyncDrawerOpen(true)}
+          onOpenSyncHistory={() => setMobileDrawer('sync')}
           activeSyncCount={activeSyncCount}
           errorSyncCount={errorSyncCount}
           fireflyStatus={status}
@@ -383,18 +387,17 @@ export const AppShell: React.FC<AppShellProps> = ({
         />
 
         <SyncHistoryDrawer
-          isOpen={syncDrawerOpen}
-          onClose={() => setSyncDrawerOpen(false)}
+          isOpen={mobileDrawer === 'sync'}
+          onClose={() => setMobileDrawer(null)}
+          triggerRef={moreTriggerRef}
           liveJobs={syncJobs}
-          hasDismissibleBanners={hasDismissibleBanners}
+          hasDismissibleBanners={hasDismissibleFinishedJobs(syncJobs)}
           isDismissingAll={syncJobsContext?.isDismissingAll ?? false}
           onDismissAll={() => syncJobsContext?.dismissAllJobs()}
         />
       </div>
     );
   }
-
-  const effectiveCollapsed = !isWideDesktop || sidebarCollapsed;
 
   return (
     <div className="min-h-dvh flex bg-slate-50">
@@ -498,8 +501,12 @@ export const AppShell: React.FC<AppShellProps> = ({
                       effectiveCollapsed ? 'justify-center h-10 px-0' : 'gap-2.5 px-2.5 py-2'
                     }`}
                   >
-                    <Icon className="w-4 h-4 shrink-0" aria-hidden />
+                    <span className="relative shrink-0">
+                      <Icon className="w-4 h-4" aria-hidden />
+                      {tab === 'catalog' && effectiveCollapsed && syncBadge}
+                    </span>
                     <span className={effectiveCollapsed ? 'sr-only' : 'truncate'}>{label}</span>
+                    {tab === 'catalog' && !effectiveCollapsed && syncBadge}
                   </Tooltip.Trigger>
                   <Tooltip.Portal>
                     <Tooltip.Positioner side="right" sideOffset={8} className="z-[60]">

@@ -70,6 +70,21 @@ const receiptItem = {
 };
 
 describe('TanStack Router & React Query integration', () => {
+  it('shows background sync activity in desktop navigation outside the catalog', async () => {
+    const restore = mockViewport({ width: 1440, height: 900 });
+    try {
+      mockBaseApi(url => url.startsWith('/api/v1/firefly-sync/jobs?')
+        ? Response.json([{ id: 1, status: 'running' }])
+        : undefined);
+      render(<App history={createMemoryHistory({ initialEntries: ['/workbench'] })} />);
+      const nav = within(await screen.findByRole('navigation'));
+      const catalog = await nav.findByRole('button', { name: /Products & Prices.*1 sync active/ });
+      expect(within(catalog).getByText('1')).toBeTruthy();
+    } finally {
+      restore();
+    }
+  });
+
   it.each([
     ['Tabular Data Grid', 'Type item name...'],
     ['Card Stream', 'Search or create item...'],

@@ -5,6 +5,7 @@ import {
   type FireflySyncJobsContextValue,
 } from '../../context/FireflySyncJobsContext';
 import { mockViewport } from '../../test/testUtils';
+import * as viewport from '../../lib/viewport';
 import type { EnvironmentStatus, FireflySyncJob } from '../../types';
 import { AppShell } from './AppShell';
 
@@ -269,6 +270,35 @@ describe('AppShell (desktop)', () => {
         body: JSON.stringify({ enabled: false }),
       },
     ]);
+  });
+
+  it('keeps a pending DEV write toggle open until the response can be shown', async () => {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    mockShellFetch({
+      env: {
+        app_env: 'dev',
+        firefly_writes_enabled: false,
+        firefly_writes_expires_at: null,
+        auto_relock_minutes: 15,
+      },
+      onToggle: () => pending,
+    });
+    render(<AppShell activeTab="workbench" onTabChange={() => {}} />);
+    const trigger = await screen.findByRole('button', { name: /Read-Only/i });
+    fireEvent.click(trigger);
+    const enable = screen.getByRole('button', { name: 'Enable Writes (15m)' });
+    fireEvent.click(enable);
+    expect(enable.getAttribute('aria-busy')).toBe('true');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.pointerDown(document.body);
+    fireEvent.pointerUp(document.body);
+    fireEvent.click(document.body);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    finish(jsonResponse({ detail: 'Backend unreachable' }, 500));
+    expect((await screen.findByRole('alert')).textContent).toContain('Backend unreachable');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(trigger.getAttribute('aria-expanded')).toBe('false'));
   });
 
   it('shows inline error in popover on toggle failure, re-enables button, and clears error on close', async () => {
@@ -649,7 +679,8 @@ describe('AppShell (mobile)', () => {
     const nav = screen.getByRole('navigation', { name: 'Main navigation' });
     const altroBtn = within(nav).getByRole('button', { name: /Altro/i });
     expect(altroBtn.className).toContain('bg-blue-50/80');
-    expect(altroBtn.textContent).toContain('1 sync errors');
+    expect(within(altroBtn).getByText('1')).toBeTruthy();
+    expect(altroBtn.textContent).toContain('1 sync error');
 
     fireEvent.click(altroBtn);
 
@@ -671,6 +702,35 @@ describe('AppShell (mobile)', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'More Sections & Tools' })).toBeNull();
     });
+    fireEvent.click(screen.getByRole('button', { name: 'Close sync history' }));
+    await waitFor(() => expect(document.activeElement === altroBtn).toBe(true));
+  });
+
+  it.each(['Altro', 'Sync History'])('discards the open %s overlay when moving to desktop', async (menu) => {
+    mockShellFetch({
+      env: {
+        app_env: 'prod',
+        firefly_writes_enabled: true,
+        firefly_writes_expires_at: null,
+        auto_relock_minutes: 15,
+      },
+    });
+    const mobile = spyOn(viewport, 'useIsMobileShell').mockReturnValue(true);
+    restoreViewport = () => mobile.mockRestore();
+    const shell = () => <AppShell activeTab="catalog" onTabChange={() => {}} />;
+    const { rerender } = render(shell());
+    fireEvent.click(await screen.findByRole('button', { name: 'Altro' }));
+    if (menu === 'Sync History') {
+      fireEvent.click(await screen.findByRole('button', { name: /Sync History/ }));
+    }
+    await screen.findByRole('dialog', { name: menu === 'Altro' ? 'More Sections & Tools' : 'Firefly Sync History' });
+    mobile.mockReturnValue(false);
+    rerender(shell());
+    await screen.findByRole('complementary', { name: 'Sidebar' });
+    mobile.mockReturnValue(true);
+    rerender(shell());
+    expect(screen.queryAllByRole('dialog')).toHaveLength(0);
+    expect(screen.getByRole('button', { name: 'Altro' }).getAttribute('aria-expanded')).toBe('false');
   });
 
   it('hides bottom navigation when virtual keyboard shrinks visualViewport, but stays visible on pinch-zoom', async () => {
