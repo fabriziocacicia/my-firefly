@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Dropdowns**: press Escape once to close the list and keep editing, then again to close the dialog.
+
 ## [v0.5.0] - 2026-12-29
 
 ### Changed
