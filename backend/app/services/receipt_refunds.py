@@ -18,6 +18,16 @@ from app.models.receipt import (
     ReceiptItemJournal,
     RetiredReceiptPush,
 )
+from app.services.receipt_refunds_core import (
+    LegacyLineRecord,
+    LegacyPriceObservation,
+    PaymentPartEntry,
+    PriceSignature,
+    SlotCounts,
+    compute_payment_slots,
+    group_legacy_price_cohorts,
+    is_cohort_interchangeable,
+)
 from app.services.receipt_splits import receipt_payment_parts
 
 
@@ -47,9 +57,47 @@ class ReceiptRefunds:
     line_paid_prices: dict[int, float] = field(default_factory=dict)
 
 
-def _price_key(item: ReceiptItem | PriceRecord):
-    return (item.product_id, item.paid_price, item.regular_price, item.is_discount,
-            item.quantity, item.unit, item.package_size)
+def _price_signature(item: ReceiptItem | PriceRecord) -> PriceSignature:
+    return PriceSignature(
+        product_id=item.product_id,
+        paid_price=item.paid_price,
+        regular_price=item.regular_price,
+        is_discount=item.is_discount,
+        quantity=item.quantity,
+        unit=item.unit,
+        package_size=item.package_size,
+    )
+
+
+def _to_legacy_line_record(item: ReceiptItem, receipt: Receipt) -> LegacyLineRecord:
+    return LegacyLineRecord(
+        line_id=item.id,
+        receipt_id=item.receipt_id,
+        firefly_account_id=receipt.firefly_account_id,
+        purchase_date=receipt.purchase_date,
+        notes=receipt.notes,
+        pricing=_price_signature(item),
+    )
+
+
+def _to_legacy_price_observation(price: PriceRecord) -> LegacyPriceObservation:
+    return LegacyPriceObservation(
+        price_id=price.id,
+        receipt_item_id=price.receipt_item_id,
+        firefly_account_id=price.firefly_account_id,
+        recorded_date=price.recorded_date,
+        notes=price.notes,
+        pricing=_price_signature(price),
+        normalized_unit_price=price.normalized_unit_price,
+        normalized_regular_price=price.normalized_regular_price,
+        verification_status=price.verification_status,
+        discount_type=price.discount_type,
+        discount_note=price.discount_note,
+        firefly_transaction_id=price.firefly_transaction_id,
+        transaction_journal_id=price.transaction_journal_id,
+        merge_group_id=price.merge_group_id,
+        merged_into_group_id=price.merged_into_group_id,
+    )
 
 
 @dataclass
@@ -63,11 +111,10 @@ class LegacyPriceCohort:
     def interchangeable(self) -> bool:
         # A receipt scoped cohort can contain two identical EUR 5 prices. For reporting
         # they are interchangeable only when *all* price measurements are identical.
-        identical = {(p.normalized_unit_price, p.normalized_regular_price, p.verification_status,
-                      p.discount_type, p.discount_note, p.firefly_transaction_id, p.transaction_journal_id,
-                      p.merge_group_id, p.merged_into_group_id) for p in self.prices}
-        return (len(self.lines) == len(self.prices) and len({i.receipt_id for i in self.lines}) == 1
-                and len(identical) == 1)
+        return is_cohort_interchangeable(
+            [i.receipt_id for i in self.lines],
+            [_to_legacy_price_observation(p).measurement_signature() for p in self.prices],
+        )
 
 
 def legacy_price_cohorts(session: Session, candidates: set[int]) -> tuple[set[int], list[LegacyPriceCohort]]:
@@ -93,30 +140,28 @@ def orphan_price_groups(session: Session) -> list[LegacyPriceCohort]:
 
 def _legacy_price_cohorts(session: Session, scoped, by_pricing: bool = True) -> tuple[set[int], list[LegacyPriceCohort]]:
     """Group the lines and receipt prices of the (product, date, account) triples `scoped` selects."""
-    def key(account, day, notes, item: ReceiptItem | PriceRecord):
-        return (account, day, notes, _price_key(item)) if by_pricing else (account, day, item.product_id)
-
-    lines = session.exec(select(ReceiptItem, Receipt).join(Receipt).where(
+    line_rows = list(session.exec(select(ReceiptItem, Receipt).join(Receipt).where(
         tuple_(ReceiptItem.product_id, Receipt.purchase_date, Receipt.firefly_account_id).in_(scoped)
-    ))
-    by_key = defaultdict(list)
-    for item, receipt in lines:
-        by_key[key(receipt.firefly_account_id, receipt.purchase_date, receipt.notes, item)].append(item)
-
-    prices = session.exec(select(PriceRecord).where(
+    )))
+    price_rows = list(session.exec(select(PriceRecord).where(
         PriceRecord.source_type == "receipt",
         tuple_(PriceRecord.product_id, PriceRecord.recorded_date, PriceRecord.firefly_account_id).in_(scoped)
-    ).order_by(col(PriceRecord.id)))
-    priced = set()
-    unlinked = defaultdict(list)
-    for price in prices:
-        if price.receipt_item_id is not None:
-            priced.add(price.receipt_item_id)
-        else:
-            unlinked[key(price.firefly_account_id, price.recorded_date, price.notes, price)].append(price)
+    ).order_by(col(PriceRecord.id))))
+
+    items_by_id = {item.id: item for item, _ in line_rows if item.id is not None}
+    prices_by_id = {price.id: price for price in price_rows if price.id is not None}
+    priced, pure_cohorts = group_legacy_price_cohorts(
+        [_to_legacy_line_record(item, receipt) for item, receipt in line_rows],
+        [_to_legacy_price_observation(price) for price in price_rows],
+        by_pricing=by_pricing,
+    )
     return priced, [
-        LegacyPriceCohort(key, [i for i in by_key[key] if i.id not in priced], records)
-        for key, records in unlinked.items()
+        LegacyPriceCohort(
+            cohort.key,
+            [items_by_id[line.line_id] for line in cohort.lines if line.line_id in items_by_id],
+            [prices_by_id[price.price_id] for price in cohort.prices if price.price_id in prices_by_id],
+        )
+        for cohort in pure_cohorts
     ]
 
 
@@ -139,14 +184,7 @@ def _legacy_prices(session: Session, state: ReceiptRefunds, candidates: set[int]
     return priced
 
 
-type SlotCounts = Counter[tuple[int | None, int, int]]
-
-
 def _payment_slots(receipt: Receipt) -> tuple[SlotCounts, Counter[int]]:
-    first_group = (receipt.firefly_voucher_transaction_id if receipt.payment_mode == "split_vouchers"
-                   else receipt.firefly_transaction_id)
-    expected: Counter[int] = Counter()
-    slots: SlotCounts = Counter()
     try:
         first, rest = receipt_payment_parts(receipt)
     except HTTPException as exc:
@@ -155,12 +193,13 @@ def _payment_slots(receipt: Receipt) -> tuple[SlotCounts, Counter[int]]:
         # An old receipt may have no reconstructible payment layout. Keep the
         # journal visible as unmatched rather than inferring a line from its name.
         first, rest = [], []
-    for group, part in ((first_group, first), (receipt.firefly_transaction_id, rest)):
-        for item, cents, _ in part:
-            if item.id is not None:
-                slots[group, cents, item.id] += 1
-                expected[item.id] += 1
-    return slots, expected
+    return compute_payment_slots(
+        payment_mode=receipt.payment_mode,
+        firefly_transaction_id=receipt.firefly_transaction_id,
+        firefly_voucher_transaction_id=receipt.firefly_voucher_transaction_id,
+        first_part=[PaymentPartEntry(item.id, cents) for item, cents, _ in first],
+        rest_part=[PaymentPartEntry(item.id, cents) for item, cents, _ in rest],
+    )
 
 
 def _candidate_matches(receipt: Receipt, items: dict[int, ReceiptItem], splits: list[FireflySyncedSplit],
