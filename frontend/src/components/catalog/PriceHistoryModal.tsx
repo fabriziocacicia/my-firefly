@@ -138,6 +138,7 @@ const PriceHistoryRow: React.FC<PriceHistoryRowProps> = ({
       <SplitPriceEditor
         priceRecordId={record.id}
         paidPrice={record.paid_price}
+        receiptLineTotal={record.receipt_line_total}
         regularPrice={record.regular_price}
         isDiscount={record.is_discount}
         quantity={record.quantity}

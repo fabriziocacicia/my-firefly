@@ -6,11 +6,10 @@ import { ProductCombobox, type NewItemEditor } from './ProductCombobox';
 import {
   PriceInputMode,
   computeDiscountFlag,
-  computePriceFromInput,
   formatPackagingLabel,
   formatPassiveUnitRate,
   getEditablePaidPrice,
-  getEffectivePriceInputMode,
+  parseReceiptLineInputs,
   toMeasureUnit,
 } from './productUtils';
 
@@ -108,6 +107,14 @@ export const CardStreamView: React.FC = () => {
     setFormError(null);
   };
 
+  const isLoose = saleMode === 'loose_weight';
+  const { parsedQty, parsedReg, computed, priceInvalid } =
+    parseReceiptLineInputs(saleMode, priceMode, qty, priceValue, regularPrice);
+  const previewLineTotal = computed?.lineTotal ?? 0;
+  const previewUnitRate = isLoose && parsedQty !== null
+    ? formatPassiveUnitRate(previewLineTotal, parsedQty, unit)
+    : null;
+
   const handleSubmitCard = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!selectedProductId || !productName) {
@@ -115,25 +122,19 @@ export const CardStreamView: React.FC = () => {
       productInputRef.current?.focus();
       return;
     }
-    const parsedQty = parseFloat(qty);
-    if (isNaN(parsedQty) || parsedQty <= 0) {
-      setFormError('Quantity / weight must be greater than zero.');
-      return;
-    }
-    if (saleMode !== 'loose_weight' && !Number.isInteger(parsedQty)) {
-      setFormError('Packaged items require a whole pack quantity (1, 2, ...).');
+    if (parsedQty === null) {
+      setFormError(isLoose
+        ? 'Enter a weight of at least 0.001.'
+        : 'Packaged items require a whole pack quantity (1, 2, ...).');
       return;
     }
 
-    const activeModeForItem = getEffectivePriceInputMode(saleMode, priceMode);
-    const computed = computePriceFromInput(activeModeForItem, priceValue, parsedQty);
     if (!computed) {
       setFormError('Enter a valid price.');
       return;
     }
 
-    const parsedReg = regularPrice.trim() !== '' ? parseFloat(regularPrice) : undefined;
-    if (parsedReg !== undefined && (isNaN(parsedReg) || parsedReg < 0)) {
+    if (parsedReg === null) {
       setFormError('Regular price must be >= 0.');
       return;
     }
@@ -178,15 +179,6 @@ export const CardStreamView: React.FC = () => {
       handleSubmitCard();
     }
   };
-
-  const isLoose = saleMode === 'loose_weight';
-  const effectivePriceMode = getEffectivePriceInputMode(saleMode, priceMode);
-  const parsedQty = parseFloat(qty) || 0;
-  const computedPreview = computePriceFromInput(effectivePriceMode, priceValue, parsedQty);
-  const previewLineTotal = computedPreview ? computedPreview.lineTotal : 0;
-  const previewUnitRate = isLoose
-    ? formatPassiveUnitRate(previewLineTotal, parsedQty, unit)
-    : null;
 
   // Prepend newest items at the top of the Register Tape while preserving original #
   const reversedTape = [...draftItems]
@@ -253,23 +245,25 @@ export const CardStreamView: React.FC = () => {
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label htmlFor="line-quantity" className="block text-xs font-semibold text-slate-700 mb-1">
               {isLoose ? `Weight (${unit})` : 'Quantity (packs)'}
             </label>
             <input
               ref={qtyInputRef}
-              type="number"
+              id="line-quantity"
+              type={isLoose ? 'text' : 'number'}
               inputMode={isLoose ? 'decimal' : 'numeric'}
-              step={isLoose ? 'any' : '1'}
-              min={isLoose ? '0.001' : '1'}
+              autoComplete="off"
+              min={isLoose ? undefined : 1}
+              aria-invalid={parsedQty === null || undefined}
               value={qty}
               onChange={e => setQty(e.target.value)}
-              className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums"
+              className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums aria-invalid:border-rose-500"
             />
           </div>
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label className="block text-xs font-semibold text-slate-700">
+              <label htmlFor="line-price" className="block text-xs font-semibold text-slate-700">
                 {isLoose
                   ? 'Paid Price (€) *'
                   : priceMode === 'unit'
@@ -300,33 +294,35 @@ export const CardStreamView: React.FC = () => {
               )}
             </div>
             <input
-              type="number"
+              id="line-price"
+              type="text"
               inputMode="decimal"
-              step="0.01"
-              min="0"
+              autoComplete="off"
+              aria-invalid={priceInvalid || undefined}
               placeholder="0.00"
               value={priceValue}
               onChange={e => setPriceValue(e.target.value)}
               onKeyDown={handlePriceKeyDown}
-              className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold tabular-nums"
+              className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm font-semibold tabular-nums aria-invalid:border-rose-500"
             />
           </div>
         </div>
 
         <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
+          <label htmlFor="line-regular-price" className="block text-xs font-semibold text-slate-700 mb-1">
             {isLoose ? 'Regular Price for Weight (€)' : 'Regular Shelf Unit Price (€)'}
           </label>
           <input
-            type="number"
+            id="line-regular-price"
+            type="text"
             inputMode="decimal"
-            step="0.01"
-            min="0"
+            autoComplete="off"
+            aria-invalid={parsedReg === null || undefined}
             placeholder="Same as paid"
             value={regularPrice}
             onChange={e => setRegularPrice(e.target.value)}
             onKeyDown={handlePriceKeyDown}
-            className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums"
+            className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm tabular-nums aria-invalid:border-rose-500"
           />
         </div>
 

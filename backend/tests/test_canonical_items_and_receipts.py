@@ -436,6 +436,36 @@ class CanonicalItemsAndReceiptsTests(unittest.TestCase):
         self.assertEqual(voucher_sum, 500)
         self.assertEqual(card_sum, 400)
 
+    @patch("app.api.v1.receipts.firefly_client.get_expense_account",
+           return_value={"id": "50", "attributes": {"name": "Store", "active": True}})
+    def test_history_reverifies_receipt_rates_and_keeps_paid_total_when_correcting_weight(self, _account):
+        product = self.client.post("/api/v1/products/", json={
+            "name": "Mele", "sale_mode": "loose_weight", "default_unit": "kg",
+        }).json()
+        receipt = self.client.post("/api/v1/receipts/", json={
+            "firefly_account_id": 50,
+            "items": [{"product_id": product["id"], "quantity": 0.775,
+                       "total_price": 15.50, "regular_total_price": 18.50}],
+        }).json()
+        history = f"/api/v1/prices/history/{product['id']}"
+        original, = self.client.get(history).json()["records"]
+        self.assertEqual(original["regular_price"], 23.871)
+
+        for quantity, paid, regular in [(0.775, 20, 23.871), (1, 15.50, 18.50), (0.5, 31, 37)]:
+            response = self.client.patch(f"/api/v1/prices/{original['id']}", json={
+                "quantity": quantity, "unit": "kg", "is_discount": True,
+                "regular_price": original["regular_price"], "confirm_verified": True,
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            saved, = self.client.get(history).json()["records"]
+            self.assertEqual(saved["normalized_unit_price"], paid)
+            self.assertEqual(saved["normalized_regular_price"], regular)
+            self.assertEqual(saved["receipt_line_total"], 15.50)
+            self.assertEqual(saved["quantity"], quantity)
+
+        line, = self.client.get(f"/api/v1/receipts/{receipt['id']}").json()["items"]
+        self.assertEqual((line["quantity"], line["line_total"], line["paid_price"]), (0.775, 15.50, 20))
+
     def test_loose_weight_receipt_resolves_total_price_and_regular_total_price(self):
         banane = self.client.post(
             "/api/v1/products/",

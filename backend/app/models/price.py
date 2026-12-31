@@ -4,6 +4,7 @@ import sqlalchemy as sa
 from pydantic import model_validator
 from sqlmodel import SQLModel, Field, Relationship
 from app.models.product import Product, ProductRead
+from app.models.receipt import ReceiptItem
 
 
 class SplitMergeGroup(SQLModel, table=True):
@@ -82,6 +83,7 @@ class PriceRecord(PriceRecordBase, table=True):
     )
 
     product: Optional[Product] = Relationship()
+    receipt_item: Optional[ReceiptItem] = Relationship()
 
 
 class PriceRecordUpdate(SQLModel):
@@ -110,6 +112,7 @@ class PriceRecordRead(PriceRecordBase):
     id: int
     created_at: datetime
     product: Optional[ProductRead] = None
+    receipt_line_total: Optional[float] = None
     store_name: str = ""
     recorded_time: Optional[str] = None
     merge_group_id: Optional[int] = None

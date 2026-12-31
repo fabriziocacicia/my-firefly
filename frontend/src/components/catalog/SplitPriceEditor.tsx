@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Check, CheckCircle2, Pencil, X } from 'lucide-react';
 import { api } from '../../api/client';
+import { parseDecimalInput } from '../../lib/decimalInput';
 import { MeasureUnit, PriceRecord, VerificationStatus } from '../../types';
 import {
   computeNormalizedUnitPrice,
@@ -16,7 +17,7 @@ function toMeasureUnit(unit: string): MeasureUnit {
 }
 
 function deriveUnitPriceInput(
-  paidPrice: number,
+  paidTotal: number,
   quantity: number | null,
   unit: MeasureUnit,
   pkgSize: number,
@@ -24,13 +25,14 @@ function deriveUnitPriceInput(
 ): string {
   if (normalizedUnitPrice != null) return String(normalizedUnitPrice);
   if (quantity == null || quantity <= 0) return '';
-  const computed = computeNormalizedUnitPrice(paidPrice, quantity, unit, pkgSize);
+  const computed = computeNormalizedUnitPrice(paidTotal, quantity, unit, pkgSize);
   return computed != null ? String(computed) : '';
 }
 
 interface SplitPriceEditorProps {
   priceRecordId: number;
   paidPrice: number;
+  receiptLineTotal?: number | null;
   regularPrice: number;
   isDiscount: boolean;
   quantity: number | null;
@@ -45,6 +47,7 @@ interface SplitPriceEditorProps {
 export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
   priceRecordId,
   paidPrice,
+  receiptLineTotal,
   regularPrice,
   isDiscount,
   quantity,
@@ -55,6 +58,7 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
   defaultExpanded = false,
   onSaved,
 }) => {
+  const paidTotal = receiptLineTotal ?? paidPrice;
   const pkgSize = packageSize && packageSize > 0 ? packageSize : 1;
   const initialUnit = toMeasureUnit(unit);
 
@@ -66,7 +70,7 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
   const effectivePkgSize = unitInput !== initialUnit && pkgSize > 1 ? 1 : pkgSize;
 
   const [unitPriceInput, setUnitPriceInput] = useState<string>(() =>
-    deriveUnitPriceInput(paidPrice, quantity, initialUnit, pkgSize, normalizedUnitPrice)
+    deriveUnitPriceInput(paidTotal, quantity, initialUnit, pkgSize, normalizedUnitPrice)
   );
   const [discountChecked, setDiscountChecked] = useState<boolean>(isDiscount);
   const [regularInput, setRegularInput] = useState<string>(
@@ -80,19 +84,24 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
     setUnitInput(nextUnit);
     setQtyInput(formatQuantityInput(quantity, nextUnit));
     setUnitPriceInput(
-      deriveUnitPriceInput(paidPrice, quantity, nextUnit, pkgSize, normalizedUnitPrice)
+      deriveUnitPriceInput(paidTotal, quantity, nextUnit, pkgSize, normalizedUnitPrice)
     );
     setDiscountChecked(isDiscount);
     setRegularInput(isDiscount && regularPrice > 0 ? String(regularPrice) : String(paidPrice));
     setError(null);
-  }, [priceRecordId, paidPrice, regularPrice, isDiscount, quantity, unit, pkgSize, normalizedUnitPrice]);
+  }, [priceRecordId, paidPrice, paidTotal, regularPrice, isDiscount, quantity, unit, pkgSize, normalizedUnitPrice]);
+
+  const parsedQty = parseDecimalInput(qtyInput);
+  const parsedUnitPrice = parseDecimalInput(unitPriceInput);
+  const unitPriceInvalid = unitPriceInput !== '' && (parsedUnitPrice === null || parsedUnitPrice <= 0);
+  const parsedRegular = discountChecked ? parseDecimalInput(regularInput) : undefined;
 
   const handleQtyChange = (val: string) => {
     setQtyInput(val);
     setError(null);
-    const num = parseFloat(val);
-    if (Number.isFinite(num) && num > 0) {
-      const up = computeNormalizedUnitPrice(paidPrice, num, unitInput, effectivePkgSize);
+    const num = parseDecimalInput(val);
+    if (num !== null && num > 0) {
+      const up = computeNormalizedUnitPrice(paidTotal, num, unitInput, effectivePkgSize);
       setUnitPriceInput(up != null ? String(up) : '');
     } else {
       setUnitPriceInput('');
@@ -103,9 +112,8 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
     setUnitInput(nextUnit);
     setError(null);
     const nextPkg = nextUnit !== initialUnit && pkgSize > 1 ? 1 : pkgSize;
-    const num = parseFloat(qtyInput);
-    if (Number.isFinite(num) && num > 0) {
-      const up = computeNormalizedUnitPrice(paidPrice, num, nextUnit, nextPkg);
+    if (parsedQty !== null && parsedQty > 0) {
+      const up = computeNormalizedUnitPrice(paidTotal, parsedQty, nextUnit, nextPkg);
       setUnitPriceInput(up != null ? String(up) : '');
     }
   };
@@ -113,9 +121,9 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
   const handleUnitPriceChange = (val: string) => {
     setUnitPriceInput(val);
     setError(null);
-    const up = parseFloat(val);
-    if (Number.isFinite(up) && up > 0) {
-      const computedQty = computeQuantityFromUnitPrice(paidPrice, up, unitInput, effectivePkgSize);
+    const up = parseDecimalInput(val);
+    if (up !== null && up > 0) {
+      const computedQty = computeQuantityFromUnitPrice(paidTotal, up, unitInput, effectivePkgSize);
       setQtyInput(computedQty != null ? formatQuantityInput(computedQty, unitInput) : '');
     }
   };
@@ -136,14 +144,12 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const parsedQty = parseFloat(qtyInput);
-    if (!Number.isFinite(parsedQty) || parsedQty <= 0) {
+    if (parsedQty === null || parsedQty <= 0 || unitPriceInvalid) {
       setError('Enter a valid quantity (> 0) or unit price.');
       return;
     }
 
-    const parsedRegular = parseFloat(regularInput);
-    if (discountChecked && (!Number.isFinite(parsedRegular) || parsedRegular <= 0)) {
+    if (parsedRegular !== undefined && (parsedRegular === null || parsedRegular <= 0)) {
       setError('Enter a valid regular shelf price.');
       return;
     }
@@ -157,7 +163,7 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
         quantity: parsedQty,
         unit: unitInput,
         is_discount: discountChecked,
-        ...(discountChecked ? { regular_price: parsedRegular } : {}),
+        ...(parsedRegular !== undefined ? { regular_price: parsedRegular } : {}),
         confirm_verified: true,
       });
       setEditing(false);
@@ -243,14 +249,14 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
                 {effectivePkgSize > 1 ? `Packs (×${effectivePkgSize}${unitInput})` : 'Qty'}
               </label>
               <input
-                type="number"
+                type="text"
                 inputMode="decimal"
-                step="any"
-                min="0"
+                autoComplete="off"
+                aria-invalid={(qtyInput !== '' && !parsedQty) || undefined}
                 value={qtyInput}
                 onChange={e => handleQtyChange(e.target.value)}
                 placeholder={unitInput === 'g' ? '850' : unitInput === 'l' ? '28.5' : '1'}
-                className="w-20 px-2 py-1 rounded border border-slate-300 font-mono tabular-nums text-xs"
+                className="w-20 px-2 py-1 rounded border border-slate-300 font-mono tabular-nums text-xs aria-invalid:border-rose-500"
                 aria-label="Quantity"
               />
               <select
@@ -273,14 +279,14 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
 
             <div className="flex items-center gap-1">
               <input
-                type="number"
+                type="text"
                 inputMode="decimal"
-                step="any"
-                min="0"
+                autoComplete="off"
+                aria-invalid={unitPriceInvalid || undefined}
                 value={unitPriceInput}
                 onChange={e => handleUnitPriceChange(e.target.value)}
                 placeholder={unitInput === 'l' ? '1.749' : '2.99'}
-                className="w-20 px-2 py-1 rounded border border-slate-300 font-mono tabular-nums text-xs"
+                className="w-20 px-2 py-1 rounded border border-slate-300 font-mono tabular-nums text-xs aria-invalid:border-rose-500"
                 aria-label="Unit price"
               />
               <span className="text-[11px] font-medium text-slate-600">
@@ -305,13 +311,13 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
                 <div className="flex items-center gap-1">
                   <span className="text-[11px] text-slate-500">Regular €</span>
                   <input
-                    type="number"
+                    type="text"
                     inputMode="decimal"
-                    step="0.01"
-                    min="0"
+                    autoComplete="off"
+                    aria-invalid={!parsedRegular || undefined}
                     value={regularInput}
                     onChange={e => setRegularInput(e.target.value)}
-                    className="w-20 px-2 py-0.5 rounded border border-slate-300 font-mono tabular-nums text-xs"
+                    className="w-20 px-2 py-0.5 rounded border border-slate-300 font-mono tabular-nums text-xs aria-invalid:border-rose-500"
                     aria-label="Regular price"
                   />
                 </div>

@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Al Volo Price Check & Meal Voucher Calculator**: check product prices, unit rates, and deal scores instantly on Al Volo, and open the Buoni Pasto calculator sheet from the header to compute voucher and card remainders at checkout.
 
 ### Fixed
+- **Price history**: verifying a receipt keeps its unit price stable, and correcting the weight recalculates the rate from the amount paid.
+- **Receipts, catalog and voucher settings**: enter decimal values with a comma or a dot without losing digits on Italian iPhone keyboards.
 - **Al Volo**: unit rates match the displayed purchase, and unavailable prices or balances can be retried without being mistaken for missing data.
 - **Adaptive navigation**: receipt prices stay readable beside the sidebar, and the Altro menu keeps every destination within reach on short screens.
 - **Dropdowns**: press Escape once to close the list and keep editing, then again to close the dialog.

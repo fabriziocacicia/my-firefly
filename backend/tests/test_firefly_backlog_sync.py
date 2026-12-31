@@ -1420,6 +1420,8 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         self.assertEqual((response.json()["paid_price"], response.json()["regular_price"]), (5, 5))
         record = self.client.get(f"/api/v1/prices/history/{self.product_id}").json()["records"][0]
         self.assertEqual((record["paid_price"], record["regular_price"]), (3.5, 3.5))
+        self.assertEqual(record["receipt_line_total"], 7)
+        self.assertEqual(record["normalized_unit_price"], 2.333)
         with Session(self.engine) as session:
             line = session.get(ReceiptItem, lines[0])
             self.assertEqual((line.quantity, line.paid_price, line.line_total), (2, 5, 10))

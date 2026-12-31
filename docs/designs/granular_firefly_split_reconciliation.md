@@ -138,6 +138,7 @@ Add `PATCH /api/v1/prices/{price_record_id}`:
   - Updates provided fields on `PriceRecord`.
   - If `is_discount is False` and `regular_price` is not explicitly provided (or previously equaled old regular), resets `regular_price = record.paid_price`.
   - If `record.quantity is not None and record.quantity > 0`: recomputes `normalized_unit_price` and `normalized_regular_price` via `normalize_unit_price` and sets `verification_status = "verified"`.
+  - Linked receipt prices are rates per original unit, not line totals. Re-verifying the original quantity normalizes one unit as at receipt creation. A corrected quantity uses the original line total and, for discounts, the regular rate times the original quantity. The saved receipt and its original paid rate remain unchanged.
   - Rejects `confirm_verified=True` with HTTP `422` if `record.quantity is None` (cannot verify a record with no quantity).
   - Never calls Firefly III.
 
@@ -199,7 +200,7 @@ Resolution & writing rules:
    - Available on any linked split inside Backlog (`Missing & To Review`, expanded `Associated`) and inside the **Recorded Prices** list of `CatalogPage` → `Price History & Deal Analysis` modal.
    - Provides:
      - **Quantity + Unit** input (`g | kg | ml | l | pcs`)
-     - **Assisted Unit Price calculator (`€/kg`, `€/L`, `€/pc`):** editing unit price computes `quantity = paid_price / unit_price` (converting `kg -> g` or `L -> ml` when unit is `g`/`ml`); editing quantity updates the displayed unit price live.
+     - **Assisted Unit Price calculator (`€/kg`, `€/L`, `€/pc`):** editing unit price computes `quantity = paid_total / unit_price` with unit and package-size conversion; editing quantity updates the displayed unit price live. History supplies `receipt_line_total` for linked receipts, after any confirmed net refunds. Other records use `paid_price` as the total.
      - **Discount toggle (`is_discount`) + `Regular Price (€)`** input.
      - **Verification state badge:** `Missing` (amber), `Needs review` (sky/amber with 1-click **`Confirm`** button when `quantity != null`), `Verified` (emerald).
 
