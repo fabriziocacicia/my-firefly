@@ -17,7 +17,7 @@ Done means: after a successful full sync, every pushed receipt (with its lines, 
 and attachments) and every merged purchase corresponds to journals Firefly still holds.
 The lines a deletion touched carry the amounts Firefly holds for them.
 
-## Current behavior (slice 1 done; slices 2–4 pending)
+## Current behavior (slices 1–2 done; slices 3–4 pending)
 
 - A full sync ([`read_sync_journals`](../../backend/app/services/refund_accounts.py))
   and the refund-account history read
@@ -25,7 +25,7 @@ The lines a deletion touched carry the amounts Firefly holds for them.
   re-read by group ID every **cached** journal that is missing from their lists.
   - A 404, or a well-formed group without the journal, confirms the deletion.
   - A 404 also confirms every cached journal of that group, including journals outside
-    the refund account that the history read does not re-read. Their unmerged copies
+    the refund account that the history read does not re-read. Their cached copies
     are forgotten in the same commit.
   - Any other error, a malformed group, or a group with a different ID fails the read
     without changes.
@@ -38,24 +38,21 @@ The lines a deletion touched carry the amounts Firefly holds for them.
 - The full sync also re-reads current receipt groups absent from its lists, including
   groups never cached and both card/voucher IDs. Each group is re-read only once.
   History-read and incremental scopes are unchanged.
-- [`forget_deleted_journals`](../../backend/app/services/firefly_deletions.py) removes three
-  things: the cached split (unless it is merged), the sync price carrying that journal ID,
-  and the receipt-line journal link.
-- These are still left behind by the endpoints:
-  - Receipts with only some of their groups deleted (a voucher/card receipt that lost
-    one group). The receipt, its lines and prices stay, it still shows as **Synced**,
-    and every full sync re-reads the deleted group.
-  - Voucher/card merges with a deleted member. They keep counting, and every full sync
-    re-reads the deleted member's group.
+- [`forget_deleted_journals`](../../backend/app/services/firefly_deletions.py) first
+  dissolves each affected voucher/card merge once (§6), restoring the surviving
+  members' own prices. It then removes each deleted journal's cached split, sync price
+  and receipt-line journal link in the same transaction.
+- Partial receipt deletions are still pending. For example, when a voucher/card receipt
+  loses one group, it keeps its lines and prices and still shows as **Synced**.
+  Every full sync re-reads the deleted group.
 - The basic
   [`mirror_firefly_deletions`](../../backend/app/services/firefly_deletions.py) service
   stages a whole receipt's linked prices, links, attachment rows, lines and receipt for
   deletion only when every non-null current group is confirmed deleted, and returns the
   removed attachments' stored paths. The receipt's retired pushes go too, together with
-  the unmerged cached copies of those groups and their prices and links, so they never
-  become standalone purchases; a merged retired copy stays until slice 2 handles
-  merges. Unlinked legacy receipt prices go only when every unpriced line of their
-  cohort is removed and the counts match; otherwise each kept price logs a warning
+  the cached copies of those groups and their prices and links, so they never
+  become standalone purchases. Unlinked legacy receipt prices go only when every unpriced
+  line of their cohort is removed and the counts match; otherwise each kept price logs a warning
   naming the cohort's price IDs. It also retains existing journal cleanup. Direct tests
   cover foreign keys, loaded ORM collections, rollback, idempotence, spending, price
   history and backlog, legacy cohorts within and across receipts, and preservation of
@@ -382,8 +379,8 @@ Firefly amounts below come from the current push layout.
 Tests use mocked Firefly responses and SQLite, as today.
 
 - Each success criterion becomes a test.
-- Update `test_full_sync_removes_copies_of_journals_deleted_in_firefly_but_fails_on_server_errors`,
-  which today asserts that the receipt line, its price and merged member 1237 remain.
+- In slice 3, update `test_full_sync_removes_copies_of_journals_deleted_in_firefly_but_fails_on_server_errors`,
+  which still expects the receipt line and its price to remain after a split deletion.
 - The group-ID test must fail when the check is removed.
 - UI tests:
   - the review queue: relabeled to Receipt reviews; rendering an `orphan_price` case,

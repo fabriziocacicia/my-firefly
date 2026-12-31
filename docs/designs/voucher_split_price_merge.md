@@ -33,7 +33,7 @@ Allow the user to incrementally identify and manually merge historical Firefly I
   - In Tag Analytics (`GET /api/v1/analytics/tags`), the merged group contributes its full combined `amount_cents` (`€1.50`) and increments `purchase_count` / `total_purchases` by **1** instead of **2**.
 - **Unmerge & durability:**
   - Any merged row clearly shows a subtle `Merged (N splits)` badge with its breakdown (e.g., `€0.90 + €0.60`) and an **Unmerge** button to restore the original separate rows.
-  - Re-syncing Firefly (`POST /api/v1/firefly-sync/transactions`) or propagating product metadata (`propagate-firefly`) preserves all existing merges and keeps both underlying splits synced on Firefly III.
+  - Re-syncing Firefly (`POST /api/v1/firefly-sync/transactions`) or propagating product metadata (`propagate-firefly`) preserves merges while their members still exist. A [confirmed deletion](./firefly_deletion_mirroring.md#6-merges) dissolves the affected merge and restores the surviving members' original prices.
 
 ---
 
@@ -96,7 +96,7 @@ Per [`granular_firefly_split_reconciliation.md`](./granular_firefly_split_reconc
 - **Attention Queue (`backend/app/services/firefly_backlog.py`):**
   - Excludes `PriceRecord.merged_into_group_id.is_(None)` so hidden raw split halves never surface in `Missing & To Review`.
 - **Sync, Propagation, Unlink & Product Delete Safety:**
-  - `POST /api/v1/firefly-sync/transactions` (`firefly_sync.py`): parses and upserts `tx_time` (`"HH:MM:SS"`) alongside `tx_date`, and **never** resets `merge_group_id`.
+  - `POST /api/v1/firefly-sync/transactions` (`firefly_sync.py`): parses and upserts `tx_time` (`"HH:MM:SS"`) alongside `tx_date`. The cache upsert preserves `merge_group_id`. Full sync and refund-account history reads dissolve a merge only on confirmed member deletion.
   - `_upsert_price_record_for_split_values` (`firefly_sync_jobs.py`): if an existing member `PriceRecord` has `merged_into_group_id is not None`, updates the raw member's `paid_price` and recalculates the parent canonical `PriceRecord.paid_price` (and `normalized_unit_price` if verified) without unmerging or creating duplicate visible records.
   - `POST /api/v1/firefly-sync/backlog/unlink` and `ignore`: if any affected split has `merge_group_id`, dissolves that `SplitMergeGroup` cleanly before unlinking/ignoring (restoring non-unlinked sibling splits to standalone).
   - `DELETE /api/v1/products/{product_id}` (`products.py`): clears `FireflySyncedSplit.merge_group_id = None` before deleting `SplitMergeGroup` and `PriceRecord` rows.
