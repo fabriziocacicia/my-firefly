@@ -79,9 +79,12 @@
 | 9 | `frontend/src/components/catalog/backlogProductSearch.ts` | `filterLinkModalProducts` | Subset of input, order preserved, token-order invariance, anti-monotonicity (adding query tokens never adds results), empty/whitespace query returns all products. |
 | 10 | `frontend/src/components/charts/storeVisibilityUtils.ts` | `reconcileVisibleStoreIds` | Output is always a subset of `nextIds`, newly added IDs (in `nextIds \ knownIds`) are included when `knownIds !== null`, non-empty fallback to `nextIds` when intersection would become empty and `visibleIds` was non-empty. |
 
-### Coupled / Mixed-IO Modules (Deferred — Tracked for Future Refactor PRs)
+### Decoupled Post-V1 (Implemented)
 
 - **`backend/app/services/receipt_refunds.py`** (`_payment_slots`, `_candidate_matches`, `_partial_refunds`, `_legacy_price_cohorts`): Pure calculation cores (`compute_payment_slots`, `match_candidate_splits`, `resolve_partial_refunds`, `group_legacy_price_cohorts`, `is_cohort_interchangeable`) extracted into `backend/app/services/receipt_refunds_core.py` and covered in `backend/tests/test_receipt_refunds_properties.py` in [#149](https://github.com/fabriziocacicia/my-firefly/issues/149).
+
+### Coupled / Mixed-IO Modules (Deferred — Tracked for Future Refactor PRs)
+
 - **`backend/app/services/shared_subscriptions.py`**, **`firefly_backlog.py`** (DB query functions), **`refund_accounts.py`**, **`firefly_deletions.py`**, **`firefly_sync_jobs.py`**, **`music_orders.py`**, **`people.py`** (DB/HTTP functions), **`firefly.py`**: Heavily coupled to DB sessions, background tasks, or Firefly III HTTP calls.
 
 ### Low-Value / Unsuitable Modules (Out of Scope — Keep Example-Based Tests)
