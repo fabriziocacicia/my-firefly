@@ -1,4 +1,5 @@
 from collections import Counter, defaultdict
+from dataclasses import replace
 from datetime import date
 
 from hypothesis import assume, given, settings, strategies as st
@@ -673,7 +674,7 @@ def _partial_refund_scenario(draw: st.DrawFn) -> tuple[
                     transaction_journal_id=jid,
                     firefly_transaction_id=draw(st.sampled_from([refund_group, _OTHER_GROUP_ID])),
                     kind=draw(st.sampled_from(["refund", "refund", "return", "none"])),
-                    receipt_item_id=draw(st.sampled_from([iid, None])),
+                    receipt_item_id=draw(st.sampled_from([iid, None, (iid % line_count) + 1, 999])),
                     purchase_journal_id=draw(st.sampled_from([None, None, 999])),
                     basis=draw(st.sampled_from(["checkout", "net", None])),
                 )
@@ -1018,22 +1019,97 @@ def test_legacy_price_cohorts_partition_conservation_and_exclusivity(
             assert line in cohort_map[key].lines
 
 
-@given(inputs=_legacy_cohort_inputs(), by_pricing=st.booleans())
-def test_legacy_price_cohort_interchangeable_soundness(
-    inputs: tuple[list[LegacyLineRecord], list[LegacyPriceObservation]],
-    by_pricing: bool,
+@given(
+    count=st.integers(min_value=1, max_value=4),
+    receipt_id=st.integers(min_value=1, max_value=50),
+    norm_unit=st.one_of(st.none(), st.floats(min_value=0.01, max_value=100.0, allow_nan=False, allow_infinity=False)),
+    norm_reg=st.one_of(st.none(), st.floats(min_value=0.01, max_value=100.0, allow_nan=False, allow_infinity=False)),
+    verification_status=st.sampled_from(["verified", "needs_review", "missing"]),
+    discount_type=st.sampled_from([None, "percentage", "3x2"]),
+    discount_note=st.sampled_from([None, "promo"]),
+    tx_id=st.one_of(st.none(), st.integers(min_value=1, max_value=100)),
+    journal_id=st.one_of(st.none(), st.integers(min_value=1, max_value=100)),
+    merge_group_id=st.one_of(st.none(), st.integers(min_value=1, max_value=100)),
+    merged_into_group_id=st.one_of(st.none(), st.integers(min_value=1, max_value=100)),
+)
+def test_legacy_price_cohort_interchangeable_sensitive_to_every_field(
+    count: int,
+    receipt_id: int,
+    norm_unit: float | None,
+    norm_reg: float | None,
+    verification_status: str,
+    discount_type: str | None,
+    discount_note: str | None,
+    tx_id: int | None,
+    journal_id: int | None,
+    merge_group_id: int | None,
+    merged_into_group_id: int | None,
 ) -> None:
     assert is_cohort_interchangeable([], []) is False
 
-    lines, prices = inputs
-    _, cohorts = group_legacy_price_cohorts(lines, prices, by_pricing=by_pricing)
-    for cohort in cohorts:
-        expected = (
-            len(cohort.lines) == len(cohort.prices) >= 1
-            and len({line.receipt_id for line in cohort.lines}) == 1
-            and len({price.measurement_signature() for price in cohort.prices}) == 1
-        )
-        assert cohort.interchangeable is expected
+    pricing = PriceSignature(1, 5.0, 5.0, False, 1.0, "pcs", 1.0)
+    lines = [
+        LegacyLineRecord(100 + i, receipt_id, _STORE_ID, _BASE_DATE, None, pricing)
+        for i in range(count)
+    ]
+    base_price = LegacyPriceObservation(
+        price_id=500,
+        receipt_item_id=None,
+        firefly_account_id=_STORE_ID,
+        recorded_date=_BASE_DATE,
+        notes=None,
+        pricing=pricing,
+        normalized_unit_price=norm_unit,
+        normalized_regular_price=norm_reg,
+        verification_status=verification_status,
+        discount_type=discount_type,
+        discount_note=discount_note,
+        firefly_transaction_id=tx_id,
+        transaction_journal_id=journal_id,
+        merge_group_id=merge_group_id,
+        merged_into_group_id=merged_into_group_id,
+    )
+    prices = [replace(base_price, price_id=500 + i) for i in range(count)]
+
+    _, cohorts = group_legacy_price_cohorts(lines, prices, by_pricing=True)
+    assert len(cohorts) == 1
+    assert cohorts[0].interchangeable is True
+
+    # Cardinality mismatch (missing line or extra price) is never interchangeable.
+    _, extra_price_cohorts = group_legacy_price_cohorts(
+        lines, [*prices, replace(base_price, price_id=900)], by_pricing=True
+    )
+    assert extra_price_cohorts[0].interchangeable is False
+    if count >= 2:
+        _, missing_line_cohorts = group_legacy_price_cohorts(lines[:-1], prices, by_pricing=True)
+        assert missing_line_cohorts[0].interchangeable is False
+
+        # Splitting lines across receipts breaks interchangeability.
+        split_lines = [*lines[:-1], replace(lines[-1], receipt_id=receipt_id + 1)]
+        _, split_cohorts = group_legacy_price_cohorts(split_lines, prices, by_pricing=True)
+        assert split_cohorts[0].interchangeable is False
+
+        # Differing in ANY single one of the 9 measurement fields breaks interchangeability.
+        field_mutations = {
+            "normalized_unit_price": (norm_unit or 0.0) + 1.0,
+            "normalized_regular_price": (norm_reg or 0.0) + 1.0,
+            "verification_status": "verified" if verification_status != "verified" else "missing",
+            "discount_type": "coupon" if discount_type != "coupon" else "markdown",
+            "discount_note": "other" if discount_note != "other" else "alt",
+            "firefly_transaction_id": (tx_id or 0) + 1,
+            "transaction_journal_id": (journal_id or 0) + 1,
+            "merge_group_id": (merge_group_id or 0) + 1,
+            "merged_into_group_id": (merged_into_group_id or 0) + 1,
+        }
+        for field_name, mutated_value in field_mutations.items():
+            mutated_prices = [
+                *prices[:-1],
+                replace(prices[-1], **{field_name: mutated_value}),
+            ]
+            _, mutated_cohorts = group_legacy_price_cohorts(lines, mutated_prices, by_pricing=True)
+            assert mutated_cohorts[0].interchangeable is False, (
+                f"Expected differing {field_name} to reject interchangeability"
+            )
 
 
 @given(inputs=_legacy_cohort_inputs(), by_pricing=st.booleans(), data=st.data())

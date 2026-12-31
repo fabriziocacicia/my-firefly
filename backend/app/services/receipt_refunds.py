@@ -26,6 +26,7 @@ from app.services.receipt_refunds_core import (
     ObservedSplit,
     PartialRefundDecisionInput,
     PaymentPartEntry,
+    PriceMeasurementSignature,
     PriceSignature,
     ReceiptContext,
     SlotCounts,
@@ -87,6 +88,20 @@ def _to_legacy_line_record(item: ReceiptItem, receipt: Receipt) -> LegacyLineRec
     )
 
 
+def _price_measurement_signature(price: PriceRecord) -> PriceMeasurementSignature:
+    return (
+        price.normalized_unit_price,
+        price.normalized_regular_price,
+        price.verification_status,
+        price.discount_type,
+        price.discount_note,
+        price.firefly_transaction_id,
+        price.transaction_journal_id,
+        price.merge_group_id,
+        price.merged_into_group_id,
+    )
+
+
 def _to_legacy_price_observation(price: PriceRecord) -> LegacyPriceObservation:
     return LegacyPriceObservation(
         price_id=price.id,
@@ -120,7 +135,7 @@ class LegacyPriceCohort:
         # they are interchangeable only when *all* price measurements are identical.
         return is_cohort_interchangeable(
             [i.receipt_id for i in self.lines],
-            [_to_legacy_price_observation(p).measurement_signature() for p in self.prices],
+            [_price_measurement_signature(p) for p in self.prices],
         )
 
 

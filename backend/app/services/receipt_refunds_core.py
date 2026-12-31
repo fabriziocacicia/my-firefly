@@ -4,6 +4,19 @@ from dataclasses import dataclass
 from datetime import date
 
 type SlotCounts = Counter[tuple[int | None, int, int]]
+type PricingKeyTuple = tuple[int, float, float | None, bool, float | None, str, float | None]
+type CohortKey = tuple[int, date, str | None, PricingKeyTuple] | tuple[int, date, int]
+type PriceMeasurementSignature = tuple[
+    float | None,
+    float | None,
+    str,
+    str | None,
+    str | None,
+    int | None,
+    int | None,
+    int | None,
+    int | None,
+]
 
 
 @dataclass(frozen=True)
@@ -45,7 +58,7 @@ class PriceSignature:
     unit: str
     package_size: float | None
 
-    def as_tuple(self) -> tuple:
+    def as_tuple(self) -> PricingKeyTuple:
         return (
             self.product_id,
             self.paid_price,
@@ -85,7 +98,7 @@ class LegacyPriceObservation:
     merge_group_id: int | None = None
     merged_into_group_id: int | None = None
 
-    def measurement_signature(self) -> tuple:
+    def measurement_signature(self) -> PriceMeasurementSignature:
         return (
             self.normalized_unit_price,
             self.normalized_regular_price,
@@ -101,7 +114,7 @@ class LegacyPriceObservation:
 
 def is_cohort_interchangeable(
     line_receipt_ids: Sequence[int],
-    price_measurements: Sequence[tuple],
+    price_measurements: Sequence[PriceMeasurementSignature],
 ) -> bool:
     """Return True when lines and prices match 1:1 on a single receipt with identical price measurements."""
     return (
@@ -113,12 +126,13 @@ def is_cohort_interchangeable(
 
 @dataclass(frozen=True)
 class PureLegacyPriceCohort:
-    key: tuple
+    key: CohortKey
     lines: tuple[LegacyLineRecord, ...]
     prices: tuple[LegacyPriceObservation, ...]
 
     @property
     def interchangeable(self) -> bool:
+        """Assumes a by_pricing=True cohort where notes and pricing already match across lines and prices."""
         return is_cohort_interchangeable(
             [line.receipt_id for line in self.lines],
             [price.measurement_signature() for price in self.prices],
@@ -132,7 +146,7 @@ def _cohort_key(
     pricing: PriceSignature,
     *,
     by_pricing: bool,
-) -> tuple:
+) -> CohortKey:
     if by_pricing:
         return (account_id, day, notes, pricing.as_tuple())
     return (account_id, day, pricing.product_id)
@@ -249,7 +263,10 @@ def match_candidate_splits(
     slots: SlotCounts,
     expected: Counter[int],
 ) -> dict[int, set[int]]:
-    """Map each observed split journal ID to its candidate receipt line IDs within slot capacity."""
+    """Map each observed split journal ID to its candidate receipt line IDs within slot capacity.
+
+    Every receipt item ID appearing in `slots` must be present in `items`.
+    """
     # Firefly receives the paid amount, not the regular price or discount flag.
     # Identical emitted units can exchange places across the voucher boundary.
     shapes = {i: (item.product_id, item.line_total, item.quantity) for i, item in items.items()}
