@@ -38,7 +38,6 @@ A companion web application for **Firefly III** to track SKU-level product price
 
 4. **Smart Workflows**:
    - **Shared Subscriptions (Spotify & iCloud+)**: Configure monthly totals, share weights, personal expense destinations, optional Firefly Bills, Apple/digital credit accounts, categories, tags, and `People` co-subscribers (`EUR` `IOU`) directly from the UI; Quick Add proposes the Italian billing month (`+0` for Spotify, `+1` for iCloud+, always editable) and live Apple balance, renders an interactive cent-accurate split preview with clickable `-0.01 €` rounding relocation, supports 1–2 transaction mixed credit + fallback card execution, guards against duplicates, remembers the last fallback card, and supports one-off monthly overrides.
-   - **Buoni Pasto / Meal Voucher Splitter**: Auto-calculates voucher limits + card remainders and pushes **both balanced transactions** to Firefly III in 1-click.
 
 5. **Music Orders (Track Purchases & Historical Recognition)**:
    - Bind expense accounts for **Beatport**, **Traxsource**, **Qobuz**, and **Bandcamp** to the `Music Store` role so their transactions stay isolated from the grocery `Firefly Backlog`.
@@ -92,7 +91,7 @@ The bundled [`frontend/nginx.conf`](frontend/nginx.conf) defines all response he
 my-firefly/
 ├── backend/                  # Python 3.13 + FastAPI + SQLModel
 │   ├── app/
-│   │   ├── api/v1/           # REST endpoints (companies, products, prices, firefly, firefly_sync, analytics, workflows, shared_subscriptions, receipts, accounts, asset_accounts, categories, music_orders, people, environment)
+│   │   ├── api/v1/           # REST endpoints (companies, products, prices, firefly, firefly_sync, analytics, shared_subscriptions, receipts, accounts, asset_accounts, categories, music_orders, people, environment)
 │   │   ├── core/             # Configuration, runtime environment write guard, version loading & SQLite connection
 │   │   ├── models/           # SQLModel domain models (Company, AccountMetadata, AssetAccountMetadata, Product, Price, SplitMergeGroup, Tag, TagImplication, ItemFireflyAlias, FireflySyncedSplit, FireflySyncJob, Receipt, MusicOrder, Person, PersonAccountLink, SharedSubscription, SharedSubscriptionMember)
 │   │   ├── services/         # Firefly III client, backlog & async Firefly sync job workers, taxonomy DAG, voucher math, price normalization & music parsers

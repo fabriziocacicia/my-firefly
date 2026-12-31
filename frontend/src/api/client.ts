@@ -8,7 +8,7 @@ import {
   FireflyLiabilityAccount, RefundAccountMapping, RefundProposal, RefundReviewPage, PartialRefundAnswer,
   AccountMetadata, AccountMetadataUpdate, AssetAccountMetadataUpdate,
   VoucherRechargeRequest, VoucherRechargeResponse,
-  ProductPriceHistoryResponse, ProductPriceSummary, MealVoucherSplitResponse,
+  ProductPriceHistoryResponse, ProductPriceSummary,
   ReceiptCreatePayload, ReceiptRecord, ReceiptAttachment,
   MusicStoreInfo, MusicOrderParseResponse, MusicOrderCreateRequest, MusicOrderRead,
   MusicOrderUpdateRequest, MusicOrderSyncResponse,
@@ -552,21 +552,6 @@ export const api = {
   prices: {
     getSummaries: (options?: { signal?: AbortSignal }) =>
       request<ProductPriceSummary[]>('/prices/summary', { signal: options?.signal }),
-    record: (data: {
-      product_id: number;
-      firefly_account_id: number;
-      recorded_date: string;
-      regular_price: number;
-      paid_price: number;
-      is_discount: boolean;
-      discount_type?: string;
-      discount_note?: string;
-      quantity: number;
-      unit: string;
-      package_size?: number;
-      normalized_regular_price?: number;
-      notes?: string;
-    }) => request<PriceRecord>('/prices/', { method: 'POST', body: JSON.stringify(data) }),
     getHistory: (productId: number) =>
       request<ProductPriceHistoryResponse>(`/prices/history/${productId}`),
     update: (
@@ -620,20 +605,6 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ force: Boolean(force) }),
       }),
-  },
-
-  workflows: {
-    mealVoucherSplit: (data: {
-      purchase_date: string;
-      destination_account_id: number;
-      destination_account_name: string;
-      ticket_account_id: number;
-      ticket_count: number;
-      ticket_unit_value: number;
-      card_account_id: number;
-      total_amount: number;
-      description?: string;
-    }) => request<MealVoucherSplitResponse>('/workflows/meal-voucher-split', { method: 'POST', body: JSON.stringify(data) }),
   },
 
   sharedSubscriptions: {

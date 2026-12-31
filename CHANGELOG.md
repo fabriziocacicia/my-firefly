@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Adaptive navigation**: receipt prices stay readable beside the sidebar, and the Altro menu keeps every destination within reach on short screens.
 - **Dropdowns**: press Escape once to close the list and keep editing, then again to close the dialog.
 
+### Removed
+- **Legacy Standalone Write Flows**: removed manual **Log Price** from Catalog and the standalone **Buoni Pasto** Firefly splitter from Quick Workflows so recorded prices and meal-voucher splits flow through Receipt Workbench and Firefly Backlog (existing manual prices stay readable, and the read-only checkout calculator stays in Al Volo).
+
 ## [v0.5.0] - 2026-12-29
 
 ### Changed

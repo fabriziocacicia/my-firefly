@@ -1,7 +1,6 @@
 from collections.abc import Sequence
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-import httpx
 from sqlalchemy.orm import joinedload, selectinload
 from sqlmodel import Session, select
 
@@ -10,7 +9,6 @@ from app.models.firefly_cache import FireflySyncedSplit
 from app.models.price import (
     DealAnalysisRead,
     PriceRecord,
-    PriceRecordCreate,
     PriceRecordMergeRequest,
     PriceRecordRead,
     PriceRecordUpdate,
@@ -141,7 +139,7 @@ def _build_price_record_read(
 
 
 async def _serialize_price_record(
-    record: PriceRecord, session: Optional[Session] = None
+    record: PriceRecord, session: Session
 ) -> PriceRecordRead:
     resolved_names = await firefly_client.resolve_expense_account_names(
         {record.firefly_account_id}
@@ -150,7 +148,7 @@ async def _serialize_price_record(
         record.firefly_account_id,
         f"Account #{record.firefly_account_id}",
     )
-    meta = _hydrate_price_metadata(session, [record]) if session is not None else {}
+    meta = _hydrate_price_metadata(session, [record])
     return _build_price_record_read(record, store_name, meta)
 
 
@@ -299,86 +297,6 @@ async def get_product_price_history(
         "analysis": analysis,
         "records": serialized_records,
     }
-
-
-@router.post("/", response_model=PriceRecordRead, status_code=status.HTTP_201_CREATED)
-async def record_price(
-    price_in: PriceRecordCreate, session: Session = Depends(get_session)
-):
-    # 1. Validate product
-    product = session.get(Product, price_in.product_id)
-    if not product:
-        raise HTTPException(status_code=404, detail="Product not found")
-
-    # 2. Validate Firefly account exists & is active
-    try:
-        acc = await firefly_client.get_expense_account(price_in.firefly_account_id)
-    except httpx.HTTPError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail=f"Unable to reach Firefly III to validate expense account: {exc}",
-        ) from exc
-
-    if not acc:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Firefly expense account #{price_in.firefly_account_id} not found in Firefly III",
-        )
-    if not acc.get("attributes", {}).get("active", True):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Firefly expense account #{price_in.firefly_account_id} is inactive",
-        )
-
-    effective_unit = price_in.unit or product.default_unit
-    effective_pkg_size = (
-        price_in.package_size
-        if price_in.package_size is not None
-        else product.package_size
-    )
-
-    norm_price = normalize_unit_price(
-        price=price_in.paid_price,
-        quantity=price_in.quantity,
-        unit=effective_unit,
-        package_size=effective_pkg_size,
-    )
-    norm_reg_price = normalize_unit_price(
-        price=price_in.regular_price,
-        quantity=price_in.quantity,
-        unit=effective_unit,
-        package_size=effective_pkg_size,
-    )
-
-    price_record = PriceRecord(
-        product_id=price_in.product_id,
-        firefly_account_id=price_in.firefly_account_id,
-        recorded_date=price_in.recorded_date,
-        regular_price=price_in.regular_price,
-        paid_price=price_in.paid_price,
-        is_discount=price_in.is_discount,
-        discount_type=price_in.discount_type,
-        discount_note=price_in.discount_note,
-        quantity=price_in.quantity,
-        unit=effective_unit,
-        package_size=effective_pkg_size,
-        normalized_unit_price=norm_price,
-        normalized_regular_price=norm_reg_price,
-        firefly_transaction_id=price_in.firefly_transaction_id,
-        source_type="manual",
-        verification_status="verified",
-        notes=price_in.notes,
-    )
-
-    session.add(price_record)
-    session.commit()
-
-    loaded = session.exec(
-        select(PriceRecord)
-        .where(PriceRecord.id == price_record.id)
-        .options(*_price_record_loader_options())
-    ).first()
-    return await _serialize_price_record(loaded, session)
 
 
 @router.post("/merge", response_model=PriceRecordRead, status_code=status.HTTP_201_CREATED)

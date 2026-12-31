@@ -12,7 +12,7 @@ export interface MealVoucherSplitCalculation {
 }
 
 /**
- * Pure split math shared by MealVoucherCalculator and MealVoucherSplitterCard.
+ * Pure split math for MealVoucherCalculator.
  * Clamps negative/non-finite ticket counts to 0 and guarantees:
  * 0 <= voucherAmount <= numericTotal and voucherAmount + cardRemainder ≈ numericTotal.
  */

@@ -86,10 +86,6 @@ class PriceRecord(PriceRecordBase, table=True):
     receipt_item: Optional[ReceiptItem] = Relationship()
 
 
-class PriceRecordCreate(PriceRecordBase):
-    quantity: float = Field(default=1.0, gt=0)
-
-
 class PriceRecordUpdate(SQLModel):
     quantity: Optional[float] = Field(default=None, gt=0)
     unit: Optional[Literal["g", "kg", "ml", "l", "pcs"]] = None

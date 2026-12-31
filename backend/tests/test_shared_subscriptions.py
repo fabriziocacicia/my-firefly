@@ -882,17 +882,17 @@ class SharedSubscriptionApiTests(unittest.TestCase):
                 2,
             )
 
-        # Legacy family-plan-entry endpoint removed -> 404/405; meal-voucher-split still mounted
+        # Legacy family-plan-entry and meal-voucher-split endpoints removed -> 404/405
         openapi_paths = set(app.openapi()["paths"].keys())
         self.assertNotIn("/api/v1/workflows/family-plan-entry", openapi_paths)
-        self.assertIn("/api/v1/workflows/meal-voucher-split", openapi_paths)
+        self.assertNotIn("/api/v1/workflows/meal-voucher-split", openapi_paths)
         self.assertIn(
             self.client.post("/api/v1/workflows/family-plan-entry", json={}).status_code,
             (404, 405),
         )
-        self.assertEqual(
+        self.assertIn(
             self.client.post("/api/v1/workflows/meal-voucher-split", json={}).status_code,
-            422,
+            (404, 405),
         )
 
     def test_config_and_plan_validation_guards_and_null_firefly_payloads(self):
