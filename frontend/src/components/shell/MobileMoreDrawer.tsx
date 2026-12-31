@@ -59,7 +59,7 @@ export const MobileMoreDrawer: React.FC<MobileMoreDrawerProps> = ({
     {
       tab: 'workflows',
       label: 'Abbonamenti & Workflows',
-      description: 'Shared subscriptions & meal-voucher splits',
+      description: 'Shared subscriptions & billing splits',
       icon: Sparkles,
     },
     {

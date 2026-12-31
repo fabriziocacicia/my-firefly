@@ -128,7 +128,7 @@ cd frontend && bun --bun run dev
   - `/workbench` — restores the draft's entry mode. Without a saved mode, start in Card Stream below `768px` wide and Grid otherwise. Both modes remain selectable; automatic `mobile-shell` switching is planned for M6.
   - `/catalog` → `/catalog/items` (`replace: true`). Items uses `q`, `cat` and the first valid `tagIds` entry. `/catalog/backlog` uses `q`, `cat` and `status` (`unassociated`, `linked`, `ignored`, `needs_attention`) without filtering the products available for linking. `/catalog/tags` and `/catalog/analytics` have their own paths. The shared validator accepts `start`, `end` and `productId`, but they do not set dates or open a drawer in M2.
   - `/accounts` and legacy `/stores` → `/accounts/expenses` (`replace: true`). Expenses uses `q` and a validated role `filter`, e.g. `/accounts/expenses?q=Market&filter=chains`. Other tabs: `/accounts/chains`, `/accounts/people`, `/accounts/assets`, `/accounts/refunds`.
-  - `/workflows` — Full Quick Workflows (`Shared Subscriptions` + `Meal Voucher Splitter`).
+  - `/workflows` — Quick Workflows (`Shared Subscriptions`).
   - `/music` (redirects `replace: true` → `/music/new`), `/music/new`, `/music/history`.
 - **Startup:** Keep both landing pages in the initial bundle to avoid a second request on desktop. Load Accounts, Catalog, Workflows and Music on first visit. Music and Workflows show loading feedback without delaying a ready page (`pendingMinMs: 0`). Music owns the order draft above its two sub-tabs. In both Workbench entry modes, load the item editor only when the user chooses **New Item**; closing the list or editing the search cancels the pending opening.
 - **Search:** [`useRouteSearchInput`](../../frontend/src/hooks/useRouteSearchInput.ts) updates the input immediately, then replaces the URL after `200ms` without adding a history entry per keystroke. Changing tabs, navigating Back/Forward to different filters or unmounting cancels the pending update.
@@ -148,7 +148,7 @@ cd frontend && bun --bun run dev
 | Catalog product change | `products`, `prices.summaries`, `tags`, `backlog` |
 | Tag / implication change | `tags`, `implications`, `products`, `analytics.tagAnalytics`, `backlog` |
 | Backlog change | `backlog`, `syncStatus`, `prices.summaries`, `prices.history(id)` or `prices.historyAll` without an ID, `analytics.tagAnalytics`, `refundReviews` |
-| Voucher split / shared subscription change | `assetAccounts`, `sharedSubscriptions` |
+| Shared subscription change | `assetAccounts`, `sharedSubscriptions` |
 | Asset configuration / voucher recharge in Accounts | `assetAccounts`, `sharedSubscriptions`, `revenueAccounts` |
 | Account / chain / person directory refresh | `expenseAccounts`, `companies`, `categories`, `assetAccounts`, `revenueAccounts`, `people`, `liabilityAccounts`, `refundMappings`, `backlog` |
 | Refund mapping change | `liabilityAccounts`, `refundMappings` |
@@ -255,7 +255,6 @@ frontend/
       DevFireflyControl.tsx                           # Base UI Popover with compact/side/align props (m3)
       workflows/MealVoucherCalculator.tsx             # M4: pure split math + read-only checkout calculator
       workflows/MealVoucherDrawer.tsx                 # M4: Base UI adaptive calculator sheet with keyboard provider
-      workflows/MealVoucherSplitterCard.tsx           # M4: WorkflowsPage Firefly wizard reusing computeMealVoucherSplit
       shell/AppShell.tsx                              # Adaptive navigation shell (m3)
       shell/MobileMoreDrawer.tsx                      # Base UI Drawer for secondary mobile destinations (m3)
       shell/SessionExpiredBanner.tsx                  # Re-authentication prompt with safe-area padding

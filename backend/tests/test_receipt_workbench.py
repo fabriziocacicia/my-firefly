@@ -209,10 +209,6 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
             "app.api.v1.receipts.firefly_client.resolve_expense_account_names",
             side_effect=mock_resolve_names,
         )
-        patcher_prices_get = patch(
-            "app.api.v1.prices.firefly_client.get_expense_account",
-            side_effect=mock_get_acc,
-        )
         patcher_prices_res = patch(
             "app.api.v1.prices.firefly_client.resolve_expense_account_names",
             side_effect=mock_resolve_names,
@@ -224,13 +220,11 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
 
         patcher_receipts_get.start()
         patcher_receipts_res.start()
-        patcher_prices_get.start()
         patcher_prices_res.start()
         patcher_comp_get.start()
 
         self.addCleanup(patcher_receipts_get.stop)
         self.addCleanup(patcher_receipts_res.stop)
-        self.addCleanup(patcher_prices_get.stop)
         self.addCleanup(patcher_prices_res.stop)
         self.addCleanup(patcher_comp_get.stop)
 
@@ -307,17 +301,23 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
         item_ids = [item["id"] for item in res.json()["items"]]
         self.assertEqual(len(set(item_ids)), 3)
 
-        manual = self.client.post("/api/v1/prices/", json={
-            "product_id": self.pasta_id,
-            "firefly_account_id": self.active_account_id,
-            "recorded_date": "2026-11-10",
-            "regular_price": 1.85,
-            "paid_price": 1.85,
-            "unit": "g",
-            "package_size": 500,
-            "receipt_item_id": item_ids[0],
-        })
-        self.assertEqual(manual.status_code, 201, manual.text)
+        with Session(self.engine) as session:
+            session.add(
+                PriceRecord(
+                    product_id=self.pasta_id,
+                    firefly_account_id=self.active_account_id,
+                    recorded_date=date(2026, 11, 10),
+                    regular_price=1.85,
+                    paid_price=1.85,
+                    quantity=1.0,
+                    unit="g",
+                    package_size=500,
+                    normalized_unit_price=3.7,
+                    normalized_regular_price=3.7,
+                    source_type="manual",
+                )
+            )
+            session.commit()
 
         with Session(self.engine) as session:
             lines = {item.id: item for item in session.exec(select(ReceiptItem)).all()}
@@ -328,6 +328,22 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
             own_line = lines[price.receipt_item_id]
             self.assertEqual((price.product_id, price.paid_price), (own_line.product_id, own_line.paid_price))
         self.assertEqual([p.receipt_item_id for p in prices if p.source_type == "manual"], [None])
+
+        hist = self.client.get(f"/api/v1/prices/history/{self.pasta_id}")
+        self.assertEqual(hist.status_code, 200, hist.text)
+        hist_records = hist.json()["records"]
+        self.assertEqual(len(hist_records), 3)
+        self.assertIn("manual", {r["source_type"] for r in hist_records})
+
+        summary = self.client.get("/api/v1/prices/summary")
+        self.assertEqual(summary.status_code, 200, summary.text)
+        pasta_summary = next(s for s in summary.json() if s["product_id"] == self.pasta_id)
+        self.assertEqual(pasta_summary["record_count"], 3)
+
+    def test_legacy_manual_price_post_endpoint_removed(self):
+        openapi_paths = set(app.openapi()["paths"].keys())
+        self.assertNotIn("/api/v1/prices/", openapi_paths)
+        self.assertIn(self.client.post("/api/v1/prices/", json={}).status_code, (404, 405))
 
     def test_create_receipt_computes_total_and_rejects_invalid_totals(self):
         # Reject receipts whose computed total (items - basket_discount) is <= 0
@@ -1304,7 +1320,7 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
         del_res = self.client.delete(f"/api/v1/companies/{comp_id}")
         self.assertEqual(del_res.status_code, 204)
 
-    def test_company_assignment_and_price_recording_firefly_502(self):
+    def test_company_assignment_firefly_502(self):
         with patch(
             "app.api.v1.companies.firefly_client.get_expense_account",
             AsyncMock(side_effect=httpx.ConnectError("Firefly unreachable")),
@@ -1312,22 +1328,6 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
             res = self.client.put(
                 "/api/v1/companies/accounts/101/company",
                 json={"company_name": "New Co"},
-            )
-            self.assertEqual(res.status_code, 502)
-
-        with patch(
-            "app.api.v1.prices.firefly_client.get_expense_account",
-            AsyncMock(side_effect=httpx.ConnectError("Firefly unreachable")),
-        ):
-            res = self.client.post(
-                "/api/v1/prices/",
-                json={
-                    "product_id": self.pasta_id,
-                    "firefly_account_id": self.active_account_id,
-                    "recorded_date": "2026-11-20",
-                    "paid_price": 1.50,
-                    "regular_price": 1.50,
-                },
             )
             self.assertEqual(res.status_code, 502)
 
