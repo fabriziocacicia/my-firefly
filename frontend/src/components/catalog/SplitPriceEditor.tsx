@@ -17,7 +17,7 @@ function toMeasureUnit(unit: string): MeasureUnit {
 }
 
 function deriveUnitPriceInput(
-  paidPrice: number,
+  paidTotal: number,
   quantity: number | null,
   unit: MeasureUnit,
   pkgSize: number,
@@ -25,13 +25,14 @@ function deriveUnitPriceInput(
 ): string {
   if (normalizedUnitPrice != null) return String(normalizedUnitPrice);
   if (quantity == null || quantity <= 0) return '';
-  const computed = computeNormalizedUnitPrice(paidPrice, quantity, unit, pkgSize);
+  const computed = computeNormalizedUnitPrice(paidTotal, quantity, unit, pkgSize);
   return computed != null ? String(computed) : '';
 }
 
 interface SplitPriceEditorProps {
   priceRecordId: number;
   paidPrice: number;
+  receiptLineTotal?: number | null;
   regularPrice: number;
   isDiscount: boolean;
   quantity: number | null;
@@ -46,6 +47,7 @@ interface SplitPriceEditorProps {
 export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
   priceRecordId,
   paidPrice,
+  receiptLineTotal,
   regularPrice,
   isDiscount,
   quantity,
@@ -56,6 +58,7 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
   defaultExpanded = false,
   onSaved,
 }) => {
+  const paidTotal = receiptLineTotal ?? paidPrice;
   const pkgSize = packageSize && packageSize > 0 ? packageSize : 1;
   const initialUnit = toMeasureUnit(unit);
 
@@ -67,7 +70,7 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
   const effectivePkgSize = unitInput !== initialUnit && pkgSize > 1 ? 1 : pkgSize;
 
   const [unitPriceInput, setUnitPriceInput] = useState<string>(() =>
-    deriveUnitPriceInput(paidPrice, quantity, initialUnit, pkgSize, normalizedUnitPrice)
+    deriveUnitPriceInput(paidTotal, quantity, initialUnit, pkgSize, normalizedUnitPrice)
   );
   const [discountChecked, setDiscountChecked] = useState<boolean>(isDiscount);
   const [regularInput, setRegularInput] = useState<string>(
@@ -81,12 +84,12 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
     setUnitInput(nextUnit);
     setQtyInput(formatQuantityInput(quantity, nextUnit));
     setUnitPriceInput(
-      deriveUnitPriceInput(paidPrice, quantity, nextUnit, pkgSize, normalizedUnitPrice)
+      deriveUnitPriceInput(paidTotal, quantity, nextUnit, pkgSize, normalizedUnitPrice)
     );
     setDiscountChecked(isDiscount);
     setRegularInput(isDiscount && regularPrice > 0 ? String(regularPrice) : String(paidPrice));
     setError(null);
-  }, [priceRecordId, paidPrice, regularPrice, isDiscount, quantity, unit, pkgSize, normalizedUnitPrice]);
+  }, [priceRecordId, paidPrice, paidTotal, regularPrice, isDiscount, quantity, unit, pkgSize, normalizedUnitPrice]);
 
   const parsedQty = parseDecimalInput(qtyInput);
   const parsedUnitPrice = parseDecimalInput(unitPriceInput);
@@ -98,7 +101,7 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
     setError(null);
     const num = parseDecimalInput(val);
     if (num !== null && num > 0) {
-      const up = computeNormalizedUnitPrice(paidPrice, num, unitInput, effectivePkgSize);
+      const up = computeNormalizedUnitPrice(paidTotal, num, unitInput, effectivePkgSize);
       setUnitPriceInput(up != null ? String(up) : '');
     } else {
       setUnitPriceInput('');
@@ -110,7 +113,7 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
     setError(null);
     const nextPkg = nextUnit !== initialUnit && pkgSize > 1 ? 1 : pkgSize;
     if (parsedQty !== null && parsedQty > 0) {
-      const up = computeNormalizedUnitPrice(paidPrice, parsedQty, nextUnit, nextPkg);
+      const up = computeNormalizedUnitPrice(paidTotal, parsedQty, nextUnit, nextPkg);
       setUnitPriceInput(up != null ? String(up) : '');
     }
   };
@@ -120,7 +123,7 @@ export const SplitPriceEditor: React.FC<SplitPriceEditorProps> = ({
     setError(null);
     const up = parseDecimalInput(val);
     if (up !== null && up > 0) {
-      const computedQty = computeQuantityFromUnitPrice(paidPrice, up, unitInput, effectivePkgSize);
+      const computedQty = computeQuantityFromUnitPrice(paidTotal, up, unitInput, effectivePkgSize);
       setQtyInput(computedQty != null ? formatQuantityInput(computedQty, unitInput) : '');
     }
   };

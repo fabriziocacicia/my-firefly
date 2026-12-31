@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 import httpx
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 from sqlmodel import Session, select
 
 from app.core.database import get_session
@@ -44,6 +44,7 @@ router = APIRouter(prefix="/prices", tags=["Price Intelligence & History"])
 
 def _price_record_loader_options():
     return [
+        joinedload(PriceRecord.receipt_item),
         selectinload(PriceRecord.product).selectinload(Product.brand),
         selectinload(PriceRecord.product).selectinload(Product.tags),
     ]
@@ -118,8 +119,11 @@ def _build_price_record_read(
     store_name: str,
     meta: dict[int, tuple[Optional[str], int, list[float]]],
     price: Optional[PurchasePrice] = None,
+    net_refund_cents: int = 0,
 ) -> PriceRecordRead:
     data = record.model_dump()
+    if record.receipt_item is not None:
+        data["receipt_line_total"] = round(record.receipt_item.line_total - net_refund_cents / 100, 2)
     if price is not None:
         data.update(
             paid_price=price.paid_price,
@@ -283,6 +287,9 @@ async def get_product_price_history(
             resolved_names.get(r.firefly_account_id, f"Account #{r.firefly_account_id}"),
             meta,
             p,
+            net_refund_cents=(
+                refunds.line_net_cents.get(r.receipt_item_id, 0) if r.receipt_item_id is not None else 0
+            ),
         )
         for r, p in zip(records, prices)
     ]
@@ -570,11 +577,20 @@ async def update_price_record(
         record.normalized_unit_price = None
         record.normalized_regular_price = None
     else:
+        paid, regular, quantity = record.paid_price, record.regular_price, record.quantity
+        line = record.receipt_item
+        if line is not None:
+            # Receipt prices are rates per original unit, unlike manual and synced totals.
+            if quantity == line.quantity:
+                quantity = 1.0
+            else:
+                paid = line.line_total
+                regular = record.regular_price * line.quantity if record.is_discount else paid
         record.normalized_unit_price, record.normalized_regular_price = (
             recompute_normalized_prices(
-                paid_price=record.paid_price,
-                regular_price=record.regular_price,
-                quantity=record.quantity,
+                paid_price=paid,
+                regular_price=regular,
+                quantity=quantity,
                 unit=record.unit,
                 package_size=record.package_size,
                 fallback_unit=record.product.default_unit if record.product else "pcs",

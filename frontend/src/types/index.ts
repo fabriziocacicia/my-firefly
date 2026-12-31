@@ -167,6 +167,7 @@ export interface PriceRecord {
   id: number;
   product_id: number;
   firefly_account_id: number;
+  receipt_line_total?: number | null;
   store_name?: string;
   recorded_date: string;
   recorded_time?: string | null;
