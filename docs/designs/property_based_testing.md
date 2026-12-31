@@ -81,7 +81,7 @@
 
 ### Coupled / Mixed-IO Modules (Deferred — Tracked for Future Refactor PRs)
 
-- **`backend/app/services/receipt_refunds.py`** (`_payment_slots`, `_candidate_matches`, `_partial_refunds`, `_legacy_price_cohorts`): High future PBT value once pure calculation cores are extracted from SQLModel/ORM session coupling.
+- **`backend/app/services/receipt_refunds.py`** (`_payment_slots`, `_candidate_matches`, `_partial_refunds`, `_legacy_price_cohorts`): Pure calculation cores (`compute_payment_slots`, `match_candidate_splits`, `resolve_partial_refunds`, `group_legacy_price_cohorts`, `is_cohort_interchangeable`) extracted into `backend/app/services/receipt_refunds_core.py` and covered in `backend/tests/test_receipt_refunds_properties.py` in [#149](https://github.com/fabriziocacicia/my-firefly/issues/149).
 - **`backend/app/services/shared_subscriptions.py`**, **`firefly_backlog.py`** (DB query functions), **`refund_accounts.py`**, **`firefly_deletions.py`**, **`firefly_sync_jobs.py`**, **`music_orders.py`**, **`people.py`** (DB/HTTP functions), **`firefly.py`**: Heavily coupled to DB sessions, background tasks, or Firefly III HTTP calls.
 
 ### Low-Value / Unsuitable Modules (Out of Scope — Keep Example-Based Tests)
@@ -129,6 +129,7 @@ bun run --cwd frontend --bun build
 backend/tests/
   test_shared_subscription_planner_properties.py
   test_receipt_splits_properties.py
+  test_receipt_refunds_properties.py
   test_vouchers_properties.py
   test_pricing_properties.py
   test_taxonomy_properties.py
@@ -255,7 +256,7 @@ describe('shiftBillingMonth properties', () => {
 ## 11. Out of Scope (Deferred — V2 Backlog)
 
 - **Stateful PBT (`RuleBasedStateMachine`):** Modeling multi-step receipt/refund/sync workflows against DB or state machines — deferred to avoid high setup complexity and flakiness in V1.
-- **Decoupling `receipt_refunds.py`:** Extracting pure functions out of ORM/session coupling so refund matching & cohort logic can receive pure PBT — deferred to a separate refactor PR.
+- **Decoupling `receipt_refunds.py`:** Completed in [#149](https://github.com/fabriziocacicia/my-firefly/issues/149) — pure cores extracted into `backend/app/services/receipt_refunds_core.py` with Hypothesis coverage in `backend/tests/test_receipt_refunds_properties.py`.
 - **Automated cross-stack JSON fixture parity runner:** Running identical generated input vectors through Python and TypeScript implementations in a single harness — deferred (V1 tests mirrored invariants independently on both sides).
 - **React UI / DOM fuzzing:** Random user event sequences against rendered components — deferred; existing Testing Library tests cover UI contracts better.
 
