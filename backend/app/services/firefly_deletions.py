@@ -11,7 +11,7 @@ from app.models.firefly_cache import FireflySyncedSplit
 from app.models.music_order import MusicOrder
 from app.models.price import PriceRecord
 from app.models.receipt import Receipt, ReceiptAttachment, ReceiptItemJournal, RetiredReceiptPush
-from app.services.firefly_backlog import chunked
+from app.services.firefly_backlog import chunked, dissolve_merge_groups, fetch_splits_by_journal_ids
 from app.services.receipt_refunds import legacy_price_cohorts
 
 logger = logging.getLogger(__name__)
@@ -24,15 +24,18 @@ class FireflyDeletions:
 
 
 def forget_deleted_journals(session: Session, journal_ids: set[int]) -> None:
-    """Stage removal of unmerged cached journals and their derived prices and links."""
+    """Restore surviving merge members and stage removal of deleted journals, prices and links."""
+    splits = fetch_splits_by_journal_ids(session, sorted(journal_ids))
+    merge_ids = {split.merge_group_id for split in splits if split.merge_group_id is not None}
+    if merge_ids:
+        dissolve_merge_groups(session, merge_ids)
+        for merge_id in sorted(merge_ids):
+            logger.info("Staging merge dissolution: merge_group_id=%s", merge_id)
+
     gone: list[int] = []
-    for batch in chunked(sorted(journal_ids)):
-        for split in session.exec(select(FireflySyncedSplit).where(
-            col(FireflySyncedSplit.transaction_journal_id).in_(batch),
-            col(FireflySyncedSplit.merge_group_id).is_(None),
-        )):
-            gone.append(split.transaction_journal_id)
-            session.delete(split)
+    for split in splits:
+        gone.append(split.transaction_journal_id)
+        session.delete(split)
     for batch in chunked(gone):
         for price in session.exec(select(PriceRecord).where(col(PriceRecord.transaction_journal_id).in_(batch))):
             session.delete(price)
@@ -72,13 +75,13 @@ def _remove_legacy_prices(session: Session, removed: set[int]) -> None:
 
 
 def mirror_firefly_deletions(session: Session, deleted: FireflyDeletions) -> set[str]:
-    """Stage journal and basic receipt removals without committing.
+    """Stage merge dissolution, journal cleanup and whole-receipt removal without committing.
 
     A removed receipt takes its retired pushes and the cached copies of their groups
     along, and its legacy prices when their owner is certain. Returns the stored paths
     of removed attachments; after committing, pass them to
     `remove_unreferenced_attachment_files`. Full syncs and refund-account history reads
-    call it; receipts with only some groups deleted, and merges, are left untouched.
+    call it; receipts with only some groups deleted are left untouched.
     A group a forced re-push is retiring was deleted by the companion, not the user, so
     its receipt stays.
     """

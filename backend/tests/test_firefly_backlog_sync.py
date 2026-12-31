@@ -2395,16 +2395,18 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             session.flush()
             session.add(ReceiptItemJournal(transaction_journal_id=1235, receipt_item_id=line.id,
                                            firefly_transaction_id=901))
-            for jid, gid, merged in [(1234, 900, False), (1235, 901, False), (1237, 902, True)]:
+            merge_id = merge.id
+            for jid, gid, merged in [(1234, 900, False), (1235, 901, False), (1237, 902, True), (1238, 902, True)]:
                 session.add(FireflySyncedSplit(
                     transaction_journal_id=jid, firefly_transaction_id=gid, tx_date=before.date(),
                     amount_cents=500, description="Old", normalized_description="old",
                     firefly_expense_account_id=20, linked_product_id=self.product_id,
-                    merge_group_id=merge.id if merged else None,
+                    merge_group_id=merge_id if merged else None,
                 ))
             for source, jid, price, extra in [
-                ("firefly_sync", 1234, 4, {}), ("firefly_sync", 1237, 3, {"merged_into_group_id": merge.id}),
-                ("firefly_sync", None, 10, {"merge_group_id": merge.id}),
+                ("firefly_sync", 1234, 4, {}), ("firefly_sync", 1237, 5, {"merged_into_group_id": merge_id}),
+                ("firefly_sync", 1238, 5, {"merged_into_group_id": merge_id}),
+                ("merged_firefly_sync", None, 10, {"merge_group_id": merge_id}),
                 ("receipt", None, 5, {"receipt_item_id": line.id}), ("manual", None, 9, {}),
             ]:
                 session.add(PriceRecord(
@@ -2443,11 +2445,14 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         self.assertEqual(self.client.post(sync).status_code, 502)
         self.assertEqual(stored(), initial)
         status = 404
-        result = self.client.post(sync)
+        with self.assertLogs("app.services.firefly_deletions", "INFO") as logs:
+            result = self.client.post(sync)
         self.assertEqual(result.status_code, 200, result.text)
         splits, prices, links, lines, cursor = stored()
-        self.assertEqual(splits, [1237])
-        self.assertEqual(prices, [("firefly_sync", 0, 10), ("firefly_sync", 1237, 3), ("manual", 0, 9), ("receipt", 0, 5)])
+        self.assertEqual(splits, [])
+        self.assertEqual(prices, [("manual", 0, 9), ("receipt", 0, 5)])
+        self.assertEqual([r.getMessage() for r in logs.records if r.levelname == "INFO"],
+                         [f"Staging merge dissolution: merge_group_id={merge_id}"])
         self.assertEqual((links, lines), ([], 1))
         self.assertIsNotNone(cursor)
 
@@ -4521,30 +4526,91 @@ class FireflyBacklogSyncTests(unittest.TestCase):
                 by_scope = {a.scope_key: a.product_id for a in aliases}
                 self.assertEqual(by_scope, {"store:401": pa_id, "global": pb_id})
 
-    @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
-    def test_merged_refund_is_one_purchase_through_partial_complete_and_replayed_sync(self, resolve_names):
-        resolve_names.return_value = {20: "Store"}
-        now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    def seed_merged_purchase(self, *parts: tuple[int, int]):
         day = date(2021, 1, 3)
         with Session(self.engine) as session:
-            session.add(FireflySyncState(last_full_sync_at=now, modification_scan_started_at=now))
-            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
-            for jid, euros in [(551, 2), (561, 3)]:
+            prices = []
+            for jid, euros in parts:
                 session.add(FireflySyncedSplit(
                     transaction_journal_id=jid, firefly_transaction_id=jid // 10, tx_date=day,
                     amount_cents=euros * 100, description="Item", normalized_description="item",
                     firefly_expense_account_id=20, linked_product_id=self.product_id,
                 ))
-                session.add(PriceRecord(
+                prices.append(PriceRecord(
                     product_id=self.product_id, firefly_account_id=20, recorded_date=day,
                     transaction_journal_id=jid, firefly_transaction_id=jid // 10, source_type="firefly_sync",
                     paid_price=euros, regular_price=euros,
                 ))
+            session.add_all(prices)
             session.commit()
-            member_ids = session.exec(select(PriceRecord.id)).all()
+            member_ids = [price.id for price in prices]
         merge = self.client.post("/api/v1/prices/merge", json={"product_id": self.product_id, "price_record_ids": member_ids})
         self.assertEqual(merge.status_code, 201, merge.text)
-        canonical = merge.json()
+        return member_ids, merge.json()
+
+    @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
+    def test_full_sync_dissolves_only_affected_merges_and_stops_rereading_deleted_groups(self, resolve_names):
+        resolve_names.return_value = {20: "Store"}
+        pair_ids, _ = self.seed_merged_purchase((551, 2), (561, 3))
+        other_ids, other = self.seed_merged_purchase((552, 5), (571, 5))
+        self.assertEqual(self.spending_and_price_history(), (15, 2, 2))
+
+        vouchers = self.group(55, (551, "withdrawal", 1, 20), (552, "withdrawal", 1, 20))
+        vouchers["attributes"]["transactions"][0]["amount"] = "2.00"
+        groups = [vouchers, self.group(57, (571, "withdrawal", 2, 20))]
+        with (
+            patch("app.api.v1.firefly_sync.firefly_client.get_all_transactions", return_value=groups),
+            patch("app.api.v1.firefly_sync.firefly_client.get_transaction_by_id", return_value=None) as reread,
+        ):
+            for _ in range(2):
+                result = self.client.post("/api/v1/firefly-sync/transactions?mode=full")
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(self.spending_and_price_history(), (12, 2, 2))
+            reread.assert_awaited_once_with(56)
+
+        with Session(self.engine) as session:
+            gid = other["merge_group_id"]
+            self.assertEqual(self.stored_ids(session, SplitMergeGroup), [gid])
+            splits = session.exec(select(FireflySyncedSplit))
+            self.assertEqual({s.transaction_journal_id: s.merge_group_id for s in splits}, {551: None, 552: gid, 571: gid})
+            self.assertCountEqual(self.stored_ids(session, PriceRecord), [pair_ids[0], *other_ids, other["id"]])
+            voucher = session.get(PriceRecord, pair_ids[0])
+            self.assertEqual((voucher.paid_price, voucher.merged_into_group_id), (2, None))
+
+    @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
+    def test_history_dissolves_a_three_member_merge_on_deletion_not_redirection(self, resolve_names):
+        resolve_names.return_value = {20: "Store"}
+        member_ids, _ = self.seed_merged_purchase((551, 2), (561, 5), (562, 5))
+        with Session(self.engine) as session:
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            session.commit()
+
+        redirected = self.group(56, (561, "withdrawal", 2, 20), (562, "transfer", 2, 90))
+        surviving = self.group(56, (561, "withdrawal", 2, 20))
+        url = "/api/v1/accounts/refund-mappings/90/history"
+        with (
+            patch("app.services.refund_accounts.firefly_client.get_all_complete_transactions_for_account",
+                  side_effect=[[redirected], []]),
+            patch("app.services.refund_accounts.firefly_client.get_transaction_by_id", return_value=surviving) as reread,
+        ):
+            self.assertEqual(self.client.post(url).status_code, 200)
+            self.assertEqual(self.backlog_review_count(), 1)
+            self.assertEqual(self.client.post(url).status_code, 200)
+            reread.assert_awaited_once_with(56)
+
+        self.assertEqual(self.backlog_review_count(), 0)
+        self.assertEqual(self.stored_price_ids(), member_ids[:2])
+        self.assertEqual(self.spending_and_price_history(), (7, 2, 2))
+
+    @patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", new_callable=AsyncMock)
+    def test_merged_refund_is_one_purchase_through_partial_complete_and_replayed_sync(self, resolve_names):
+        resolve_names.return_value = {20: "Store"}
+        now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        with Session(self.engine) as session:
+            session.add(FireflySyncState(last_full_sync_at=now, modification_scan_started_at=now))
+            session.add(RefundAccountMapping(liability_account_id=90, store_account_id=20))
+            session.commit()
+        member_ids, canonical = self.seed_merged_purchase((551, 2), (561, 3))
         gid = canonical["merge_group_id"]
 
         def verify(status):

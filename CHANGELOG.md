@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Firefly sync**: when you delete part of a merged voucher/card purchase in Firefly, the remaining splits count as separate purchases at their own prices.
 - **Buoni Pasto**: use your most-used voucher account at checkout or simulate generic vouchers with a custom value and optional quantity.
 - **Al Volo Price Check & Meal Voucher Calculator**: check product prices, unit rates, and deal scores instantly on Al Volo, and open the Buoni Pasto calculator sheet from the header to compute voucher and card remainders at checkout.
 
