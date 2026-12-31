@@ -196,7 +196,6 @@ class ReceiptContext:
 
 @dataclass(frozen=True)
 class MatchableLine:
-    line_id: int
     product_id: int
     line_total: float
     quantity: float

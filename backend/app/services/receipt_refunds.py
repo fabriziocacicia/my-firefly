@@ -218,14 +218,13 @@ def _to_receipt_context(receipt: Receipt) -> ReceiptContext:
     )
 
 
-def _to_matchable_line(line_id: int, item: ReceiptItem) -> MatchableLine:
+def _to_matchable_line(item: ReceiptItem) -> MatchableLine:
     accepted_names = (
         frozenset({item.product.name.strip().casefold(), format_firefly_description(item.product).casefold()})
         if item.product
         else None
     )
     return MatchableLine(
-        line_id=line_id,
         product_id=item.product_id,
         line_total=item.line_total,
         quantity=item.quantity,
@@ -271,7 +270,7 @@ def _candidate_matches(receipt: Receipt, items: dict[int, ReceiptItem], splits: 
                        slots: SlotCounts, expected: Counter[int]) -> dict[int, set[int]]:
     return match_candidate_splits(
         receipt=_to_receipt_context(receipt),
-        items={iid: _to_matchable_line(iid, item) for iid, item in items.items()},
+        items={iid: _to_matchable_line(item) for iid, item in items.items()},
         splits=[_to_observed_split(split) for split in splits],
         links={jid: _to_journal_link(link) for jid, link in links.items()},
         stores=stores,

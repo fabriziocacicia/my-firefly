@@ -337,7 +337,6 @@ def _matching_scenario(draw: st.DrawFn) -> tuple[
         base_name = product_names[product_id]
         accepted = frozenset({base_name, f"{base_name} brand"}) if has_name else None
         items[iid] = MatchableLine(
-            line_id=iid,
             product_id=product_id,
             line_total=round(cents * qty / 100, 2),
             quantity=qty,
@@ -462,12 +461,12 @@ def test_candidate_matches_soundness_and_capacity_bounds(scenario) -> None:
 @given(
     num_targets=st.integers(min_value=1, max_value=3),
     cap_per_line=st.integers(min_value=1, max_value=2),
-    extra_competitors=st.integers(min_value=0, max_value=3),
+    delta=st.integers(min_value=-2, max_value=3),
 )
 def test_candidate_matches_competitor_overflow_clears_entire_bucket(
     num_targets: int,
     cap_per_line: int,
-    extra_competitors: int,
+    delta: int,
 ) -> None:
     receipt = ReceiptContext(
         firefly_account_id=_STORE_ID,
@@ -477,7 +476,6 @@ def test_candidate_matches_competitor_overflow_clears_entire_bucket(
     )
     items = {
         iid: MatchableLine(
-            line_id=iid,
             product_id=10,
             line_total=5.0,
             quantity=1.0,
@@ -487,7 +485,6 @@ def test_candidate_matches_competitor_overflow_clears_entire_bucket(
     }
     control_id = 99
     items[control_id] = MatchableLine(
-        line_id=control_id,
         product_id=20,
         line_total=3.0,
         quantity=1.0,
@@ -502,10 +499,8 @@ def test_candidate_matches_competitor_overflow_clears_entire_bucket(
     expected[control_id] = 1
 
     total_cap = num_targets * cap_per_line
-    competitor_count = 1 + extra_competitors
-    # Exercise both below/at-capacity and overflow counts across the range.
-    if extra_competitors > 0:
-        competitor_count = total_cap + extra_competitors
+    # Exercise strictly-below, exact-capacity, and overflow counts.
+    competitor_count = max(1, total_cap + delta)
     target_splits = [
         ObservedSplit(
             transaction_journal_id=2000 + i,
@@ -837,6 +832,18 @@ def test_partial_refunds_sequential_restored_overdeduction_and_overflow(
     assert res.line_deducted_cents == {1: net_cents + checkout_cents}
     assert res.line_net_cents == {1: net_cents}
     assert res.claims == {5: [1]}
+
+    # Exact-budget confirmation keeps all deductions (guards <= vs < boundary).
+    exact_dec = {
+        **decisions,
+        5: PartialRefundDecisionInput(5, _CARD_GROUP_ID, "refund", receipt_item_id=1, basis="checkout"),
+    }
+    exact_res = resolve_partial_refunds(
+        _STORE_ID, observed, proven, slots, [net_split, checkout_split, pending_split], exact_dec
+    )
+    assert exact_res.line_deducted_cents == {1: net_cents + checkout_cents + pending_cents}
+    assert exact_res.line_net_cents == {1: net_cents}
+    assert exact_res.claims == {}
 
     # Adding an over-budget confirmed refund rejects ALL deductions for that line.
     over_split = ObservedSplit(6, _CARD_GROUP_ID, pending_cents + 1, _BASE_DATE, 1, _REFUND_ID, "o", None)
