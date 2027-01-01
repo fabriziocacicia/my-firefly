@@ -1035,6 +1035,124 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
             push_res = self.client.post(f"/api/v1/receipts/{receipt_id}/push-to-firefly")
             self.assertEqual(push_res.status_code, 422)
 
+    def test_meal_voucher_max_eight_per_purchase_enforced_on_create_and_push(self):
+        self.client.put(
+            "/api/v1/asset-accounts/2/metadata",
+            json={"asset_type": "meal_voucher", "voucher_unit_value": 5.16},
+        )
+        # 1. Reject 9 vouchers on create (422)
+        over_cap_res = self.client.post(
+            "/api/v1/receipts/",
+            json={
+                "firefly_account_id": self.active_account_id,
+                "purchase_date": "2026-11-25",
+                "source_account_id": 1,
+                "payment_mode": "split_vouchers",
+                "voucher_account_id": 2,
+                "voucher_count": 9,
+                "voucher_unit_value": 5.16,
+                "items": [{"product_id": self.pasta_id, "paid_price": 100.00}],
+            },
+        )
+        self.assertEqual(over_cap_res.status_code, 422)
+
+        # 2. Accept exactly 8 vouchers on create (200)
+        at_cap_res = self.client.post(
+            "/api/v1/receipts/",
+            json={
+                "firefly_account_id": self.active_account_id,
+                "purchase_date": "2026-11-25",
+                "source_account_id": 1,
+                "payment_mode": "split_vouchers",
+                "voucher_account_id": 2,
+                "voucher_count": 8,
+                "voucher_unit_value": 5.16,
+                "items": [{"product_id": self.pasta_id, "paid_price": 100.00}],
+            },
+        )
+        self.assertEqual(at_cap_res.status_code, 200, at_cap_res.text)
+
+        # 3. Legacy stored receipt with 9 vouchers remains readable, but fresh push fails with 422
+        with Session(self.engine) as session:
+            legacy = Receipt(
+                firefly_account_id=self.active_account_id,
+                purchase_date=date(2026, 11, 25),
+                total_amount=100.00,
+                source_account_id=1,
+                payment_mode="split_vouchers",
+                voucher_account_id=2,
+                voucher_count=9,
+                voucher_unit_value=5.16,
+            )
+            session.add(legacy)
+            session.flush()
+            session.add(
+                ReceiptItem(
+                    receipt_id=legacy.id,
+                    product_id=self.pasta_id,
+                    quantity=1,
+                    unit="pcs",
+                    package_size=1,
+                    paid_price=100.00,
+                    regular_price=100.00,
+                    line_total=100.00,
+                )
+            )
+            session.commit()
+            legacy_id = legacy.id
+
+        get_legacy = self.client.get(f"/api/v1/receipts/{legacy_id}")
+        self.assertEqual(get_legacy.status_code, 200, get_legacy.text)
+        self.assertEqual(get_legacy.json()["voucher_count"], 9)
+
+        asset_mock = AsyncMock(
+            return_value=[
+                {"id": "1", "attributes": {"current_balance": "200.00"}},
+                {"id": "2", "attributes": {"current_balance": "103.20"}},
+            ]
+        )
+        with patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", asset_mock):
+            fresh_push = self.client.post(f"/api/v1/receipts/{legacy_id}/push-to-firefly")
+            self.assertEqual(fresh_push.status_code, 422)
+
+        # 4. Card-remainder resume (partial_voucher_only) succeeds on legacy receipt with 9 vouchers
+        with Session(self.engine) as session:
+            legacy = session.get(Receipt, legacy_id)
+            legacy.firefly_voucher_transaction_id = 950
+            legacy.firefly_transaction_id = None
+            session.add(legacy)
+            session.commit()
+
+        create_mock = AsyncMock(side_effect=lambda p: echoed_group(951, p))
+        with (
+            patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", asset_mock),
+            patch("app.api.v1.receipts.firefly_client.create_transaction", create_mock),
+        ):
+            resume_push = self.client.post(
+                f"/api/v1/receipts/{legacy_id}/push-to-firefly",
+                json={"force": True},
+            )
+            self.assertEqual(resume_push.status_code, 200, resume_push.text)
+            self.assertEqual(resume_push.json()["firefly_transaction_id"], 951)
+            create_mock.assert_awaited_once()
+            self.assertEqual(create_mock.await_args.args[0]["transactions"][0]["amount"], "53.56")
+
+        # 5. Full force re-push when card remainder is 0 still fails with 422
+        with Session(self.engine) as session:
+            legacy = session.get(Receipt, legacy_id)
+            legacy.total_amount = 46.44
+            legacy.firefly_voucher_transaction_id = 952
+            legacy.firefly_transaction_id = None
+            session.add(legacy)
+            session.commit()
+
+        with patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", asset_mock):
+            full_repush = self.client.post(
+                f"/api/v1/receipts/{legacy_id}/push-to-firefly",
+                json={"force": True},
+            )
+            self.assertEqual(full_repush.status_code, 422)
+
     def test_receipt_group_title_custom_fallback_and_split_threshold(self):
         asset_mock = AsyncMock(return_value=[{"id": "1"}, {"id": "2"}])
 
@@ -1194,12 +1312,12 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
             self.assertEqual(v_payload2["group_title"], "Big Shop")
             self.assertEqual(c_payload2["group_title"], "Big Shop")
 
-    def test_meal_voucher_more_than_eight_vouchers_and_snapshot_immutability(self):
+    def test_meal_voucher_snapshot_immutability_during_partial_recovery(self):
         self.client.put(
             "/api/v1/asset-accounts/2/metadata",
             json={"asset_type": "meal_voucher", "voucher_unit_value": 5.16},
         )
-        # 1. Create and push receipt with 9 vouchers (46.44 vouchers + 3.56 card = 50.00)
+        # 1. Create and push receipt with 8 vouchers (41.28 vouchers + 8.72 card = 50.00)
         res = self.client.post(
             "/api/v1/receipts/",
             json={
@@ -1208,7 +1326,7 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
                 "source_account_id": 1,
                 "payment_mode": "split_vouchers",
                 "voucher_account_id": 2,
-                "voucher_count": 9,
+                "voucher_count": 8,
                 "voucher_unit_value": 5.16,
                 "items": [{"product_id": self.pasta_id, "paid_price": 50.00}],
             },
@@ -1247,7 +1365,7 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
             partial = self.client.post(f"/api/v1/receipts/{receipt_id}/push-to-firefly")
             self.assertEqual(partial.status_code, 502)
 
-        # Resume with force=True: Tx2 must still use 50.00 - (9 * 5.16) = 3.56, NOT 8.00!
+        # Resume with force=True: Tx2 must still use 50.00 - (8 * 5.16) = 8.72, NOT 8.00!
         resume_create = AsyncMock(return_value={"data": {"id": "3002"}})
         with (
             patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", asset_mock),
@@ -1261,7 +1379,7 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
             body = resumed.json()
             self.assertAlmostEqual(body["voucher_unit_value"], 5.16, places=2)
             sent_tx2 = resume_create.await_args.args[0]["transactions"][0]
-            self.assertEqual(sent_tx2["amount"], "3.56")
+            self.assertEqual(sent_tx2["amount"], "8.72")
 
     def test_company_crud_and_account_linking(self):
         # 1. Create company

@@ -55,8 +55,10 @@ class VoucherMathTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             to_cents(float("nan"))
 
-    def test_max_vouchers_for_total_has_no_hardcoded_eight_cap(self):
-        self.assertEqual(max_vouchers_for_total(100.00, 5.16, 12), 12)
+    def test_max_vouchers_for_total_caps_at_eight_per_purchase(self):
+        self.assertEqual(max_vouchers_for_total(100.00, 5.16, 12), 8)
+        self.assertEqual(max_vouchers_for_total(100.00, 5.16, 8), 8)
+        self.assertEqual(max_vouchers_for_total(100.00, 5.16, 6), 6)
         self.assertEqual(max_vouchers_for_total(25.80, 5.16, 10), 5)
         self.assertEqual(max_vouchers_for_total(9.00, 5.16, 10), 1)
         self.assertEqual(max_vouchers_for_total(5.00, 5.16, 10), 0)

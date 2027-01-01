@@ -38,7 +38,11 @@ from app.services.firefly_transaction_utils import parse_id
 from app.services.pricing import normalize_unit_price
 from app.services.receipt_splits import receipt_payment_parts
 from app.services.taxonomy import expand_tags_ordered, get_implication_map
-from app.services.vouchers import compute_voucher_balance_status, to_cents
+from app.services.vouchers import (
+    MAX_VOUCHERS_PER_PURCHASE,
+    compute_voucher_balance_status,
+    to_cents,
+)
 
 pillow_heif.register_heif_opener()
 
@@ -196,6 +200,7 @@ def _resolve_and_validate_voucher_terms(
     voucher_count: int,
     voucher_unit_value: float,
     apply_account_config: bool = True,
+    enforce_purchase_cap: bool = True,
 ) -> tuple[float, int, int, Optional[AssetAccountMetadata]]:
     """
     Validates whole-voucher limits against receipt total. When `apply_account_config`
@@ -210,6 +215,14 @@ def _resolve_and_validate_voucher_terms(
     if voucher_count < 0:
         raise HTTPException(
             status_code=422, detail="voucher_count cannot be negative"
+        )
+    if enforce_purchase_cap and voucher_count > MAX_VOUCHERS_PER_PURCHASE:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Cannot use more than {MAX_VOUCHERS_PER_PURCHASE} meal vouchers "
+                f"per purchase (got {voucher_count})"
+            ),
         )
 
     meta = (
@@ -703,6 +716,14 @@ async def push_receipt_to_firefly(
 ):
     receipt = _get_receipt_or_404(session, receipt_id)
 
+    is_partial_voucher_resume = (
+        receipt.firefly_voucher_transaction_id is not None
+        and receipt.firefly_transaction_id is None
+        and receipt.payment_mode == "split_vouchers"
+        and to_cents(receipt.total_amount)
+        > receipt.voucher_count * to_cents(receipt.voucher_unit_value)
+    )
+
     _, _, card_remainder_cents, voucher_meta = (
         _resolve_and_validate_voucher_terms(
             session=session,
@@ -712,6 +733,7 @@ async def push_receipt_to_firefly(
             voucher_count=receipt.voucher_count,
             voucher_unit_value=receipt.voucher_unit_value,
             apply_account_config=False,
+            enforce_purchase_cap=not is_partial_voucher_resume,
         )
     )
 

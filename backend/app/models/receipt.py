@@ -5,6 +5,7 @@ import sqlalchemy as sa
 from pydantic import field_validator, model_validator
 from sqlmodel import SQLModel, Field, Relationship
 from app.models.product import Product, ProductRead
+from app.services.vouchers import MAX_VOUCHERS_PER_PURCHASE
 
 
 class ReceiptBase(SQLModel):
@@ -155,7 +156,7 @@ class ReceiptCreate(SQLModel):
     source_account_id: Optional[int] = None
     payment_mode: Literal["single", "split_vouchers"] = "single"
     voucher_account_id: Optional[int] = None
-    voucher_count: int = Field(default=0, ge=0)
+    voucher_count: int = Field(default=0, ge=0, le=MAX_VOUCHERS_PER_PURCHASE)
     voucher_unit_value: float = Field(default=5.16, gt=0)
     group_title: Optional[str] = None
     notes: Optional[str] = None

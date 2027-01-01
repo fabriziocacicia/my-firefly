@@ -4,6 +4,7 @@ from hypothesis import given, strategies as st
 import pytest
 
 from app.services.vouchers import (
+    MAX_VOUCHERS_PER_PURCHASE,
     compute_voucher_balance_status,
     max_vouchers_for_total,
     to_cents,
@@ -115,9 +116,10 @@ def test_max_vouchers_for_total_bounds_and_maximality(
         assert k == 0
         return
 
+    assert k <= MAX_VOUCHERS_PER_PURCHASE
     assert k <= usable
     assert k * unit_cents <= total_cents
-    assert k == usable or (k + 1) * unit_cents > total_cents
+    assert k == min(MAX_VOUCHERS_PER_PURCHASE, usable) or (k + 1) * unit_cents > total_cents
 
 
 @given(
