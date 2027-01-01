@@ -1,6 +1,6 @@
 # Spec Delta: Maximum 8 Meal Vouchers per Purchase
 
-**Status:** proposed  
+**Status:** approved  
 **Issue:** [#174 — feat: max 8 vouchers per purchase](https://github.com/fabriziocacicia/my-firefly/issues/174)  
 **Original Specs:**
 - [`docs/designs/meal_voucher_asset_accounts.md`](./meal_voucher_asset_accounts.md) (§ 1 *Objective*, § 4 *Project Structure & Proposed Changes*, § 8 *Success Criteria*)
@@ -148,4 +148,4 @@ cd frontend && bun test && bun --bun run build
 
 ## Open Questions
 
-None. All assumptions are confirmed; ready for user approval before Phase 2 (plan and task breakdown).
+None. All assumptions are confirmed and this spec delta is approved.
