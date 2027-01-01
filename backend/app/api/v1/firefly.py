@@ -1,7 +1,7 @@
 import logging
 from typing import Optional, List
 
-import httpx
+import httpx2
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import String, cast, func
@@ -245,7 +245,7 @@ async def list_liability_accounts(session: Session = Depends(get_session)):
     """Include inactive liabilities so confirmed associations still have names."""
     try:
         accounts = await firefly_client.get_all_liability_accounts()
-    except (httpx.HTTPError, RuntimeError, ValueError) as exc:
+    except (httpx2.HTTPError, RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=f"Firefly API error: {exc}") from exc
     person_link_map = load_person_link_map(session, PersonAccountType.LIABILITY)
     try:

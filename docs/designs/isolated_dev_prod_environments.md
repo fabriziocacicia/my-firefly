@@ -21,7 +21,7 @@ Today all PR and Alembic migration testing runs against the single Docker Compos
 1. **Immutable `prod` stack (`docker-compose.prod.yml`):** Zero git repo, zero local `docker build`, and zero source bind-mounts on the Mac-server. Runs `linux/arm64` GHCR release images (`:latest` by default, pinnable via `IMAGE_TAG=X.Y.Z` for Git tag `vX.Y.Z`) using the existing `./data` directory and ports `5173`/`8000`.
 2. **Automatic pre-migration backup in `prod`:** Whenever `APP_ENV=prod` starts up with pending Alembic migrations, automatically take a WAL-safe `sqlite3.backup()` snapshot into `<db_dir>/backups/` (retaining the newest 10) before running `alembic upgrade head`, requiring zero manual host scripts during `docker compose pull && docker compose up -d`.
 3. **Isolated `dev` stack (`docker-compose.yml`):** Runs from a single local git clone via clean `docker compose up -d --build` (no source bind-mounts) on separate ports (`5174`/`8001`), separate project/container/network names, and its own isolated `./data` directory.
-4. **Firefly III Read-Only Guard (`APP_ENV=dev`):** Connects to the single live Firefly III instance read-only by default; blocks all non-read HTTP calls (`POST`, `PUT`, `PATCH`, `DELETE`) at the `httpx.AsyncClient` layer, logs lean dry-run method/URL/payload (without auth headers), returns HTTP `403` with a clear message, and fails async sync jobs cleanly.
+4. **Firefly III Read-Only Guard (`APP_ENV=dev`):** Connects to the single live Firefly III instance read-only by default; blocks all non-read HTTP calls (`POST`, `PUT`, `PATCH`, `DELETE`) at the `httpx2.AsyncClient` layer, logs lean dry-run method/URL/payload (without auth headers), returns HTTP `403` with a clear message, and fails async sync jobs cleanly.
 5. **Visible `DEV` UI & On-Demand Write Toggle:** Integrated `DEV` treatment inside `Navbar` (3px top accent bar, `FlaskConical` brand icon with mobile corner `DEV` badge, `DEV` pill replacing `Companion`, amber active nav tabs except `Music Orders`, and a unified right-side Firefly connection + read-only/write-guard popover with live `MM:SS` countdown when writes are temporarily unlocked for 15 minutes), `[DEV]` browser tab title prefix, and instant in-memory toggle (always resets to read-only on restart).
 6. **Hot WAL-Safe Snapshot Script (`scripts/refresh_dev_from_prod.py`):** Clones `prod`'s live SQLite DB and receipts into `dev` using `sqlite3.backup()` + APFS copy-on-write `cp -cR` (with standard-copy fallback and `--no-receipts`), guarded against overwriting `prod`.
 
@@ -29,7 +29,7 @@ Today all PR and Alembic migration testing runs against the single Docker Compos
 
 ## 2. Tech Stack
 
-- **Backend:** Python 3.13, FastAPI, SQLModel, Alembic, `httpx`, `pydantic-settings`, SQLite (WAL mode), `uv` (`uv 0.13.6`).
+- **Backend:** Python 3.13, FastAPI, SQLModel, Alembic, `httpx2`, `pydantic-settings`, SQLite (WAL mode), `uv` (`uv 0.13.6`).
 - **Frontend:** React, TypeScript, Vite, Tailwind CSS, `lucide-react`, `bun` (`bun 1.4.5`), Nginx reverse proxy (`/api/` → `http://backend:8000/api/`).
 - **Containers & Tooling:** Docker Compose (OrbStack on Apple Silicon M1), GHCR `linux/arm64` images, Python 3 stdlib host script (`scripts/refresh_dev_from_prod.py`).
 
@@ -93,10 +93,10 @@ Single-worker in-memory state manager (no database persistence so restarts alway
     - `set_writes_enabled(False)` immediately clears the deadline (`writes_enabled = False`, `writes_expires_at = None`).
     - When `now_mono >= deadline`, status transparently evaluates as `(writes_enabled=False, writes_expires_at=None)`.
 
-#### Custom Exception & `httpx` Hook
-- **`FireflyWriteBlockedError(Exception)`:** Explicitly inherits from `Exception` — **NOT** `httpx.HTTPError` and **NOT** `RuntimeError` — so endpoint `except httpx.HTTPError` blocks cannot silently convert a `403` guard block into a `502 Bad Gateway`. Carries `method: str`, `path: str`, and `message: str`.
+#### Custom Exception & `httpx2` Hook
+- **`FireflyWriteBlockedError(Exception)`:** Explicitly inherits from `Exception` — **NOT** `httpx2.HTTPError` and **NOT** `RuntimeError` — so endpoint `except httpx2.HTTPError` blocks cannot silently convert a `403` guard block into a `502 Bad Gateway`. Carries `method: str`, `path: str`, and `message: str`.
 - **HTTP Request Hook on `FireflyClient`:**
-  - Wired via `httpx.AsyncClient` `event_hooks={"request": [self._guard_firefly_request]}` both when `_get_client()` instantiates the client and when a custom `client` is injected in `__init__` (deduplicated so a shared/reused client never gets duplicate hooks).
+  - Wired via `httpx2.AsyncClient` `event_hooks={"request": [self._guard_firefly_request]}` both when `_get_client()` instantiates the client and when a custom `client` is injected in `__init__` (deduplicated so a shared/reused client never gets duplicate hooks).
   - Allows read-only methods (`GET`, `HEAD`, `OPTIONS`) unconditionally.
   - Blocks any other method (`POST`, `PUT`, `PATCH`, `DELETE`, etc.) whenever `not self._write_guard.is_write_allowed()` (checking `self._app_env` / global `firefly_write_guard`).
 - **Lean Dry-Run Logging:**
@@ -229,7 +229,7 @@ docs/designs/isolated_dev_prod_environments.md   # New: this specification
 scripts/refresh_dev_from_prod.py                 # New: host WAL-safe SQLite + APFS snapshot script (stdlib only)
 backend/app/core/config.py                       # Modified: APP_ENV, DEV_FIREFLY_WRITE_TTL_MINUTES
 backend/app/core/environment.py                  # New: FireflyWriteGuard & FireflyWriteBlockedError
-backend/app/services/firefly.py                  # Modified: httpx request hook write gate + sanitized dry-run logging
+backend/app/services/firefly.py                  # Modified: httpx2 request hook write gate + sanitized dry-run logging
 backend/app/services/firefly_sync_jobs.py        # Modified: explicit FireflyWriteBlockedError handling
 backend/app/api/v1/environment.py                # New: GET /environment & PUT /environment/firefly-writes
 backend/app/api/router.py                        # Modified: mount environment.router

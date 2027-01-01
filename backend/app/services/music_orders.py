@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from fastapi.concurrency import run_in_threadpool
-import httpx
+import httpx2
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, col, select
 
@@ -320,7 +320,7 @@ async def create_music_order(
 
     try:
         response = await firefly_client.create_transaction(firefly_payload)
-    except (httpx.HTTPError, RuntimeError) as exc:
+    except (httpx2.HTTPError, RuntimeError) as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Failed to post music order to Firefly III: {exc}",
@@ -494,7 +494,7 @@ async def _sync_historical_music_orders_locked(session: Session) -> MusicOrderSy
             raw_groups = await firefly_client.get_all_transactions_for_account(
                 store_account_id
             )
-        except (httpx.HTTPError, RuntimeError) as exc:
+        except (httpx2.HTTPError, RuntimeError) as exc:
             raise HTTPException(
                 status_code=502,
                 detail=f"Failed to fetch Firefly history for store #{store_account_id}: {exc}",

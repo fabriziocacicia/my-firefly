@@ -4,7 +4,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, List, Literal, Optional
 
-import httpx
+import httpx2
 from fastapi import HTTPException
 from pydantic import BaseModel
 from sqlalchemy import or_
@@ -273,8 +273,8 @@ def ensure_no_active_sync_job(session: Session, product_id: int) -> None:
         )
 
 
-def _format_httpx_error(exc: httpx.HTTPError) -> str:
-    if isinstance(exc, httpx.HTTPStatusError):
+def _format_httpx2_error(exc: httpx2.HTTPError) -> str:
+    if isinstance(exc, httpx2.HTTPStatusError):
         status_code = exc.response.status_code
         body_text = exc.response.text.strip()
         detail = body_text
@@ -520,8 +520,8 @@ async def _rewrite_single_firefly_transaction(
 
         await firefly_client.update_transaction(ff_tx_id, put_body)
         return matched_jids, skipped_jids, None
-    except (httpx.HTTPError, RuntimeError, FireflyWriteBlockedError) as exc:
-        err_msg = _format_httpx_error(exc) if isinstance(exc, httpx.HTTPError) else str(exc)
+    except (httpx2.HTTPError, RuntimeError, FireflyWriteBlockedError) as exc:
+        err_msg = _format_httpx2_error(exc) if isinstance(exc, httpx2.HTTPError) else str(exc)
         logger.warning(
             "Failed rewriting Firefly transaction %s: %s",
             ff_tx_id,

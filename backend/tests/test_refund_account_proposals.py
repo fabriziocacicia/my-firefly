@@ -2,7 +2,7 @@ import unittest
 from datetime import date
 from unittest.mock import AsyncMock, patch
 
-import httpx
+import httpx2
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
@@ -317,7 +317,7 @@ class RefundAccountProposalTests(unittest.TestCase):
         with patch.object(
             firefly_client,
             "get_all_liability_accounts",
-            new=AsyncMock(side_effect=httpx.ConnectError("Firefly is down")),
+            new=AsyncMock(side_effect=httpx2.ConnectError("Firefly is down")),
         ), patch.object(firefly_client, "get_all_expense_accounts", new=AsyncMock(return_value=[])):
             response = self.client.get(PROPOSALS)
 

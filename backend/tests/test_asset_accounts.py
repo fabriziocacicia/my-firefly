@@ -470,7 +470,7 @@ class AssetAccountsApiTests(unittest.TestCase):
 
     def test_recharge_error_paths_override_and_fallback_balance(self):
         from unittest.mock import AsyncMock, patch
-        import httpx
+        import httpx2
 
         self.client.put(
             "/api/v1/asset-accounts/10/metadata",
@@ -538,7 +538,7 @@ class AssetAccountsApiTests(unittest.TestCase):
             ),
             patch(
                 "app.api.v1.asset_accounts.firefly_client.create_voucher_recharge_deposit",
-                new=AsyncMock(side_effect=httpx.ConnectError("Connection refused")),
+                new=AsyncMock(side_effect=httpx2.ConnectError("Connection refused")),
             ),
         ):
             r502 = self.client.post(
@@ -555,7 +555,7 @@ class AssetAccountsApiTests(unittest.TestCase):
                     side_effect=[
                         {"id": "10", "attributes": {"active": True, "current_balance": "10.32"}},
                         {"id": "55", "attributes": {"active": True}},
-                        httpx.ConnectError("Timeout on post-refresh"),
+                        httpx2.ConnectError("Timeout on post-refresh"),
                     ]
                 ),
             ),

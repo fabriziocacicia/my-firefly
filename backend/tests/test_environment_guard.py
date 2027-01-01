@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 
-import httpx
+import httpx2
 import pytest
 from pydantic import ValidationError
 
@@ -43,7 +43,7 @@ def test_settings_ttl_bounds():
 
 def test_firefly_write_blocked_error_hierarchy_and_fields():
     assert issubclass(FireflyWriteBlockedError, Exception)
-    assert not issubclass(FireflyWriteBlockedError, httpx.HTTPError)
+    assert not issubclass(FireflyWriteBlockedError, httpx2.HTTPError)
     assert not issubclass(FireflyWriteBlockedError, RuntimeError)
     assert READ_ONLY_HTTP_METHODS == frozenset({"GET", "HEAD", "OPTIONS"})
 
@@ -135,20 +135,20 @@ def test_firefly_client_write_gate_blocks_mutations_and_logs_without_token(caplo
 
     seen_requests: list[tuple[str, str]] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         seen_requests.append((request.method, request.url.path))
         if request.method == "GET":
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={"data": {"version": "6.1.0"}},
             )
-        return httpx.Response(200, json={"data": {"id": "99"}})
+        return httpx2.Response(200, json={"data": {"id": "99"}})
 
     guard = FireflyWriteGuard(
         app_env_getter=lambda: "dev",
         ttl_minutes_getter=lambda: 15,
     )
-    mock_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    mock_http = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
     client = FireflyClient(
         base_url="http://mock-firefly",
         token="super-secret-firefly-token",
@@ -248,15 +248,15 @@ def test_fastapi_returns_403_json_when_firefly_write_is_blocked(monkeypatch):
         with Session(test_engine) as session:
             yield session
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         if request.method == "GET" and request.url.path == "/api/v1/tags":
-            return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
+            return httpx2.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
         raise AssertionError(f"Unexpected mutating request {request.method} {request.url}")
 
     monkeypatch.setattr(settings, "APP_ENV", "dev")
     firefly_write_guard.reset()
     original_client = firefly_client._client
-    temp_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    temp_client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
     firefly_client._client = temp_client
     firefly_client._attach_write_guard(temp_client)
     app.dependency_overrides[get_session] = override_get_session
@@ -289,11 +289,11 @@ def test_firefly_sync_job_handles_write_blocked_error_cleanly(monkeypatch):
     monkeypatch.setattr(settings, "APP_ENV", "dev")
     firefly_write_guard.reset()
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         raise AssertionError(f"Mutating Firefly request should have been blocked: {request.method}")
 
     original_client = firefly_client._client
-    temp_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    temp_client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
     firefly_client._client = temp_client
     firefly_client._attach_write_guard(temp_client)
 
