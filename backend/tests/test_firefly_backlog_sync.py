@@ -8,7 +8,6 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-import httpx
 import httpx2
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
@@ -92,7 +91,7 @@ class FireflyBacklogSyncTests(unittest.TestCase):
     def use_firefly_transport(self, handler):
         remote = FireflyClient(
             base_url="http://firefly.test", token="test",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         self.enterContext(patch("app.api.v1.firefly_sync.firefly_client", remote))
         self.addCleanup(self.client.portal.call, remote.aclose)
@@ -132,11 +131,11 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             page = int(req.url.params["page"])
             if req.url.path == "/api/v1/transactions":
                 self.assertEqual(req.url.params["start"], "2025-12-26")
-                return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
+                return httpx2.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
             self.assertEqual(req.url.path, "/api/v1/search/transactions")
             calls.append((page, req.url.params["query"]))
             if page == 2 and failure == "http":
-                return httpx.Response(503)
+                return httpx2.Response(503)
             data = ([self.group(55, (551, kind, 1, dest))] if page == 1 else [
                 self.group(55, (552, "withdrawal", 1, 20)),
                 self.group(56, (560, "transfer", 90, 1)),
@@ -149,7 +148,7 @@ class FireflyBacklogSyncTests(unittest.TestCase):
                 del data[-1]["attributes"]["transactions"][0]["source_id"]
             if failure == "bad amount" and page == 2:
                 data[1]["attributes"]["transactions"][0]["amount"] = "n/a"
-            return httpx.Response(200, json={"data": data, "meta": {"pagination": {
+            return httpx2.Response(200, json={"data": data, "meta": {"pagination": {
                 "current_page": page, "total_pages": 2, "total": 5 if failure == "short" else 4,
             }}})
 
@@ -196,14 +195,14 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             path = req.url.path
             if path == "/api/v1/transactions/55":
                 if missing:
-                    return httpx.Response(503)
-                return httpx.Response(200, json={"data": self.group(55, (551, "transfer", 1, 3))})
+                    return httpx2.Response(503)
+                return httpx2.Response(200, json={"data": self.group(55, (551, "transfer", 1, 3))})
             if path == "/api/v1/transactions/56":
-                return httpx.Response(200, json={"data": self.group(56, (561, "transfer", 90, 1),
+                return httpx2.Response(200, json={"data": self.group(56, (561, "transfer", 90, 1),
                                                                      (562, "withdrawal", 1, 20))})
             self.assertIn(path, ["/api/v1/transactions", "/api/v1/accounts/90/transactions"])
             data = ([] if path == "/api/v1/transactions" else [self.group(56, (561, "transfer", 90, 1))])
-            return httpx.Response(200, json={"data": data, "meta": {"pagination": {"total_pages": 1}}})
+            return httpx2.Response(200, json={"data": data, "meta": {"pagination": {"total_pages": 1}}})
         self.use_firefly_transport(handler)
         sync = "/api/v1/firefly-sync/transactions"
         self.assertEqual(self.client.post(sync).json()["status"], "requires_full_sync")
@@ -238,11 +237,11 @@ class FireflyBacklogSyncTests(unittest.TestCase):
 
         def handler(req):
             if req.url.path == "/api/v1/transactions/55":
-                return httpx.Response(404)
+                return httpx2.Response(404)
             if req.url.path == "/api/v1/transactions/56":
-                return httpx.Response(200, json={"data": self.group(56, (561, "transfer", 1, 3))})
+                return httpx2.Response(200, json={"data": self.group(56, (561, "transfer", 1, 3))})
             self.assertIn(req.url.path, ["/api/v1/transactions", "/api/v1/accounts/90/transactions"])
-            return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
+            return httpx2.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
 
         remote = self.use_firefly_transport(handler)
         with patch("app.services.refund_accounts.firefly_client", remote):
@@ -296,14 +295,14 @@ class FireflyBacklogSyncTests(unittest.TestCase):
                     {i.id: i.model_dump() for i in session.exec(select(ReceiptItem))},
                 )
 
-        reread = httpx.Response(503)
+        reread = httpx2.Response(503)
 
         def handler(req):
             self.assertEqual(req.method, "GET")
             if req.url.path == "/api/v1/transactions/56":
                 return reread
             self.assertEqual(req.url.path, "/api/v1/accounts/90/transactions")
-            return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
+            return httpx2.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
 
         remote = self.use_firefly_transport(handler)
         initial = stored()
@@ -315,7 +314,7 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             with Session(self.engine) as session:
                 self.assertEqual(session.get(RefundAccountMapping, 90).history_status, "failed")
 
-            reread = httpx.Response(404)
+            reread = httpx2.Response(404)
             result = self.client.post(url)
         self.assertEqual(result.status_code, 200, result.text)
         splits, prices, links, receipts, items = initial
@@ -361,9 +360,9 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         def handler(req):
             self.assertEqual(req.method, "GET")
             if req.url.path == "/api/v1/transactions/55":
-                return httpx.Response(200, json={"data": remote_group()})
+                return httpx2.Response(200, json={"data": remote_group()})
             self.assertIn(req.url.path, ["/api/v1/transactions", "/api/v1/accounts/90/transactions"])
-            return httpx.Response(200, json={"data": [remote_group()], "meta": {"pagination": {"total_pages": 1}}})
+            return httpx2.Response(200, json={"data": [remote_group()], "meta": {"pagination": {"total_pages": 1}}})
 
         self.use_firefly_transport(handler)
         self.enterContext(patch("app.api.v1.prices.firefly_client.resolve_expense_account_names", return_value={20: "Store"}))
@@ -627,8 +626,8 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         def handler(req):
             self.assertEqual(req.method, "GET")
             if req.url.path == "/api/v1/transactions/55":
-                return httpx.Response(200, json={"data": remote_group()})
-            return httpx.Response(200, json={"data": [remote_group()], "meta": {"pagination": {
+                return httpx2.Response(200, json={"data": remote_group()})
+            return httpx2.Response(200, json={"data": [remote_group()], "meta": {"pagination": {
                 "current_page": 1, "total_pages": 1, "total": 2}}})
 
         self.use_firefly_transport(handler)
@@ -733,8 +732,8 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             for split, amount in zip(group["attributes"]["transactions"], ("30", "10"), strict=True):
                 split.update(date=day.isoformat(), amount=amount)
             if req.url.path == "/api/v1/transactions/55":
-                return httpx.Response(200, json={"data": group})
-            return httpx.Response(200, json={"data": [group], "meta": {"pagination": {
+                return httpx2.Response(200, json={"data": group})
+            return httpx2.Response(200, json={"data": [group], "meta": {"pagination": {
                 "current_page": 1, "total_pages": 1, "total": 2}}})
 
         self.use_firefly_transport(handler)
@@ -1094,8 +1093,8 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             group = self.group(55, *((jid, "transfer" if dest == 90 else "withdrawal", 1, dest)
                                      for jid, dest in zip((551, 552), destinations, strict=True)))
             if req.url.path == "/api/v1/transactions/55":
-                return httpx.Response(200, json={"data": group})
-            return httpx.Response(200, json={"data": [group], "meta": {"pagination": {
+                return httpx2.Response(200, json={"data": group})
+            return httpx2.Response(200, json={"data": [group], "meta": {"pagination": {
                 "current_page": 1, "total_pages": 1, "total": 2}}})
 
         self.use_firefly_transport(handler)
@@ -1323,8 +1322,8 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             for split, amount in zip(group["attributes"]["transactions"], ("7", "8", "3"), strict=True):
                 split.update(description="Mele Rosse Bio", date="2026-01-21", amount=amount)
             if req.url.path == "/api/v1/transactions/55":
-                return httpx.Response(200, json={"data": group})
-            return httpx.Response(200, json={"data": [group], "meta": {"pagination": {
+                return httpx2.Response(200, json={"data": group})
+            return httpx2.Response(200, json={"data": [group], "meta": {"pagination": {
                 "current_page": 1, "total_pages": 1, "total": 3}}})
         self.use_firefly_transport(handler)
         assert_kept(expected, 15)
@@ -2013,8 +2012,8 @@ class FireflyBacklogSyncTests(unittest.TestCase):
 
         def handler(req):
             if req.url.path.startswith("/api/v1/transactions/"):
-                return httpx.Response(404)
-            return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
+                return httpx2.Response(404)
+            return httpx2.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
 
         remote = self.use_firefly_transport(handler)
         self.enterContext(patch("app.services.refund_accounts.firefly_client", remote))
@@ -2260,7 +2259,7 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         def handler(req):
             self.assertEqual(req.method, "GET")
             if req.url.path == "/api/v1/transactions":
-                return httpx.Response(200, json={
+                return httpx2.Response(200, json={
                     "data": [self.group(901, (9011, "withdrawal", 1, 20))],
                     "meta": {"pagination": {"total_pages": 1}},
                 })
@@ -2268,8 +2267,8 @@ class FireflyBacklogSyncTests(unittest.TestCase):
             self.assertIn(gid, (900, 902, 903))
             rereads.append(gid)
             if gid == 903:
-                return httpx.Response(200, json={"data": self.group(903, (9031, "withdrawal", 2, 20))})
-            return httpx.Response(404)
+                return httpx2.Response(200, json={"data": self.group(903, (9031, "withdrawal", 2, 20))})
+            return httpx2.Response(404)
 
         remote = self.use_firefly_transport(handler)
 
@@ -2348,26 +2347,26 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         def handler(req):
             self.assertEqual(req.method, "GET")
             if req.url.path == "/api/v1/transactions/900":
-                if isinstance(response, httpx.HTTPError):
+                if isinstance(response, httpx2.HTTPError):
                     raise response
                 return response
             self.assertEqual(req.url.path, "/api/v1/transactions")
-            return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
+            return httpx2.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
 
         self.use_firefly_transport(handler)
         responses = [
-            ("wrong_group_id", httpx.Response(200, json={"data": self.group(901, (1235, "withdrawal", 1, 20))})),
-            ("missing_data", httpx.Response(200, json={})),
-            ("null_data", httpx.Response(200, json={"data": None})),
-            ("array_body", httpx.Response(200, json=[])),
-            ("null_body", httpx.Response(200, content=b"null")),
-            ("array_data", httpx.Response(200, json={"data": []})),
-            ("scalar_data", httpx.Response(200, json={"data": False})),
-            ("invalid_json", httpx.Response(200, content=b'{"data":')),
-            ("invalid_encoding", httpx.Response(200, content=b"\xff")),
-            ("empty_group", httpx.Response(200, json={"data": self.group(900)})),
-            ("server_error", httpx.Response(503)),
-            ("network_error", httpx.ConnectError("Firefly unavailable")),
+            ("wrong_group_id", httpx2.Response(200, json={"data": self.group(901, (1235, "withdrawal", 1, 20))})),
+            ("missing_data", httpx2.Response(200, json={})),
+            ("null_data", httpx2.Response(200, json={"data": None})),
+            ("array_body", httpx2.Response(200, json=[])),
+            ("null_body", httpx2.Response(200, content=b"null")),
+            ("array_data", httpx2.Response(200, json={"data": []})),
+            ("scalar_data", httpx2.Response(200, json={"data": False})),
+            ("invalid_json", httpx2.Response(200, content=b'{"data":')),
+            ("invalid_encoding", httpx2.Response(200, content=b"\xff")),
+            ("empty_group", httpx2.Response(200, json={"data": self.group(900)})),
+            ("server_error", httpx2.Response(503)),
+            ("network_error", httpx2.ConnectError("Firefly unavailable")),
         ]
         for cached in (True, False):
             if not cached:
@@ -2419,13 +2418,13 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         def handler(req):
             path = req.url.path
             if path == "/api/v1/transactions/900":
-                return httpx.Response(status)
+                return httpx2.Response(status)
             if path == "/api/v1/transactions/901":  # the group survives, journal 1235 was deleted
-                return httpx.Response(200, json={"data": self.group(901, (1236, "transfer", 1, 3))})
+                return httpx2.Response(200, json={"data": self.group(901, (1236, "transfer", 1, 3))})
             if path == "/api/v1/transactions/902":
-                return httpx.Response(404)
+                return httpx2.Response(404)
             self.assertEqual(path, "/api/v1/transactions")
-            return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
+            return httpx2.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
 
         def stored():
             with Session(self.engine) as session:
@@ -2528,11 +2527,11 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         def handler(req):
             self.assertEqual(req.method, "GET")
             if req.url.path == "/api/v1/transactions":
-                return httpx.Response(200, json={"data": [
+                return httpx2.Response(200, json={"data": [
                     self.group(901, (9011, "withdrawal", 1, 20)), self.group(906, (9061, "withdrawal", 1, 20)),
                 ], "meta": {"pagination": {"total_pages": 1}}})
             rereads.append(int(req.url.path.rsplit("/", 1)[1]))
-            return httpx.Response(404)
+            return httpx2.Response(404)
 
         self.use_firefly_transport(handler)
         initial = self.receipt_data()
@@ -2591,16 +2590,16 @@ class FireflyBacklogSyncTests(unittest.TestCase):
 
         def handler(req):
             if req.method == "POST":
-                return httpx.Response(200, json={"data": self.group(950)})
+                return httpx2.Response(200, json={"data": self.group(950)})
             if req.url.path == "/api/v1/transactions":
-                return httpx.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
+                return httpx2.Response(200, json={"data": [], "meta": {"pagination": {"total_pages": 1}}})
             gid = int(req.url.path.rsplit("/", 1)[1])
             if gid not in groups:
-                return httpx.Response(404)
+                return httpx2.Response(404)
             if req.method == "DELETE":
                 groups.remove(gid)
-                raise httpx.ReadTimeout("Firefly deleted the group, its answer was lost", request=req)
-            return httpx.Response(200, json={"data": self.group(gid)})
+                raise httpx2.ReadTimeout("Firefly deleted the group, its answer was lost", request=req)
+            return httpx2.Response(200, json={"data": self.group(gid)})
 
         remote = self.use_firefly_transport(handler)
         self.enterContext(patch("app.api.v1.receipts.firefly_client", remote))
@@ -2650,10 +2649,10 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         def handler(req):
             self.assertEqual(req.method, "GET")
             if req.url.path == "/api/v1/transactions":
-                return httpx.Response(200, json={"data": [self.group(913, (9131, "withdrawal", 1, 20))],
+                return httpx2.Response(200, json={"data": [self.group(913, (9131, "withdrawal", 1, 20))],
                                                  "meta": {"pagination": {"total_pages": 1}}})
             self.assertIn(req.url.path, [f"/api/v1/transactions/{gid}" for gid in (910, 911, 912)])
-            return httpx.Response(404)
+            return httpx2.Response(404)
 
         self.use_firefly_transport(handler)
         with self.assertLogs("app.services.firefly_deletions", "WARNING") as logs:
@@ -2693,10 +2692,10 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         def handler(req):
             self.assertEqual(req.method, "GET")
             if req.url.path == "/api/v1/transactions":
-                return httpx.Response(200, json={"data": listed, "meta": {"pagination": {"total_pages": 1}}})
+                return httpx2.Response(200, json={"data": listed, "meta": {"pagination": {"total_pages": 1}}})
             group_reads.append(req.url.path)
             if req.url.path == "/api/v1/transactions/900":
-                return httpx.Response(404)
+                return httpx2.Response(404)
             self.assertEqual(req.url.path, "/api/v1/transactions/901")
             return reread
 
@@ -2713,8 +2712,8 @@ class FireflyBacklogSyncTests(unittest.TestCase):
         nameless = self.group(901, (9011, "withdrawal", 1, 20))
         nameless["attributes"]["transactions"][0]["description"] = " "
         for case, reread, listed in [
-            ("5xx after a 404", httpx.Response(503), []),
-            ("malformed group after a 404", httpx.Response(200, json={"data": None}), []),
+            ("5xx after a 404", httpx2.Response(503), []),
+            ("malformed group after a 404", httpx2.Response(200, json={"data": None}), []),
             ("cache validation error", None, [nameless]),
         ]:
             with self.subTest(case):
@@ -3186,8 +3185,8 @@ class FireflyBacklogSyncTests(unittest.TestCase):
 
         async def mock_put_tx(tx_id, payload):
             if tx_id == 91:
-                req = httpx.Request("PUT", f"http://firefly/api/v1/transactions/{tx_id}")
-                resp = httpx.Response(
+                req = httpx2.Request("PUT", f"http://firefly/api/v1/transactions/{tx_id}")
+                resp = httpx2.Response(
                     422,
                     request=req,
                     json={
@@ -3195,7 +3194,7 @@ class FireflyBacklogSyncTests(unittest.TestCase):
                         "errors": {"transactions.0.description": ["Too long."]},
                     },
                 )
-                raise httpx.HTTPStatusError("422", request=req, response=resp)
+                raise httpx2.HTTPStatusError("422", request=req, response=resp)
             captured_puts.append((tx_id, payload))
             return {"data": {"id": str(tx_id)}}
 
@@ -3236,10 +3235,10 @@ class FireflyBacklogSyncTests(unittest.TestCase):
 
         def handler(req):
             if req.method == "GET" and req.url.path == "/api/v1/transactions/900":
-                return httpx.Response(200, json={"data": None})
+                return httpx2.Response(200, json={"data": None})
             self.assertEqual(req.url.path, "/api/v1/transactions/901")
             self.assertIn(req.method, ("GET", "PUT"))
-            return httpx.Response(200, json={"data": self.group(901, (1235, "withdrawal", 1, 20))})
+            return httpx2.Response(200, json={"data": self.group(901, (1235, "withdrawal", 1, 20))})
 
         remote = self.use_firefly_transport(handler)
         self.enterContext(patch("app.services.firefly_sync_jobs.firefly_client", remote))

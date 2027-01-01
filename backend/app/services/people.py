@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional, Sequence
 
-import httpx
+import httpx2
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
@@ -64,7 +64,7 @@ async def resolve_firefly_account_currency(
         account = await firefly_client.get_account_by_id(
             firefly_account_id, expected_type=expected_type
         )
-    except (httpx.HTTPError, ValueError) as exc:
+    except (httpx2.HTTPError, ValueError) as exc:
         raise HTTPException(
             status_code=502, detail=f"Unable to validate Firefly account: {exc}"
         ) from exc
@@ -701,7 +701,7 @@ async def suggest_people_from_firefly(session: Session) -> list[dict[str, Any]]:
             firefly_client.get_all_liability_accounts(),
             firefly_client.get_all_revenue_accounts(),
         )
-    except (httpx.HTTPError, RuntimeError, ValueError) as exc:
+    except (httpx2.HTTPError, RuntimeError, ValueError) as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Unable to fetch Firefly accounts for suggestions: {exc}",

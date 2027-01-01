@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time as dt_time, timezone
 from typing import Any, Literal, Optional, Sequence
 
-import httpx
+import httpx2
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
@@ -242,7 +242,7 @@ async def _validate_firefly_account(
         account = await firefly_client.get_account_by_id(
             account_id, expected_type=expected_type
         )
-    except (httpx.HTTPError, ValueError) as exc:
+    except (httpx2.HTTPError, ValueError) as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Unable to validate Firefly {expected_type} account #{account_id}: {exc}",
@@ -270,7 +270,7 @@ async def _validate_firefly_account(
 async def _validate_firefly_bill(bill_id: int) -> dict[str, Any]:
     try:
         bill = await firefly_client.get_bill_by_id(bill_id)
-    except (httpx.HTTPError, ValueError) as exc:
+    except (httpx2.HTTPError, ValueError) as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Unable to validate Firefly bill #{bill_id}: {exc}",
@@ -670,7 +670,7 @@ async def enrich_subscriptions(
                         lookups["expense"][target_id] = result
                 elif isinstance(result, list):
                     lookups[kind].update(_index_firefly_objects(result))
-        except (httpx.HTTPError, ValueError, RuntimeError) as exc:
+        except (httpx2.HTTPError, ValueError, RuntimeError) as exc:
             logger.warning("Failed to enrich shared subscriptions from Firefly: %s", exc)
             firefly_enriched = False
 
@@ -807,7 +807,7 @@ async def find_duplicate_transactions(
             page=1,
             limit=25,
         )
-    except (httpx.HTTPError, ValueError, RuntimeError) as exc:
+    except (httpx2.HTTPError, ValueError, RuntimeError) as exc:
         if strict:
             raise HTTPException(
                 status_code=502,
@@ -900,7 +900,7 @@ async def _resolve_account_name_best_effort(
             name = _attrs(account).get("name")
             if name:
                 return str(name)
-    except (httpx.HTTPError, ValueError, RuntimeError):
+    except (httpx2.HTTPError, ValueError, RuntimeError):
         pass
     return f"Account #{account_id}"
 
@@ -1212,7 +1212,7 @@ async def execute_subscription_plan(
         payload = build_firefly_transaction_payload(plan, group)
         try:
             resp = await firefly_client.create_transaction(payload)
-        except (httpx.HTTPError, ValueError, RuntimeError) as exc:
+        except (httpx2.HTTPError, ValueError, RuntimeError) as exc:
             if idx > 0 and created_summaries:
                 first_id = created_summaries[0].firefly_transaction_id
                 first_ref = (

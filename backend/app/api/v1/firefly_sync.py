@@ -4,7 +4,7 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 from typing import List, Literal, Optional
 
-import httpx
+import httpx2
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -211,7 +211,7 @@ async def sync_firefly_transactions(
             incoming, deleted = await read_sync_journals(
                 firefly_client, session, full=mode == "full", start=start_param, cursor=cursor, mappings=mappings
             )
-        except (httpx.HTTPError, RuntimeError) as exc:
+        except (httpx2.HTTPError, RuntimeError) as exc:
             raise HTTPException(
                 status_code=502,
                 detail=f"Unable to complete Firefly III transaction sync: {exc}",

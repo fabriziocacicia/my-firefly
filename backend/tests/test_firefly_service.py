@@ -1,7 +1,7 @@
 import unittest
 from datetime import date
 
-import httpx
+import httpx2
 from app.services.firefly import FireflyClient
 
 
@@ -9,10 +9,10 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_search_expense_accounts_calls_search_endpoint(self):
         called = {}
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             called["url"] = str(request.url)
             called["params"] = dict(request.url.params)
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={
                     "data": [
@@ -25,7 +25,7 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             results = await client.search_expense_accounts(query="Lidl", limit=10)
@@ -39,9 +39,9 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
             await client.aclose()
 
     async def test_get_expense_account_found_and_not_found(self):
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             if "/api/v1/accounts/15" in str(request.url):
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": {
@@ -54,12 +54,12 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
                         }
                     },
                 )
-            return httpx.Response(404, json={"message": "Not found"})
+            return httpx2.Response(404, json={"message": "Not found"})
 
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             account = await client.get_expense_account(15)
@@ -72,9 +72,9 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
             await client.aclose()
 
     async def test_get_expense_account_rejects_non_expense_type(self):
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             if "/api/v1/accounts/99" in str(request.url):
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": {
@@ -87,12 +87,12 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
                         }
                     },
                 )
-            return httpx.Response(404)
+            return httpx2.Response(404)
 
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             non_expense = await client.get_expense_account(99)
@@ -103,11 +103,11 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_resolve_expense_account_names_caching(self):
         call_count = 0
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             nonlocal call_count
             call_count += 1
             if "/api/v1/accounts/20" in str(request.url):
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": {
@@ -119,12 +119,12 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
                         }
                     },
                 )
-            return httpx.Response(404)
+            return httpx2.Response(404)
 
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             names1 = await client.resolve_expense_account_names({20})
@@ -141,12 +141,12 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_resolve_expense_account_names_transient_error_not_cached(self):
         attempts = 0
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             nonlocal attempts
             attempts += 1
             if attempts == 1:
-                raise httpx.ConnectError("Network dropped")
-            return httpx.Response(
+                raise httpx2.ConnectError("Network dropped")
+            return httpx2.Response(
                 200,
                 json={
                     "data": {
@@ -159,7 +159,7 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             # First attempt fails with network error: returns fallback but does not cache
@@ -175,13 +175,13 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
             await client.aclose()
 
     async def test_resolve_expense_account_names_deleted_fallback(self):
-        def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(404, json={"message": "Not found"})
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(404, json={"message": "Not found"})
 
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             names = await client.resolve_expense_account_names({88})
@@ -192,11 +192,11 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_resolve_expense_account_names_sweep_for_large_sets(self):
         sweep_called = False
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             nonlocal sweep_called
             if "/api/v1/accounts" in str(request.url) and "type=expense" in str(request.url):
                 sweep_called = True
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": [
@@ -206,12 +206,12 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
                         "meta": {"pagination": {"total_pages": 1}},
                     },
                 )
-            return httpx.Response(404)
+            return httpx2.Response(404)
 
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             requested_ids = {1, 2, 3, 4, 5, 6, 7}
@@ -225,9 +225,9 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
             await client.aclose()
 
     async def test_get_all_revenue_accounts_and_account_by_type(self):
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             if "/api/v1/accounts?" in str(request.url) and "type=revenue" in str(request.url):
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": [{"id": "40", "attributes": {"name": "Employer Corp", "type": "revenue"}}],
@@ -235,16 +235,16 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
                     },
                 )
             if "/api/v1/accounts/40" in str(request.url):
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={"data": {"id": "40", "attributes": {"name": "Employer Corp", "type": "revenue", "active": True}}},
                 )
-            return httpx.Response(404)
+            return httpx2.Response(404)
 
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             revenues = await client.get_all_revenue_accounts()
@@ -261,11 +261,11 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_get_all_liability_accounts_fetches_every_page(self):
         requests = []
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             requests.append(dict(request.url.params))
             page = request.url.params["page"]
             account_id = "90" if page == "1" else "91"
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={
                     "data": [
@@ -281,7 +281,7 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             accounts = await client.get_all_liability_accounts()
@@ -297,11 +297,11 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_get_all_transactions_for_account_includes_all_types_and_pages(self):
         requests = []
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             requests.append((request.url.path, dict(request.url.params)))
             page = request.url.params["page"]
             journal_id = "901" if page == "1" else "902"
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={
                     "data": [
@@ -326,7 +326,7 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             transactions = await client.get_all_transactions_for_account(90)
@@ -367,10 +367,10 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_get_all_complete_transactions_for_account_fetches_full_groups_once(self):
         requests = []
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             requests.append(request.url.path)
             if request.url.path == "/api/v1/accounts/90/transactions":
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": [
@@ -395,7 +395,7 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
                     },
                 )
             if request.url.path == "/api/v1/transactions/55":
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": {
@@ -410,12 +410,12 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
                         }
                     },
                 )
-            return httpx.Response(404)
+            return httpx2.Response(404)
 
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             transactions = await client.get_all_complete_transactions_for_account(90)
@@ -436,21 +436,21 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
             await client.aclose()
 
     async def test_get_all_complete_transactions_for_account_fails_if_group_is_missing(self):
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             if request.url.path == "/api/v1/accounts/90/transactions":
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": [{"id": "55", "attributes": {"transactions": []}}],
                         "meta": {"pagination": {"total_pages": 1}},
                     },
                 )
-            return httpx.Response(404, json={"message": "Not found"})
+            return httpx2.Response(404, json={"message": "Not found"})
 
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             with self.assertRaisesRegex(RuntimeError, "transaction group 55 was not found"):
@@ -459,20 +459,20 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
             await client.aclose()
 
     async def test_get_all_complete_transactions_for_account_rejects_incomplete_group(self):
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             if request.url.path == "/api/v1/accounts/90/transactions":
                 transactions = [
                     {"transaction_journal_id": "551"},
                     {"transaction_journal_id": "552"},
                 ]
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": [{"id": "55", "attributes": {"transactions": transactions}}],
                         "meta": {"pagination": {"total_pages": 1}},
                     },
                 )
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={
                     "data": {
@@ -485,7 +485,7 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             with self.assertRaisesRegex(
@@ -498,11 +498,11 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_get_all_transactions_updated_after_uses_search_and_keeps_split_ids(self):
         requests = []
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             requests.append((request.url.path, dict(request.url.params)))
             page = request.url.params["page"]
             journal_id = "901" if page == "1" else "902"
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={
                     "data": [
@@ -527,7 +527,7 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             transactions = await client.get_all_transactions_updated_after(
@@ -585,9 +585,9 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(
-                transport=httpx.MockTransport(
-                    lambda request: httpx.Response(
+            client=httpx2.AsyncClient(
+                transport=httpx2.MockTransport(
+                    lambda request: httpx2.Response(
                         200,
                         json={
                             "data": [],
@@ -608,8 +608,8 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
             await client.aclose()
 
     async def test_new_paginated_reads_raise_instead_of_returning_partial_data(self):
-        def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
                 200,
                 json={
                     "data": [{"id": "first-page"}],
@@ -620,7 +620,7 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             with self.assertRaisesRegex(RuntimeError, "exceeds maximum"):
@@ -635,9 +635,9 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
             await client.aclose()
 
     async def test_paginated_reads_raise_on_empty_page_before_end(self):
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             page = request.url.params["page"]
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={
                     "data": [{"id": "first-page"}] if page == "1" else [],
@@ -648,7 +648,7 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             with self.assertRaisesRegex(RuntimeError, "empty page 2 of 2"):
@@ -660,8 +660,8 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
         body = {"data": [{"id": "1", "attributes": {"transactions": [
             {"transaction_journal_id": "11"}, {"transaction_journal_id": "12"},
         ]}}], "meta": {"pagination": {"total_pages": 1, "total": 3}}}
-        async with httpx.AsyncClient(transport=httpx.MockTransport(
-            lambda req: httpx.Response(200, json=body)
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(
+            lambda req: httpx2.Response(200, json=body)
         )) as transport:
             client = FireflyClient(base_url="http://firefly.test", token="test", client=transport)
             with self.assertRaisesRegex(RuntimeError, "journal count"):
@@ -670,24 +670,24 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await client.get_all_transactions(), body["data"])
 
     async def test_paginated_reads_propagate_http_errors(self):
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             if request.url.params["page"] == "1":
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": [{"id": "first-page"}],
                         "meta": {"pagination": {"total_pages": 2}},
                     },
                 )
-            return httpx.Response(503, json={"message": "Firefly unavailable"})
+            return httpx2.Response(503, json={"message": "Firefly unavailable"})
 
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
-            with self.assertRaises(httpx.HTTPStatusError):
+            with self.assertRaises(httpx2.HTTPStatusError):
                 await client.get_all_transactions_updated_after(date(2026, 11, 30))
         finally:
             await client.aclose()
@@ -698,15 +698,15 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
 
         captured = {}
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             captured["url"] = str(request.url)
             captured["body"] = json_mod.loads(request.content.decode("utf-8"))
-            return httpx.Response(200, json={"data": {"id": "777"}})
+            return httpx2.Response(200, json={"data": {"id": "777"}})
 
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             resp = await client.create_voucher_recharge_deposit(
@@ -736,19 +736,19 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
 
         captured = {}
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             url = str(request.url)
             if "/api/v1/categories" in url:
                 page = request.url.params.get("page", "1")
                 if page == "1":
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         json={
                             "data": [{"id": "1", "attributes": {"name": "Groceries"}}],
                             "meta": {"pagination": {"total_pages": 2}},
                         },
                     )
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": [{"id": "2", "attributes": {"name": "Utilities"}}],
@@ -756,7 +756,7 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
                     },
                 )
             if request.method == "GET" and "/api/v1/tags" in url:
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": [{"id": "11", "attributes": {"tag": "Mele"}}],
@@ -765,16 +765,16 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
                 )
             if request.method == "POST" and "/api/v1/tags" in url:
                 captured["tag_body"] = json_mod.loads(request.content.decode("utf-8"))
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={"data": {"id": "12", "attributes": {"tag": "Bio"}}},
                 )
-            return httpx.Response(404)
+            return httpx2.Response(404)
 
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             cats = await client.get_all_categories()
@@ -794,10 +794,10 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
 
         captured = {}
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             url = str(request.url)
             if request.method == "GET" and "/api/v1/transactions/55" in url:
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": {
@@ -813,22 +813,22 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
                 )
             if request.method == "PUT" and "/api/v1/transactions/55" in url:
                 captured["put_body"] = json_mod.loads(request.content.decode("utf-8"))
-                return httpx.Response(200, json={"data": {"id": "55"}})
+                return httpx2.Response(200, json={"data": {"id": "55"}})
             if request.method == "GET" and "/api/v1/transactions" in url:
                 captured["tx_params"] = dict(request.url.params)
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": [{"id": "55", "attributes": {"transactions": []}}],
                         "meta": {"pagination": {"total_pages": 1}},
                     },
                 )
-            return httpx.Response(404)
+            return httpx2.Response(404)
 
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             txs = await client.get_all_transactions(tx_type="withdrawal", start="2026-11-01")
@@ -848,20 +848,20 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_get_default_currency_code_normalizes_and_caches(self):
         calls = 0
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             nonlocal calls
             if request.method == "GET" and "/api/v1/currencies/default" in str(request.url):
                 calls += 1
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={"data": {"id": "8", "attributes": {"code": " usd "}}},
                 )
-            return httpx.Response(404)
+            return httpx2.Response(404)
 
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             first = await client.get_default_currency_code()
@@ -875,21 +875,21 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_get_default_currency_code_falls_back_to_eur_without_caching_failure(self):
         attempts = 0
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             nonlocal attempts
             if request.method == "GET" and "/api/v1/currencies/default" in str(request.url):
                 attempts += 1
                 if attempts == 1:
-                    return httpx.Response(404)
+                    return httpx2.Response(404)
                 if attempts == 2:
-                    return httpx.Response(200, json={"data": {"attributes": {"code": "   "}}})
-                return httpx.Response(200, json={"data": {"attributes": {"code": "gbp"}}})
-            return httpx.Response(404)
+                    return httpx2.Response(200, json={"data": {"attributes": {"code": "   "}}})
+                return httpx2.Response(200, json={"data": {"attributes": {"code": "gbp"}}})
+            return httpx2.Response(404)
 
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             self.assertEqual(await client.get_default_currency_code(), "EUR")
@@ -907,16 +907,16 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
         ]
         idx = 0
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             nonlocal idx
             body = payloads[idx]
             idx += 1
-            return httpx.Response(200, json=body)
+            return httpx2.Response(200, json=body)
 
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             for _ in payloads:
@@ -925,10 +925,10 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
             await client.aclose()
 
     async def test_get_all_bills_paginates_and_get_bill_by_id(self):
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             url = str(request.url)
             if "/api/v1/bills/10" in url:
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": {
@@ -938,11 +938,11 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
                     },
                 )
             if "/api/v1/bills/999" in url:
-                return httpx.Response(404)
+                return httpx2.Response(404)
             if "/api/v1/bills" in url:
                 page = int(request.url.params.get("page", "1"))
                 if page == 1:
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         json={
                             "data": [
@@ -951,7 +951,7 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
                             "meta": {"pagination": {"total_pages": 2, "current_page": 1}},
                         },
                     )
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json={
                         "data": [
@@ -960,12 +960,12 @@ class FireflyServiceTests(unittest.IsolatedAsyncioTestCase):
                         "meta": {"pagination": {"total_pages": 2, "current_page": 2}},
                     },
                 )
-            return httpx.Response(404)
+            return httpx2.Response(404)
 
         client = FireflyClient(
             base_url="http://mock-firefly",
             token="mock-token",
-            client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
         )
         try:
             bills = await client.get_all_bills()

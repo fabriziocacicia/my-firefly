@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 import alembic.config
 import filetype
-import httpx
+import httpx2
 import pillow_heif
 from alembic import command
 from fastapi.testclient import TestClient
@@ -733,7 +733,7 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
 
         with (
             patch("app.api.v1.receipts.firefly_client.get_all_asset_accounts", return_value=[{"id": "1"}]),
-            patch("app.api.v1.receipts.firefly_client.delete_transaction", side_effect=httpx.ConnectError("timeout")),
+            patch("app.api.v1.receipts.firefly_client.delete_transaction", side_effect=httpx2.ConnectError("timeout")),
             patch("app.api.v1.receipts.firefly_client.create_transaction") as create_again,
         ):
             res = self.client.post(push_url, json={"force": True})
@@ -829,7 +829,7 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
         def voucher_only(group_id, payload):
             if payload["transactions"][0]["source_id"] == "2":
                 return echoed_group(group_id, payload)
-            raise httpx.ConnectError("Firefly timeout on Tx2")
+            raise httpx2.ConnectError("Firefly timeout on Tx2")
 
         # Scenario A: Tx1 succeeds, Tx2 fails, rollback succeeds
         with (
@@ -860,7 +860,7 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
             ),
             patch(
                 "app.api.v1.receipts.firefly_client.delete_transaction",
-                AsyncMock(side_effect=httpx.ConnectError("Delete failed")),
+                AsyncMock(side_effect=httpx2.ConnectError("Delete failed")),
             ),
         ):
             partial_fail = self.client.post(f"/api/v1/receipts/{receipt_id}/push-to-firefly")
@@ -1235,13 +1235,13 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
                 AsyncMock(
                     side_effect=[
                         {"data": {"id": "3001"}},
-                        httpx.ConnectError("Tx2 timeout"),
+                        httpx2.ConnectError("Tx2 timeout"),
                     ]
                 ),
             ),
             patch(
                 "app.api.v1.receipts.firefly_client.delete_transaction",
-                AsyncMock(side_effect=httpx.ConnectError("Delete failed")),
+                AsyncMock(side_effect=httpx2.ConnectError("Delete failed")),
             ),
         ):
             partial = self.client.post(f"/api/v1/receipts/{receipt_id}/push-to-firefly")
@@ -1323,7 +1323,7 @@ class ReceiptsApiAndMigrationTests(unittest.TestCase):
     def test_company_assignment_firefly_502(self):
         with patch(
             "app.api.v1.companies.firefly_client.get_expense_account",
-            AsyncMock(side_effect=httpx.ConnectError("Firefly unreachable")),
+            AsyncMock(side_effect=httpx2.ConnectError("Firefly unreachable")),
         ):
             res = self.client.put(
                 "/api/v1/companies/accounts/101/company",

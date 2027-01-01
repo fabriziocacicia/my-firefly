@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import AsyncMock, patch
 
-import httpx
+import httpx2
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
@@ -310,7 +310,7 @@ class PeopleApiAndServiceTests(unittest.TestCase):
         # Firefly transport error -> 502
         with patch(
             "app.services.people.firefly_client.get_account_by_id",
-            new=AsyncMock(side_effect=httpx.ConnectError("offline")),
+            new=AsyncMock(side_effect=httpx2.ConnectError("offline")),
         ):
             r_err = self.client.post(
                 f"/api/v1/people/{martina['id']}/accounts",
@@ -472,7 +472,7 @@ class PeopleApiAndServiceTests(unittest.TestCase):
 
         with patch(
             "app.services.people.firefly_client.get_all_liability_accounts",
-            new=AsyncMock(side_effect=httpx.ConnectError("Firefly down")),
+            new=AsyncMock(side_effect=httpx2.ConnectError("Firefly down")),
         ):
             res = self.client.get("/api/v1/people")
             self.assertEqual(res.status_code, 200)
@@ -851,7 +851,7 @@ class PeopleApiAndServiceTests(unittest.TestCase):
     def test_smart_suggest_returns_502_when_firefly_unreachable(self):
         with patch(
             "app.services.people.firefly_client.get_all_expense_accounts",
-            new=AsyncMock(side_effect=httpx.ConnectError("offline")),
+            new=AsyncMock(side_effect=httpx2.ConnectError("offline")),
         ):
             res = self.client.get("/api/v1/people/suggestions")
             self.assertEqual(res.status_code, 502)

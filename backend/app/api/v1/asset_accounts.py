@@ -1,7 +1,7 @@
 from datetime import date, datetime, time, timezone
 from typing import Optional
 
-import httpx
+import httpx2
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlmodel import Session
@@ -140,8 +140,8 @@ def update_asset_account_metadata(
     return _build_metadata_response(account_id, meta)
 
 
-def _format_firefly_http_error(prefix: str, exc: httpx.HTTPError) -> str:
-    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+def _format_firefly_http_error(prefix: str, exc: httpx2.HTTPError) -> str:
+    if isinstance(exc, httpx2.HTTPStatusError) and exc.response is not None:
         snippet = exc.response.text.strip().replace("\n", " ")[:300]
         if snippet:
             return f"{prefix}: HTTP {exc.response.status_code} ({snippet})"
@@ -185,7 +185,7 @@ async def recharge_meal_vouchers(
         revenue_acc = await firefly_client.get_account_by_id(
             revenue_account_id, expected_type="revenue"
         )
-    except httpx.HTTPError as exc:
+    except httpx2.HTTPError as exc:
         raise HTTPException(
             status_code=502,
             detail=_format_firefly_http_error(
@@ -239,7 +239,7 @@ async def recharge_meal_vouchers(
             tags=["Meal Voucher"],
             notes=payload.notes,
         )
-    except httpx.HTTPError as exc:
+    except httpx2.HTTPError as exc:
         raise HTTPException(
             status_code=502,
             detail=_format_firefly_http_error(
@@ -259,7 +259,7 @@ async def recharge_meal_vouchers(
             refreshed_balance = refreshed.get("attributes", {}).get(
                 "current_balance", refreshed_balance
             )
-    except httpx.HTTPError:
+    except httpx2.HTTPError:
         fallback_cents = to_cents(refreshed_balance) + amount_cents
         refreshed_balance = f"{fallback_cents / 100:.2f}"
 

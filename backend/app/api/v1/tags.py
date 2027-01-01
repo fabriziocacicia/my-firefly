@@ -1,6 +1,6 @@
 import json
 from typing import List, Literal
-import httpx
+import httpx2
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import selectinload
@@ -92,7 +92,7 @@ async def sync_firefly_tags(session: Session = Depends(get_session)):
     """
     try:
         raw_ff_tags = await firefly_client.get_all_tags()
-    except httpx.HTTPError as exc:
+    except httpx2.HTTPError as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Unable to reach Firefly III to sync tags: {exc}",
@@ -189,7 +189,7 @@ async def create_tag(tag_in: TagCreate, session: Session = Depends(get_session))
                         detail="Firefly III returned an unexpected response when creating the tag.",
                     )
                 ff_id, ff_name = pair
-        except httpx.HTTPError as exc:
+        except httpx2.HTTPError as exc:
             raise HTTPException(
                 status_code=502,
                 detail=f"Unable to create tag in Firefly III: {exc}",

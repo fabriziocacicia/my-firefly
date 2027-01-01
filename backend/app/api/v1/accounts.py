@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import Optional, List, Literal
-import httpx
+import httpx2
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
@@ -84,7 +84,7 @@ async def _validate_refund_accounts(liability_account_id: int, store_account_id:
         store = await firefly_client.get_account_by_id(
             store_account_id, expected_type="expense"
         )
-    except httpx.HTTPError as exc:
+    except httpx2.HTTPError as exc:
         raise HTTPException(
             status_code=502, detail=f"Unable to validate Firefly accounts: {exc}"
         ) from exc

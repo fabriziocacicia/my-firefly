@@ -8,7 +8,7 @@ from typing import List, Optional
 from uuid import uuid4
 
 import filetype
-import httpx
+import httpx2
 import pillow_heif
 from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
@@ -261,7 +261,7 @@ async def create_receipt(
         account_data = await firefly_client.get_expense_account(
             receipt_in.firefly_account_id
         )
-    except httpx.HTTPError as exc:
+    except httpx2.HTTPError as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Unable to reach Firefly III to validate expense account: {exc}",
@@ -577,7 +577,7 @@ async def _validate_firefly_accounts(
         expense_acc = await firefly_client.get_expense_account(
             receipt.firefly_account_id
         )
-    except httpx.HTTPError as exc:
+    except httpx2.HTTPError as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Unable to reach Firefly III to validate expense account: {exc}",
@@ -600,7 +600,7 @@ async def _validate_firefly_accounts(
     # 2. Validate asset accounts
     try:
         asset_accounts = await firefly_client.get_all_asset_accounts()
-    except httpx.HTTPError as exc:
+    except httpx2.HTTPError as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Unable to reach Firefly III to validate asset accounts: {exc}",
@@ -684,7 +684,7 @@ async def _discard_pushed_part(session: Session, receipt: Receipt, *, voucher: b
         session.commit()
     try:
         await firefly_client.delete_transaction(tx_id)
-    except httpx.HTTPStatusError as exc:
+    except httpx2.HTTPStatusError as exc:
         if exc.response.status_code != 404:
             raise
     if voucher:
@@ -742,7 +742,7 @@ async def push_receipt_to_firefly(
         try:
             await _discard_pushed_part(session, receipt, voucher=False)
             await _discard_pushed_part(session, receipt, voucher=True)
-        except httpx.HTTPError as exc:
+        except httpx2.HTTPError as exc:
             raise HTTPException(502, f"Could not remove previous Firefly transaction: {exc}") from exc
 
     first_splits, remainder_splits = receipt_payment_parts(receipt)
@@ -780,7 +780,7 @@ async def push_receipt_to_firefly(
         assert source_id is not None
         try:
             await push_part(first_splits, source_id, voucher=voucher)
-        except httpx.HTTPError as exc:
+        except httpx2.HTTPError as exc:
             raise HTTPException(
                 status_code=502,
                 detail=f"Failed to push transaction to Firefly III: {exc}",
@@ -792,7 +792,7 @@ async def push_receipt_to_firefly(
     if not partial_voucher_only:
         try:
             await push_part(first_splits, receipt.voucher_account_id, voucher=True)
-        except httpx.HTTPError as exc:
+        except httpx2.HTTPError as exc:
             raise HTTPException(
                 status_code=502,
                 detail=f"Failed to push voucher transaction to Firefly III: {exc}",
@@ -800,11 +800,11 @@ async def push_receipt_to_firefly(
 
     try:
         await push_part(remainder_splits, receipt.source_account_id, voucher=False)
-    except httpx.HTTPError as exc:
+    except httpx2.HTTPError as exc:
         if not partial_voucher_only:
             try:
                 await _discard_pushed_part(session, receipt, voucher=True)
-            except httpx.HTTPError as rollback_error:
+            except httpx2.HTTPError as rollback_error:
                 raise HTTPException(502, f"Card push failed ({exc}); could not roll back voucher: {rollback_error}") from rollback_error
         raise HTTPException(
             status_code=502,

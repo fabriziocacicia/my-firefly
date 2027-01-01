@@ -20,7 +20,7 @@ MANIFESTS = {
     "backend/pyproject.toml": '[project]\nname = "firefly-companion-backend"\nversion = "1.0.0"\n',
     "backend/uv.lock": (
         'version = 1\n\n[[package]]\nname = "firefly-companion-backend"\nversion = "1.0.0"\n\n'
-        '[[package]]\nname = "httpx"\nversion = "0.28.0"\n'
+        '[[package]]\nname = "httpx2"\nversion = "2.18.0"\n'
     ),
     "frontend/package.json": '{\n  "name": "frontend",\n  "version": "1.0.0"\n}\n',
 }
@@ -113,7 +113,7 @@ def test_manual_version_edit_fails(repo: Path, path: str):
 
 def test_manifest_changes_that_keep_the_version_pass(repo: Path):
     lock = repo / "backend/uv.lock"
-    lock.write_text(lock.read_text().replace("0.28.0", "0.28.1"))
+    lock.write_text(lock.read_text().replace("2.18.0", "2.18.1"))
     result = policy(repo)
     assert result.returncode == 0, result.stderr
 

@@ -2,7 +2,7 @@ import unittest
 from datetime import date
 from unittest.mock import AsyncMock, patch
 
-import httpx
+import httpx2
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
@@ -404,7 +404,7 @@ class SharedSubscriptionMathAndConfigTests(unittest.IsolatedAsyncioTestCase):
         # Firefly outage during config save -> 502
         with patch(
             "app.services.shared_subscriptions.firefly_client.get_account_by_id",
-            new=AsyncMock(side_effect=httpx.ConnectError("offline")),
+            new=AsyncMock(side_effect=httpx2.ConnectError("offline")),
         ):
             with Session(self.engine) as session:
                 with self.assertRaises(HTTPException) as ctx_502:
@@ -584,7 +584,7 @@ class SharedSubscriptionApiTests(unittest.TestCase):
 
         with patch(
             "app.services.shared_subscriptions.firefly_client.get_account_by_id",
-            new=AsyncMock(side_effect=httpx.ConnectError("offline")),
+            new=AsyncMock(side_effect=httpx2.ConnectError("offline")),
         ):
             offline = self.client.get("/api/v1/shared-subscriptions/spotify")
             self.assertEqual(offline.status_code, 200)
@@ -861,7 +861,7 @@ class SharedSubscriptionApiTests(unittest.TestCase):
         async def partial_fail(payload):
             if payload["transactions"][0]["source_id"] == "62":
                 return {"data": {"id": "701"}}
-            raise httpx.ConnectError("card post timeout")
+            raise httpx2.ConnectError("card post timeout")
 
         with self._mock_firefly(create_side_effect=partial_fail):
             pfail = self.client.post(
@@ -1124,7 +1124,7 @@ class SharedSubscriptionApiTests(unittest.TestCase):
         with self._mock_firefly():
             with patch(
                 "app.services.shared_subscriptions.firefly_client.search_transactions",
-                new=AsyncMock(side_effect=httpx.ConnectError("search down")),
+                new=AsyncMock(side_effect=httpx2.ConnectError("search down")),
             ):
                 prev_warn = self.client.post(
                     "/api/v1/shared-subscriptions/spotify/preview",
@@ -1171,7 +1171,7 @@ class SharedSubscriptionApiTests(unittest.TestCase):
         async def partial_fail_no_id(payload):
             if payload["transactions"][0]["source_id"] == "62":
                 return {"data": None}
-            raise httpx.ConnectError("card post timeout")
+            raise httpx2.ConnectError("card post timeout")
 
         with self._mock_firefly(create_side_effect=partial_fail_no_id):
             pfail_noid = self.client.post(

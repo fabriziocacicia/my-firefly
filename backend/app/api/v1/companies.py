@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-import httpx
+import httpx2
 from sqlalchemy import func
 from sqlmodel import Session, select
 from app.core.database import get_session
@@ -235,7 +235,7 @@ async def assign_or_clear_account_company(
     # 3. Verify account exists & is active in Firefly III
     try:
         acc = await firefly_client.get_expense_account(firefly_account_id)
-    except httpx.HTTPError as exc:
+    except httpx2.HTTPError as exc:
         raise HTTPException(
             status_code=502,
             detail=f"Unable to reach Firefly III to validate expense account: {exc}",

@@ -3,7 +3,7 @@ import json
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timedelta, timezone
 
-import httpx
+import httpx2
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, col, select
 
@@ -233,7 +233,7 @@ async def retry_refund_account_history(
 ) -> RefundAccountMapping:
     try:
         await backfill_refund_account_history(session, mapping)
-    except (httpx.HTTPError, RuntimeError, SQLAlchemyError) as exc:
+    except (httpx2.HTTPError, RuntimeError, SQLAlchemyError) as exc:
         session.rollback()
         mapping.history_status = "failed"
         mapping.history_error = str(exc)[:1000]

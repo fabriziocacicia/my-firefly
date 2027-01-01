@@ -5,7 +5,7 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import date, time as dt_time
 from typing import Optional, Any
-import httpx
+import httpx2
 from app.core.config import settings
 from app.core.environment import (
     READ_ONLY_HTTP_METHODS,
@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 MAX_DRY_RUN_PAYLOAD_LOG_CHARS = 4000
 
 
-def _sanitize_url_for_log(url: httpx.URL) -> str:
+def _sanitize_url_for_log(url: httpx2.URL) -> str:
     """Return scheme://host[:port]/path without query parameters or credentials."""
     host = url.host or ""
     if ":" in host and not host.startswith("["):
@@ -28,11 +28,11 @@ def _sanitize_url_for_log(url: httpx.URL) -> str:
     return f"{url.scheme}://{host}{port}{url.path}"
 
 
-async def _format_dry_run_payload(request: httpx.Request) -> str:
+async def _format_dry_run_payload(request: httpx2.Request) -> str:
     """Decode and truncate request body for dry-run logging without reading headers."""
     try:
         raw_bytes = request.content
-    except httpx.RequestNotRead:
+    except httpx2.RequestNotRead:
         raw_bytes = await request.aread()
 
     if not raw_bytes:
@@ -58,12 +58,12 @@ class FireflyClient:
         self,
         base_url: Optional[str] = None,
         token: Optional[str] = None,
-        client: Optional[httpx.AsyncClient] = None,
+        client: Optional[httpx2.AsyncClient] = None,
         write_guard: Optional[FireflyWriteGuard] = None,
     ):
         self.base_url = (base_url or settings.FIREFLY_URL).rstrip("/")
         self.token = token or settings.FIREFLY_TOKEN
-        self._client: Optional[httpx.AsyncClient] = client
+        self._client: Optional[httpx2.AsyncClient] = client
         self._write_guard = write_guard or firefly_write_guard
         if self._client is not None:
             self._attach_write_guard(self._client)
@@ -81,7 +81,7 @@ class FireflyClient:
             "User-Agent": "FireflyCompanion/1.0",
         }
 
-    def _attach_write_guard(self, client: httpx.AsyncClient) -> None:
+    def _attach_write_guard(self, client: httpx2.AsyncClient) -> None:
         event_hooks = getattr(client, "event_hooks", None)
         if not isinstance(event_hooks, dict):
             return
@@ -89,7 +89,7 @@ class FireflyClient:
         if self._guard_firefly_request not in request_hooks:
             request_hooks.append(self._guard_firefly_request)
 
-    async def _guard_firefly_request(self, request: httpx.Request) -> None:
+    async def _guard_firefly_request(self, request: httpx2.Request) -> None:
         method = request.method.upper()
         if method in READ_ONLY_HTTP_METHODS or self._write_guard.is_write_allowed():
             return
@@ -104,9 +104,9 @@ class FireflyClient:
         )
         raise FireflyWriteBlockedError(method, request.url.path)
 
-    def _get_client(self) -> httpx.AsyncClient:
+    def _get_client(self) -> httpx2.AsyncClient:
         if self._client is None or getattr(self._client, "is_closed", False):
-            self._client = httpx.AsyncClient(
+            self._client = httpx2.AsyncClient(
                 timeout=15.0,
                 event_hooks={"request": [self._guard_firefly_request]},
             )
@@ -149,7 +149,7 @@ class FireflyClient:
                         normalized = str(raw_code).strip().upper()
                         self._default_currency_cache = (normalized, now + self._cache_ttl)
                         return normalized
-            except (httpx.HTTPError, ValueError):
+            except (httpx2.HTTPError, ValueError):
                 pass
             return "EUR"
 
