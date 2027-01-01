@@ -1,6 +1,6 @@
 # Spec Delta: Maximum 8 Meal Vouchers per Purchase
 
-**Status:** approved  
+**Status:** implemented  
 **Issue:** [#174 — feat: max 8 vouchers per purchase](https://github.com/fabriziocacicia/my-firefly/issues/174)  
 **Original Specs:**
 - [`docs/designs/meal_voucher_asset_accounts.md`](./meal_voucher_asset_accounts.md) (§ 1 *Objective*, § 4 *Project Structure & Proposed Changes*, § 8 *Success Criteria*)
@@ -99,16 +99,16 @@ Enforce a strict maximum of **8 meal vouchers per purchase** consistently across
 
 ## Success Criteria
 
-- [ ] `MAX_VOUCHERS_PER_PURCHASE = 8` is exported in `backend/app/services/vouchers.py` and `frontend/src/lib/voucherLimits.ts`.
-- [ ] `max_vouchers_for_total` never returns more than `8`, including in Hypothesis property tests (`backend/tests/test_vouchers_properties.py`) and unit tests (`backend/tests/test_asset_accounts.py`).
-- [ ] `POST /api/v1/receipts/` returns HTTP `422` when `payment_mode == "split_vouchers"` and `voucher_count > 8` (`backend/tests/test_receipt_workbench.py`).
-- [ ] `POST /api/v1/receipts/{id}/push-to-firefly` returns HTTP `422` for a stored receipt with `voucher_count > 8`, while `ReceiptRead` remains readable and `partial_voucher_only` card-remainder resume is not blocked.
-- [ ] `computeMealVoucherSplit` clamps `count`, `maxFitCount`, and `voucherAmount` to at most `8` vouchers while preserving `voucherAmount + cardRemainder == total`, verified by unit and fast-check property tests (`frontend/src/components/workflows/MealVoucherCalculator.test.tsx`).
-- [ ] Al Volo `MealVoucherCalculator` enforces the cap of `8` in both **My vouchers** and **Generic vouchers**, distinguishes availability vs. statutory-cap alerts, and leaves `Available vouchers (optional)` uncapped (`frontend/src/pages/AlVoloPage.test.tsx`).
-- [ ] Receipt Workbench caps `maxVouchers` at `8`, disables local save and Firefly push if a draft/input exceeds `8` (or `maxVouchers`), shows `max 8 per purchase` in the helper text, and updates the exceeded alert copy (`frontend/src/components/workbench/WorkbenchHeader.test.tsx`).
-- [ ] Account `usable_vouchers`, Al Volo's header `Buoni Pasto` badge, and meal-voucher recharge deposits remain uncapped (`> 8` still works).
+- [x] `MAX_VOUCHERS_PER_PURCHASE = 8` is exported in `backend/app/services/vouchers.py` and `frontend/src/lib/voucherLimits.ts`.
+- [x] `max_vouchers_for_total` never returns more than `8`, including in Hypothesis property tests (`backend/tests/test_vouchers_properties.py`) and unit tests (`backend/tests/test_asset_accounts.py`).
+- [x] `POST /api/v1/receipts/` returns HTTP `422` when `payment_mode == "split_vouchers"` and `voucher_count > 8` (`backend/tests/test_receipt_workbench.py`).
+- [x] `POST /api/v1/receipts/{id}/push-to-firefly` returns HTTP `422` for a stored receipt with `voucher_count > 8`, while `ReceiptRead` remains readable and `partial_voucher_only` card-remainder resume is not blocked.
+- [x] `computeMealVoucherSplit` clamps `count`, `maxFitCount`, and `voucherAmount` to at most `8` vouchers while preserving `voucherAmount + cardRemainder == total`, verified by unit and fast-check property tests (`frontend/src/components/workflows/MealVoucherCalculator.test.tsx`).
+- [x] Al Volo `MealVoucherCalculator` enforces the cap of `8` in both **My vouchers** and **Generic vouchers**, distinguishes availability vs. statutory-cap alerts, and leaves `Available vouchers (optional)` uncapped (`frontend/src/pages/AlVoloPage.test.tsx`).
+- [x] Receipt Workbench caps `maxVouchers` at `8`, disables local save and Firefly push if a draft/input exceeds `8` (or `maxVouchers`), shows `max 8 per purchase` in the helper text, and updates the exceeded alert copy (`frontend/src/components/workbench/WorkbenchHeader.test.tsx`).
+- [x] Account `usable_vouchers`, Al Volo's header `Buoni Pasto` badge, and meal-voucher recharge deposits remain uncapped (`> 8` still works).
 - [ ] `python3 scripts/verify.py` passes cleanly.
-- [ ] `docs/designs/meal_voucher_asset_accounts.md`, `docs/designs/mobile_and_desktop_ux_rethink.md`, `README.md`, and `CHANGELOG.md` are updated and this spec delta is marked `Status: implemented` before marking the PR ready.
+- [x] `docs/designs/meal_voucher_asset_accounts.md`, `docs/designs/mobile_and_desktop_ux_rethink.md`, `README.md`, and `CHANGELOG.md` are updated and this spec delta is marked `Status: implemented` before marking the PR ready.
 
 ---
 

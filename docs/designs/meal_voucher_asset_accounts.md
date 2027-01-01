@@ -27,7 +27,7 @@ Specifically, V1 delivers:
 3. **Recharge Action (`count`, `date`, `time`):** Trigger a Firefly III `deposit` transaction from the employer revenue account into the meal-voucher asset account for exact amount `count × voucher_unit_value` at the specified date and time, automatically tagged with category `Income: Benefits` and tag `Meal Voucher`.
 4. **Receipt Workbench Whole-Voucher Enforcement:**
    - Lock/auto-fill `voucher_unit_value` from the selected meal-voucher account's metadata (preventing manual price typos).
-   - Remove the hardcoded `0–8` voucher cap; enforce `0 <= voucher_count <= min(usable_vouchers_from_firefly, floor(receipt_total / voucher_unit_value))`.
+   - Enforce `0 <= voucher_count <= min(8, usable_vouchers_from_firefly, floor(receipt_total / voucher_unit_value))` (the 8-voucher per-purchase cap was restored by [`max_8_vouchers_per_purchase.md`](./max_8_vouchers_per_purchase.md)).
    - Allow `€0.00` remainder (100% paid by vouchers) without requiring a separate card/cash `source_account_id`.
    - Keep `split_vouchers` sequential item partitioning in Firefly III (`voucher_count × voucher_unit_value` from voucher account + exact remainder from chosen card/cash account).
 
@@ -114,7 +114,7 @@ npm run dev
   - When `split_vouchers` is active:
     - Voucher account selector lists flagged `meal_voucher` accounts (auto-selected if exactly one exists; existing legacy drafts referencing an unflagged account still render safely).
     - Display locked voucher unit value badge (derived from selected account metadata) instead of free-form manual input when account is flagged as `meal_voucher`.
-    - Replace hardcoded `0–8` voucher count cap with live `maxVouchers = Math.min(usableVouchers, Math.floor(totalCents / unitValueCents))`, showing available balance, usable vouchers, and any Firefly balance-mismatch warning inline.
+    - Enforce whole-voucher ceiling `maxVouchers = Math.min(8, usableVouchers, Math.floor(totalCents / unitValueCents))` (per [`max_8_vouchers_per_purchase.md`](./max_8_vouchers_per_purchase.md)), showing available balance, usable vouchers, `max 8 per purchase`, and any Firefly balance-mismatch warning inline.
     - Show card/cash `Primary Source Account` as optional/not required when `cardRemainder === 0`.
 
 ---
@@ -166,7 +166,7 @@ Follow existing FastAPI + SQLModel + TypeScript patterns:
 - [ ] Any asset account can be flagged as `meal_voucher` with a positive `voucher_unit_value` and an editable `default_revenue_account_id`.
 - [ ] Meal-voucher accounts display computed whole-voucher count and show a clear warning with discrepancy whenever Firefly balance is not an exact multiple of `voucher_unit_value`.
 - [ ] **Recharge** creates a Firefly III `deposit` transaction from the employer revenue account to the voucher asset account for `count × voucher_unit_value` using the specified `date` and `time`.
-- [ ] Receipt Workbench locks `voucher_unit_value` to the flagged account's configured value, removes the hardcoded 8-voucher limit, blocks exceeding `min(usable_vouchers, floor(total / unit_value))`, and permits `€0.00` card remainder without selecting a card/cash account.
+- [ ] Receipt Workbench locks `voucher_unit_value` to the flagged account's configured value, caps per-purchase count at `min(8, usable_vouchers, floor(total / unit_value))` (per [`max_8_vouchers_per_purchase.md`](./max_8_vouchers_per_purchase.md)), and permits `€0.00` card remainder without selecting a card/cash account.
 - [ ] Backend `pytest` suite and frontend `npm run build` pass cleanly.
 
 ---
