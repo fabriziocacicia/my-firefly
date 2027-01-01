@@ -1,0 +1,1 @@
+export const MAX_VOUCHERS_PER_PURCHASE = 8;

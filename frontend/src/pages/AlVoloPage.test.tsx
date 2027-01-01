@@ -288,7 +288,7 @@ describe('AlVoloPage', () => {
     expect(drawer.getByLabelText<HTMLInputElement>('Voucher Value (€)').value).toBe('5.16');
   });
 
-  it('opens in generic mode without voucher accounts and does not impose a 99-ticket cap', async () => {
+  it('opens in generic mode without voucher accounts and caps per-purchase vouchers at 8', async () => {
     renderAlVolo(url => url.endsWith('/asset-accounts') ? Response.json([ASSETS[1]]) : undefined);
     await screen.findByText('Caffè Espresso');
     fireEvent.click(screen.getByRole('button', { name: /Buoni Pasto/ }));
@@ -296,7 +296,43 @@ describe('AlVoloPage', () => {
     expect(drawer.queryByRole('combobox')).toBeNull();
     expect(drawer.getByLabelText('Available vouchers (optional)')).toBeTruthy();
     fireEvent.change(drawer.getByLabelText('Total Cart Amount (€)'), { target: { value: '516' } });
-    expect(drawer.getByRole('button', { name: 'Max (100)' })).toBeTruthy();
+    expect(drawer.getByRole('button', { name: 'Max (8)' })).toBeTruthy();
+
+    fireEvent.change(drawer.getByLabelText('Available vouchers (optional)'), { target: { value: '15' } });
+    expect(drawer.getByText('Available: €77.40')).toBeTruthy();
+    expect(drawer.getByRole('button', { name: 'Max (8)' })).toBeTruthy();
+
+    const countInput = drawer.getByLabelText<HTMLInputElement>('Ticket Count');
+    fireEvent.change(countInput, { target: { value: '10' } });
+    expect(countInput.getAttribute('aria-invalid')).toBe('true');
+    expect(drawer.getByRole('alert').textContent).toContain(
+      'Maximum 8 vouchers per purchase. Preview limited to 8.'
+    );
+    expect(drawer.getByText('€41.28', { selector: 'strong' })).toBeTruthy();
+    expect(drawer.getByText('€474.72', { selector: 'strong' })).toBeTruthy();
+  });
+
+  it('caps My vouchers at 8 per purchase while keeping owned balance uncapped', async () => {
+    renderAlVolo(url => url.endsWith('/asset-accounts') ? Response.json([
+      { ...ASSETS[0], current_balance: '61.92', usable_vouchers: 12 },
+      ASSETS[1],
+    ]) : undefined);
+    const voucherBtn = await screen.findByRole('button', { name: /Buoni Pasto 12/ });
+    expect(voucherBtn.textContent).toContain('12');
+    fireEvent.click(voucherBtn);
+    const drawer = within(await screen.findByRole('dialog'));
+    expect(drawer.getByText('12 usable · €61.92')).toBeTruthy();
+    fireEvent.change(drawer.getByLabelText('Total Cart Amount (€)'), { target: { value: '100' } });
+    expect(drawer.getByRole('button', { name: 'Max (8)' })).toBeTruthy();
+
+    const countInput = drawer.getByLabelText<HTMLInputElement>('Ticket Count');
+    fireEvent.change(countInput, { target: { value: '9' } });
+    expect(countInput.getAttribute('aria-invalid')).toBe('true');
+    expect(drawer.getByRole('alert').textContent).toContain(
+      'Maximum 8 vouchers per purchase. Preview limited to 8.'
+    );
+    expect(drawer.getByText('€41.28', { selector: 'strong' })).toBeTruthy();
+    expect(drawer.getByText('€58.72', { selector: 'strong' })).toBeTruthy();
   });
 
   it('offers generic calculation and retry when only balances fail', async () => {

@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { del, get, set } from 'idb-keyval';
 import { api } from '../api/client';
 import { queryKeys } from '../lib/queryKeys';
+import { MAX_VOUCHERS_PER_PURCHASE } from '../lib/voucherLimits';
 import {
   applyDraftItemUpdate,
   normalizeDraftItem,
@@ -636,11 +637,14 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
   const unitCents = Math.round(Math.max(activeUnitValue, 0) * 100);
 
   const maxByTotal = unitCents > 0 ? Math.floor(totalCents / unitCents) : 0;
+  const maxByPurchaseCap = Math.min(MAX_VOUCHERS_PER_PURCHASE, maxByTotal);
   const usableVouchers = isSelectedVoucherFlagged
     ? selectedVoucherAccount?.usable_vouchers ?? 0
     : null;
   const maxVouchers =
-    usableVouchers !== null ? Math.min(usableVouchers, maxByTotal) : maxByTotal;
+    usableVouchers !== null
+      ? Math.min(usableVouchers, maxByPurchaseCap)
+      : maxByPurchaseCap;
 
   const voucherCents =
     paymentMode === 'split_vouchers' ? Math.max(0, voucherCount) * unitCents : 0;
@@ -677,7 +681,7 @@ export const ReceiptWorkbenchProvider: React.FC<{ children: React.ReactNode }> =
     Boolean(purchaseTime.trim()) &&
     draftItems.length > 0 &&
     calculatedSum > 0 &&
-    (paymentMode !== 'split_vouchers' || voucherCount <= maxByTotal) &&
+    (paymentMode !== 'split_vouchers' || voucherCount <= maxByPurchaseCap) &&
     draftItems.every(
       i => i.product_id > 0 && i.quantity > 0 && i.package_size > 0 && i.paid_price >= 0
     );

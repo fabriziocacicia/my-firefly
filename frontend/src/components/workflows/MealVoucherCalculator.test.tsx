@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import * as fc from 'fast-check';
+import { MAX_VOUCHERS_PER_PURCHASE } from '../../lib/voucherLimits';
 import { computeMealVoucherSplit } from './MealVoucherCalculator';
 
 describe('computeMealVoucherSplit', () => {
@@ -18,7 +19,22 @@ describe('computeMealVoucherSplit', () => {
     expect(res.cardRemainder).toBe(0);
   });
 
-  it('preserves conservation and non-negativity across arbitrary totals, values, and counts', () => {
+  it('caps count and maxFitCount at 8 vouchers per purchase even when balance or total allow more', () => {
+    expect(computeMealVoucherSplit(100, 5.16, 10, 20)).toEqual({
+      count: 8,
+      maxFitCount: 8,
+      voucherAmount: 41.28,
+      cardRemainder: 58.72,
+    });
+    expect(computeMealVoucherSplit(516, 5.16, 12, null)).toEqual({
+      count: 8,
+      maxFitCount: 8,
+      voucherAmount: 41.28,
+      cardRemainder: 474.72,
+    });
+  });
+
+  it('preserves conservation, non-negativity, and max-8 cap across arbitrary totals, values, and counts', () => {
     fc.assert(
       fc.property(
         fc.integer({ min: 0, max: 50_000 }),
@@ -31,9 +47,14 @@ describe('computeMealVoucherSplit', () => {
           const res = computeMealVoucherSplit(total, unitValue, rawCount, usable);
 
           expect(res.count).toBeGreaterThanOrEqual(0);
+          expect(res.count).toBeLessThanOrEqual(MAX_VOUCHERS_PER_PURCHASE);
           expect(res.maxFitCount).toBeGreaterThanOrEqual(0);
+          expect(res.maxFitCount).toBeLessThanOrEqual(MAX_VOUCHERS_PER_PURCHASE);
           expect(res.voucherAmount).toBeGreaterThanOrEqual(0);
           expect(res.voucherAmount).toBeLessThanOrEqual(total);
+          expect(res.voucherAmount).toBeLessThanOrEqual(
+            Math.min(total, MAX_VOUCHERS_PER_PURCHASE * unitValue) + 1e-9
+          );
           expect(res.cardRemainder).toBeGreaterThanOrEqual(0);
           expect(Math.round((res.voucherAmount + res.cardRemainder) * 100)).toBe(totalCents);
           if (usable !== null) {
