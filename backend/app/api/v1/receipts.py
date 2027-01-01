@@ -716,7 +716,7 @@ async def push_receipt_to_firefly(
 ):
     receipt = _get_receipt_or_404(session, receipt_id)
 
-    is_partial_voucher_resume = (
+    partial_voucher_only = (
         receipt.firefly_voucher_transaction_id is not None
         and receipt.firefly_transaction_id is None
         and receipt.payment_mode == "split_vouchers"
@@ -733,15 +733,8 @@ async def push_receipt_to_firefly(
             voucher_count=receipt.voucher_count,
             voucher_unit_value=receipt.voucher_unit_value,
             apply_account_config=False,
-            enforce_purchase_cap=not is_partial_voucher_resume,
+            enforce_purchase_cap=not partial_voucher_only,
         )
-    )
-
-    partial_voucher_only = (
-        receipt.firefly_voucher_transaction_id is not None
-        and receipt.firefly_transaction_id is None
-        and receipt.payment_mode == "split_vouchers"
-        and card_remainder_cents > 0
     )
 
     if not req.force and (

@@ -107,7 +107,7 @@ Enforce a strict maximum of **8 meal vouchers per purchase** consistently across
 - [x] Al Volo `MealVoucherCalculator` enforces the cap of `8` in both **My vouchers** and **Generic vouchers**, distinguishes availability vs. statutory-cap alerts, and leaves `Available vouchers (optional)` uncapped (`frontend/src/pages/AlVoloPage.test.tsx`).
 - [x] Receipt Workbench caps `maxVouchers` at `8`, disables local save and Firefly push if a draft/input exceeds `8` (or `maxVouchers`), shows `max 8 per purchase` in the helper text, and updates the exceeded alert copy (`frontend/src/components/workbench/WorkbenchHeader.test.tsx`).
 - [x] Account `usable_vouchers`, Al Volo's header `Buoni Pasto` badge, and meal-voucher recharge deposits remain uncapped (`> 8` still works).
-- [ ] `python3 scripts/verify.py` passes cleanly.
+- [x] `python3 scripts/verify.py` passes cleanly.
 - [x] `docs/designs/meal_voucher_asset_accounts.md`, `docs/designs/mobile_and_desktop_ux_rethink.md`, `README.md`, and `CHANGELOG.md` are updated and this spec delta is marked `Status: implemented` before marking the PR ready.
 
 ---
