@@ -2,6 +2,8 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Union
 
+MAX_VOUCHERS_PER_PURCHASE = 8
+
 
 @dataclass(frozen=True)
 class VoucherBalanceStatus:
@@ -70,11 +72,12 @@ def max_vouchers_for_total(
     usable_vouchers: int,
 ) -> int:
     """
-    Maximum whole vouchers spendable on a receipt: capped both by
-    `floor(total_amount / unit_value)` and `usable_vouchers`.
+    Maximum whole vouchers spendable on a receipt: capped by
+    `MAX_VOUCHERS_PER_PURCHASE` (8), `floor(total_amount / unit_value)`, and
+    `usable_vouchers`.
     """
     total_cents = to_cents(total_amount)
     unit_cents = to_cents(unit_value)
     if total_cents <= 0 or unit_cents <= 0 or usable_vouchers <= 0:
         return 0
-    return min(usable_vouchers, total_cents // unit_cents)
+    return min(MAX_VOUCHERS_PER_PURCHASE, usable_vouchers, total_cents // unit_cents)

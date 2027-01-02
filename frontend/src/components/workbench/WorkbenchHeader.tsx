@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useReceiptWorkbench } from '../../context/ReceiptWorkbenchContext';
 import { parseMoneyInput } from '../../lib/decimalInput';
+import { MAX_VOUCHERS_PER_PURCHASE } from '../../lib/voucherLimits';
 import { StoreCombobox } from '../common/StoreCombobox';
 import { DraftConflictDialog } from './DraftConflictDialog';
 
@@ -487,13 +488,11 @@ export const WorkbenchHeader: React.FC = () => {
                     }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white tabular-nums"
                   />
-                  {selectedVoucherAccount && (
-                    <span className="block mt-1 text-[10px] text-slate-500">
-                      {usableVouchers !== null
-                        ? `${usableVouchers} in Firefly · ${maxByTotal} fit receipt`
-                        : `${maxByTotal} fit receipt`}
-                    </span>
-                  )}
+                  <span className="block mt-1 text-[10px] text-slate-500">
+                    {usableVouchers !== null
+                      ? `${usableVouchers} in Firefly · ${maxByTotal} fit receipt · max ${MAX_VOUCHERS_PER_PURCHASE} per purchase`
+                      : `${maxByTotal} fit receipt · max ${MAX_VOUCHERS_PER_PURCHASE} per purchase`}
+                  </span>
                 </div>
                 <div>
                   <label htmlFor="receipt-voucher-value" className="block text-xs font-semibold text-slate-700 mb-1">
@@ -553,7 +552,7 @@ export const WorkbenchHeader: React.FC = () => {
                 <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-800 flex items-center gap-1.5">
                   <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
                   <span>
-                    Selected {voucherCount} vouchers exceeds the allowed maximum ({maxVouchers}). Lower voucher count before pushing.
+                    Selected {voucherCount} vouchers exceeds the allowed maximum ({maxVouchers}). Lower voucher count before saving or pushing.
                   </span>
                 </div>
               )}

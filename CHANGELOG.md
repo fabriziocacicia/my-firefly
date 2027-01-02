@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Buoni Pasto**: use your most-used voucher account at checkout or simulate generic vouchers with a custom value and optional quantity.
 - **Al Volo Price Check & Meal Voucher Calculator**: check product prices, unit rates, and deal scores instantly on Al Volo, and open the Buoni Pasto calculator sheet from the header to compute voucher and card remainders at checkout.
 
+### Changed
+- **Meal Vouchers**: cap meal-voucher usage at 8 vouchers per purchase in Al Volo and Receipt Workbench while keeping account balances and recharges uncapped.
+
 ### Fixed
 - **Price history**: verifying a receipt keeps its unit price stable, and correcting the weight recalculates the rate from the amount paid.
 - **Receipts, catalog and voucher settings**: enter decimal values with a comma or a dot without losing digits on Italian iPhone keyboards.

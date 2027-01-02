@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import * as storage from 'idb-keyval';
-import { ReceiptWorkbenchProvider } from '../../context/ReceiptWorkbenchContext';
+import { ReceiptWorkbenchProvider, useReceiptWorkbench } from '../../context/ReceiptWorkbenchContext';
 import { AppQueryProvider, createTestQueryClient } from '../../lib/queryClient';
 import { queryKeys } from '../../lib/queryKeys';
+import type { FireflyAssetAccount } from '../../types';
 import { WorkbenchHeader } from './WorkbenchHeader';
 
 const DRAFT_KEY = 'firefly_receipt_draft';
@@ -360,5 +361,158 @@ describe('WorkbenchHeader cross-tab conflict alert and reload dialog', () => {
     await waitForDebounce();
     expect(setItemSpy).not.toHaveBeenCalled();
     expect(window.localStorage.getItem(DRAFT_KEY)).toBeNull();
+  });
+});
+
+describe('WorkbenchHeader meal voucher max 8 per purchase cap', () => {
+  const SEEDED_ASSETS: FireflyAssetAccount[] = [
+    {
+      id: 1,
+      name: 'Bank',
+      current_balance: '200.00',
+      asset_type: 'bank_account',
+      active: true,
+      is_exact_multiple: true,
+      balance_discrepancy: 0,
+    },
+    {
+      id: 2,
+      name: 'Edenred',
+      current_balance: '103.20',
+      asset_type: 'meal_voucher',
+      voucher_unit_value: 5.16,
+      usable_vouchers: 20,
+      active: true,
+      is_exact_multiple: true,
+      balance_discrepancy: 0,
+    },
+  ];
+
+  const DRAFT_ITEM = {
+    temp_id: 'item-1',
+    product_id: 1,
+    product_name: 'Groceries',
+    quantity: 1,
+    unit: 'pcs' as const,
+    package_size: 1,
+    paid_price: 100,
+    regular_price: 100,
+    is_discount: false,
+    line_total: 100,
+  };
+
+  function WorkbenchStateProbe() {
+    const { canSaveLocally, canPushToFirefly, maxVouchers, voucherLimitExceeded } =
+      useReceiptWorkbench();
+    return (
+      <div
+        data-testid="workbench-probe"
+        data-can-save={String(canSaveLocally)}
+        data-can-push={String(canPushToFirefly)}
+        data-max-vouchers={String(maxVouchers)}
+        data-voucher-exceeded={String(voucherLimitExceeded)}
+      />
+    );
+  }
+
+  function renderWithVoucherAssets() {
+    const client = createTestQueryClient();
+    client.setQueryData(queryKeys.assetAccounts.all, SEEDED_ASSETS);
+    return render(
+      <AppQueryProvider client={client} disablePersistence>
+        <ReceiptWorkbenchProvider>
+          <WorkbenchHeader />
+          <WorkbenchStateProbe />
+        </ReceiptWorkbenchProvider>
+      </AppQueryProvider>
+    );
+  }
+
+  it('caps Voucher Count input and helper text at 8 per purchase when balance and total allow more', async () => {
+    spyOn(storage, 'get').mockResolvedValue(undefined);
+    window.localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({
+        fireflyAccountId: 3,
+        sourceAccountId: 1,
+        paymentMode: 'split_vouchers',
+        voucherAccountId: 2,
+        voucherCount: 2,
+        draftItems: [DRAFT_ITEM],
+      })
+    );
+    renderWithVoucherAssets();
+
+    expect(await screen.findByText('Voucher Count (0–8)')).toBeTruthy();
+    expect(screen.getByText('20 in Firefly · 19 fit receipt · max 8 per purchase')).toBeTruthy();
+    const input = screen.getByDisplayValue<HTMLInputElement>('2');
+    expect(input.getAttribute('max')).toBe('8');
+    fireEvent.change(input, { target: { value: '10' } });
+    expect(input.value).toBe('8');
+  });
+
+  it('blocks local save and Firefly push for a restored draft exceeding 8 vouchers', async () => {
+    spyOn(storage, 'get').mockResolvedValue(undefined);
+    window.localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({
+        fireflyAccountId: 3,
+        sourceAccountId: 1,
+        paymentMode: 'split_vouchers',
+        voucherAccountId: 2,
+        voucherCount: 10,
+        draftItems: [DRAFT_ITEM],
+      })
+    );
+    renderWithVoucherAssets();
+
+    expect(
+      await screen.findByText(
+        'Selected 10 vouchers exceeds the allowed maximum (8). Lower voucher count before saving or pushing.'
+      )
+    ).toBeTruthy();
+    const probe = screen.getByTestId('workbench-probe');
+    expect(probe.getAttribute('data-max-vouchers')).toBe('8');
+    expect(probe.getAttribute('data-voucher-exceeded')).toBe('true');
+    expect(probe.getAttribute('data-can-save')).toBe('false');
+    expect(probe.getAttribute('data-can-push')).toBe('false');
+  });
+
+  it('shows max 8 per purchase helper text even before selecting a voucher account', async () => {
+    spyOn(storage, 'get').mockResolvedValue(undefined);
+    window.localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({
+        fireflyAccountId: 3,
+        paymentMode: 'split_vouchers',
+        voucherAccountId: null,
+        draftItems: [DRAFT_ITEM],
+      })
+    );
+    const client = createTestQueryClient();
+    client.setQueryData(queryKeys.assetAccounts.all, [
+      ...SEEDED_ASSETS,
+      {
+        id: 3,
+        name: 'Satispay Voucher',
+        current_balance: '50.00',
+        asset_type: 'meal_voucher',
+        voucher_unit_value: 5.0,
+        usable_vouchers: 10,
+        active: true,
+        is_exact_multiple: true,
+        balance_discrepancy: 0,
+      },
+    ]);
+    render(
+      <AppQueryProvider client={client} disablePersistence>
+        <ReceiptWorkbenchProvider>
+          <WorkbenchHeader />
+          <WorkbenchStateProbe />
+        </ReceiptWorkbenchProvider>
+      </AppQueryProvider>
+    );
+
+    expect(await screen.findByText('19 fit receipt · max 8 per purchase')).toBeTruthy();
   });
 });

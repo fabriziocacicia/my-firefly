@@ -10,7 +10,7 @@ A companion web application for **Firefly III** to track SKU-level product price
    - Dual-mode (spreadsheet-style tabular grid or card stream) receipt entry with real-time computed receipt total from line items and basket discount.
    - Portal-rendered type-ahead item lookup (`ProductCombobox`) with inline canonical item creation (`ItemEditorModal`), requiring only item, quantity/weight, and unit or total price per row.
    - Built-in receipt image attachment preview and local draft autosave in browser storage.
-   - 1-click push to Firefly III expanding `N` packaged units into `N` uniform Firefly splits with canonical description, linear Firefly category, and expanded tags (plus optional meal voucher splits).
+   - 1-click push to Firefly III expanding `N` packaged units into `N` uniform Firefly splits with canonical description, linear Firefly category, and expanded tags (plus optional meal voucher splits up to 8 vouchers per purchase).
 
 2. **Accounts & Chains (Classification, Multi-Types, Sector Tagging & Asset Accounts)**:
    - Instant live lookup and autocomplete across all Firefly III expense accounts without upfront manual mapping.
@@ -51,7 +51,7 @@ Opening `/` takes you to **Al Volo** if the window is at most 767 px wide or if 
 
 **Al Volo** provides instant product price, unit-rate (`€/kg`, `€/L`, `€/pc`), and Deal Score lookup with a `Deals only` filter, a lazy **History** view, a **Buoni Pasto** calculator sheet in the header for balance checks and checkout split math, plus quick links to **Receipt Workbench**, **Full Catalog**, and **All Workflows**. Navigation adapts to the viewport: phones (and short touch-first landscape screens) use a 4-tab bottom bar (**Al Volo**, **Catalogo**, **Conti**, and **Altro** for **Receipt Workbench**, **Abbonamenti & Workflows**, **Music Orders**, and **Sync History**) that hides while the software keyboard is open; narrow desktop windows (`768–1023px`) show a `64px` icon rail with tooltips; wide desktop screens (`>=1024px`) show a collapsible `220px` sidebar whose state is remembered locally. The main navigation remembers each section's last tab and URL filters. Select the active section again to return to its default tab and clear those filters. After a reload, the app remembers only the tab and filters in the current URL.
 
-In **Buoni Pasto**, **My vouchers** uses the selected meal-voucher account's fixed unit value and available count. If you have several accounts, the most frequently used one in synced Firefly purchases is selected first. **Generic vouchers** lets you enter a different value and optionally a number of available vouchers. Leave it blank for no limit, or enter zero for none. This mode also works without an account or while balances are unavailable. **Max** fits whole vouchers into the cart total. Both modes are simulations and never post to Firefly. Enter amounts with a comma or dot and at most two decimal places.
+In **Buoni Pasto**, **My vouchers** uses the selected meal-voucher account's fixed unit value and available count. If you have several accounts, the most frequently used one in synced Firefly purchases is selected first. **Generic vouchers** lets you enter a different value and optionally a number of available vouchers. Leave it blank for no limit on owned vouchers, or enter zero for none. This mode also works without an account or while balances are unavailable. Both modes cap usage at 8 vouchers per purchase (matching the Receipt Workbench and receipt APIs), while owned balances and recharges remain uncapped. **Max** fits whole vouchers into the cart total, availability, and that 8-voucher limit. Both modes are simulations and never post to Firefly. Enter amounts with a comma or dot and at most two decimal places.
 
 The number on **Altro** (mobile) or **Products & Prices** (desktop) shows unacknowledged sync errors in red, otherwise active jobs in blue. The Workbench grid adapts to the space beside the sidebar without clearing the line being entered.
 
@@ -147,6 +147,7 @@ All significant architecture decisions, domain models, and RFCs are maintained i
 - [Live Firefly Store Lookup & Optional Companies](docs/designs/live_firefly_stores_and_optional_company.md)
 - [Expense Account Classification & Category Tagging](docs/designs/expense_account_classification_and_category_tagging.md)
 - [Meal Voucher Asset Accounts & Recharge](docs/designs/meal_voucher_asset_accounts.md)
+- [Maximum 8 Meal Vouchers per Purchase](docs/designs/max_8_vouchers_per_purchase.md)
 - [Asset Account Types & Categorized Balance Totals](docs/designs/asset_types_and_total_balances.md)
 - [Canonical Items, Hierarchical Firefly Tags & Historical Sync](docs/designs/canonical_items_hierarchical_tags_and_firefly_sync.md)
 - [Asynchronous Firefly Sync Jobs & Progress Tracking](docs/designs/firefly_sync_async_jobs.md)

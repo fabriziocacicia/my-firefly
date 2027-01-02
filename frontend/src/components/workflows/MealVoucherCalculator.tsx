@@ -1,6 +1,7 @@
 import React, { useId, useState } from 'react';
 import { Calculator } from 'lucide-react';
 import { parseMoneyInput } from '../../lib/decimalInput';
+import { MAX_VOUCHERS_PER_PURCHASE } from '../../lib/voucherLimits';
 import type { FireflyAssetAccount } from '../../types';
 import { PortalSelect } from '../common/PortalSelect';
 
@@ -13,8 +14,10 @@ export interface MealVoucherSplitCalculation {
 
 /**
  * Pure split math for MealVoucherCalculator.
- * Clamps negative/non-finite ticket counts to 0 and guarantees:
- * 0 <= voucherAmount <= numericTotal and voucherAmount + cardRemainder ≈ numericTotal.
+ * Clamps negative/non-finite ticket counts to 0 and caps per-purchase count at
+ * MAX_VOUCHERS_PER_PURCHASE (8), guaranteeing:
+ * 0 <= count <= 8, 0 <= voucherAmount <= min(numericTotal, 8 * singleValue),
+ * and voucherAmount + cardRemainder ≈ numericTotal.
  */
 export function computeMealVoucherSplit(
   numericTotal: number,
@@ -24,11 +27,13 @@ export function computeMealVoucherSplit(
 ): MealVoucherSplitCalculation {
   const totalCents = Number.isFinite(numericTotal) ? Math.max(0, Math.round(numericTotal * 100)) : 0;
   const unitCents = Number.isFinite(singleValue) ? Math.max(0, Math.round(singleValue * 100)) : 0;
-  const count = Number.isFinite(rawCount) ? Math.max(0, Math.trunc(rawCount)) : 0;
+  const count = Number.isFinite(rawCount)
+    ? Math.min(MAX_VOUCHERS_PER_PURCHASE, Math.max(0, Math.trunc(rawCount)))
+    : 0;
   const maxAllowed =
     usableVouchers !== null && Number.isFinite(usableVouchers)
-      ? Math.max(0, Math.trunc(usableVouchers))
-      : Infinity;
+      ? Math.min(MAX_VOUCHERS_PER_PURCHASE, Math.max(0, Math.trunc(usableVouchers)))
+      : MAX_VOUCHERS_PER_PURCHASE;
   const maxFitCount = unitCents ? Math.min(maxAllowed, Math.floor(totalCents / unitCents)) : 0;
   const voucherCents = Math.min(totalCents, count * unitCents);
   return {
@@ -76,11 +81,14 @@ export const MealVoucherCalculator: React.FC<MealVoucherCalculatorProps> = ({
   const manualLimit = parseCount(available);
   const availableInvalid = !account && available !== '' && manualLimit === null;
   const limit = account ? account.usable_vouchers ?? 0 : availableInvalid ? 0 : manualLimit;
+  const effectiveLimit =
+    limit !== null ? Math.min(limit, MAX_VOUCHERS_PER_PURCHASE) : MAX_VOUCHERS_PER_PURCHASE;
   const countText = ticketCount ?? (limit === 0 ? '0' : '1');
   const parsedCount = parseCount(countText);
-  const overLimit = limit !== null && parsedCount !== null && parsedCount > limit;
+  const overLimit = parsedCount !== null && parsedCount > effectiveLimit;
+  const limitedByAvailability = limit !== null && limit < MAX_VOUCHERS_PER_PURCHASE;
   const { maxFitCount, voucherAmount, cardRemainder } = computeMealVoucherSplit(
-    numericTotal, singleValue, overLimit ? limit : parsedCount ?? 0, limit
+    numericTotal, singleValue, overLimit ? effectiveLimit : parsedCount ?? 0, limit
   );
 
   function changeMode(useGeneric: boolean) {
@@ -219,7 +227,11 @@ export const MealVoucherCalculator: React.FC<MealVoucherCalculatorProps> = ({
           <p role="alert" className="mt-1 text-xs text-rose-700">Use whole voucher counts of zero or more.</p>
         )}
         {overLimit && !availableInvalid && (
-          <p role="alert" className="mt-1 text-xs text-rose-700">Only {limit} available. Preview limited to {limit}.</p>
+          <p role="alert" className="mt-1 text-xs text-rose-700">
+            {limitedByAvailability
+              ? `Only ${limit} available. Preview limited to ${limit}.`
+              : `Maximum ${MAX_VOUCHERS_PER_PURCHASE} vouchers per purchase. Preview limited to ${MAX_VOUCHERS_PER_PURCHASE}.`}
+          </p>
         )}
       </div>
 
